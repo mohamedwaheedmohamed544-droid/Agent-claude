@@ -74,6 +74,8 @@ function Done({ record, onRestart, canManage }: { record: BlueprintRecord; onRes
   const bi = useBi();
   const r = record.report!;
   const bp = record.blueprint;
+  // Prefer a workflow that needs no uploaded file, so the first run works immediately.
+  const first = bp.workflows.find((w) => ["competitor_watch", "lead_pipeline", "content_calendar"].includes(w.key)) ?? bp.workflows[0];
   return (
     <div className="space-y-5">
       <Card className="p-6">
@@ -88,6 +90,15 @@ function Done({ record, onRestart, canManage }: { record: BlueprintRecord; onRes
               {canManage && <Button variant="ghost" onClick={onRestart} icon={<RefreshCcw className="size-4" />}>{t("onb.done.restart")}</Button>}
             </div>
           </div>
+        </div>
+      </Card>
+
+      <Card className="border-accent/40 p-5" data-testid="first-task">
+        <p className="flex items-center gap-2 text-[15px] font-semibold text-fg"><Play className="size-4 text-accent" />{t("onb.done.firstTitle")}</p>
+        <p className="mt-1 text-[13px] text-fg-2">{t("onb.done.firstBody")}</p>
+        <div className="mt-3 flex flex-col gap-3 rounded-xl bg-surface-2 p-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-[13.5px] text-fg" dir="auto">{first ? `${bi(first.name)} — ${first.prompt[locale]}` : t("onb.done.firstGeneric")}</p>
+          <Link href={first ? `/chat?q=${encodeURIComponent(first.prompt[locale])}` : "/chat"} className="shrink-0"><Button icon={<ArrowRight className="size-4 rtl:rotate-180" />}>{t("onb.done.firstCta")}</Button></Link>
         </div>
       </Card>
 

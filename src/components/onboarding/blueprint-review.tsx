@@ -141,6 +141,7 @@ export function BlueprintReview({ record, profile, impact, canManage, onChanged,
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [details, setDetails] = useState(record.edits.length > 0);
   const [renaming, setRenaming] = useState<{ key: string; name: string; nameAr: string } | null>(null);
 
   const edit = async (e: BlueprintEdit): Promise<boolean> => {
@@ -193,20 +194,33 @@ export function BlueprintReview({ record, profile, impact, canManage, onChanged,
               {record.edits.length > 0 && <Badge tone="info">{t("onb.bp.edits", { n: record.edits.length })}</Badge>}
             </div>
           </div>
-          {canEdit && (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="ghost" onClick={onEditAnswers}>{t("onb.review.editAnswers")}</Button>
-              <Button variant="outline" onClick={() => setRejecting(true)}>{t("onb.bp.rejectAll")}</Button>
-              <Button onClick={() => setConfirm(true)} disabled={!bp.agents.length} icon={<CheckCircle2 className="size-4" />}>{t("onb.bp.approve")}</Button>
-            </div>
-          )}
         </div>
+        {/* Team at a glance: most customers approve from here. */}
+        <ul className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3" aria-label={t("onb.bp.agents")}>
+          {bp.agents.map((a) => (
+            <li key={a.key} className="flex items-center gap-2.5 rounded-xl border border-border bg-surface-2 px-3 py-2">
+              <span className="size-2 shrink-0 rounded-full" style={{ background: bp.departments.find((d) => d.key === a.departmentKey)?.color }} />
+              <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium text-fg" dir="rtl">{a.nameAr}</span><span className="block truncate text-[12px] text-fg-3">{bi(a.title)}</span></span>
+            </li>
+          ))}
+        </ul>
+        {canEdit && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-4">
+            <Button size="lg" onClick={() => setConfirm(true)} disabled={!bp.agents.length} icon={<CheckCircle2 className="size-4" />}>{t("onb.bp.approveAsIs")}</Button>
+            <Button size="lg" variant="outline" onClick={() => setDetails(!details)} aria-expanded={details}>{details ? t("onb.bp.hideDetails") : t("onb.bp.customize")}</Button>
+            <span className="ms-auto flex gap-1">
+              <Button variant="ghost" size="sm" onClick={onEditAnswers}>{t("onb.review.editAnswers")}</Button>
+              <Button variant="ghost" size="sm" onClick={() => setRejecting(true)}>{t("onb.bp.rejectAll")}</Button>
+            </span>
+          </div>
+        )}
         {record.status === "failed" && record.report?.error && (
           <div className="mt-4"><Alert tone="danger" title={t("onb.done.failed")} action={canManage && <Button size="sm" onClick={() => setConfirm(true)}>{t("onb.done.retry")}</Button>}>{record.report.error}</Alert></div>
         )}
         {error && <div className="mt-4"><Alert tone="danger">{error}</Alert></div>}
       </Card>
 
+      {(details || !canEdit) && (<>
       {profile && (
         <Card>
           <CardHeader title={<span className="inline-flex items-center gap-2"><Sparkles className="size-4 text-accent" />{t("onb.bp.facts")}</span>} />
@@ -344,6 +358,8 @@ export function BlueprintReview({ record, profile, impact, canManage, onChanged,
           )}
         </Card>
       </div>
+
+      </>)}
 
       <Dialog open={confirm} onClose={() => setConfirm(false)} title={t("onb.bp.confirmTitle")} description={t("onb.bp.confirmBody")} size="lg"
         footer={<><Button variant="ghost" onClick={() => setConfirm(false)}>{t("onb.bp.cancel")}</Button><Button onClick={approve} loading={busy}>{t("onb.bp.approve")}</Button></>}>

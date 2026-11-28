@@ -47,6 +47,11 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
   await page.waitForURL((u) => u.pathname === "/onboarding");
   await expect(page.getByRole("heading", { name: "Workforce proposal v1" })).toBeVisible({ timeout: 20_000 });
 
+  // Quick path is offered first; details open on request.
+  await expect(page.getByRole("button", { name: "Approve as is" })).toBeVisible();
+  await expect(page.locator('[data-agent="proposal_specialist"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Review details & customize" }).click();
+
   // Every recommendation explains itself; unsupported systems are labelled honestly.
   const proposal = page.locator('[data-agent="proposal_specialist"]');
   await expect(proposal).toContainText("Proposal & Tender Specialist");
@@ -73,7 +78,7 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
   await expect(page.getByText("3 edits")).toBeVisible();
 
   // Approve: the dialog shows exactly what will change.
-  await page.getByRole("button", { name: "Approve & create workforce" }).first().click();
+  await page.getByRole("button", { name: "Approve as is" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Create this workforce?");
   await expect(dialog.locator('[data-impact="onb.bp.willCreate"]')).toContainText("لينا");
@@ -82,6 +87,7 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
   await dialog.getByRole("button", { name: "Approve & create workforce" }).click();
 
   await expect(page.getByRole("heading", { name: "Your digital workforce is ready" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("first-task")).toContainText("Competitor watch");
   // One-click connect is offered; this test server has no Microsoft OAuth app, so it explains what is missing.
   await expect(page.getByText("Connecting Microsoft 365 needs the platform administrator")).toBeVisible();
   await shot(page, "onboarding-done");
