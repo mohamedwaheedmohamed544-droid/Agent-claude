@@ -3,30 +3,51 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { CheckCircle2, Languages } from "lucide-react";
-import { api } from "@/lib/client/api";
+import { ArrowLeft, CheckCircle2, Languages } from "lucide-react";
+import { api, ApiError } from "@/lib/client/api";
 import { useT } from "@/components/providers";
-import { Alert, Button, Field, Input } from "@/components/ui";
+import { Alert, Button, Field, Input, cx } from "@/components/ui";
+import { CompanyFields, EMPTY_QUICK, NeedsFields, companyError, needsError, type QuickDraft } from "@/components/onboarding/company-form";
+
+const SIGNUP_STEPS = ["onb.su.step.account", "onb.su.step.company", "onb.su.step.needs"] as const;
 
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const { t, locale } = useT();
   const params = useSearchParams();
-  const [form, setForm] = useState({ name: "", email: "", password: "", workspaceName: "" });
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [company, setCompany] = useState<QuickDraft>(EMPTY_QUICK);
+  const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
+  const goTo = (i: number) => { setError(null); setStep(i); };
+
+  /** Sign-up is one flow: account → company → needs. The account is created only at the end, together with the company profile. */
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    if (mode === "signup" && step < 2) {
+      if (step === 0) {
+        if (!form.name.trim()) return setError(t("onb.su.err.name"));
+        if (form.password.length < 10) return setError(t("auth.passwordHint"));
+      }
+      if (step === 1) { const k = companyError(company); if (k) return setError(t(k)); }
+      return goTo(step + 1);
+    }
+    if (mode === "signup") { const k = needsError(company); if (k) return setError(t(k)); }
+    setBusy(true);
     try {
+      let next = params.get("next");
       if (mode === "login") await api("/api/auth/login", { body: { email: form.email, password: form.password } });
-      else await api("/api/auth/signup", { body: { name: form.name, email: form.email, password: form.password, locale, workspaceName: form.workspaceName || undefined } });
-      const next = params.get("next");
-      // New accounts go straight to guided company onboarding (Blueprint §4: Register → Understand the Company → …).
-      window.location.href = next && next.startsWith("/") && !next.startsWith("//") ? next : mode === "signup" ? "/onboarding" : "/";
+      else {
+        await api("/api/auth/signup", { body: { name: form.name, email: form.email, password: form.password, locale, onboarding: company } });
+        next = "/onboarding";
+      }
+      window.location.href = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
     } catch (err) {
+      // Account problems (email taken, weak password) belong to the first step.
+      if (mode === "signup" && err instanceof ApiError && (err.status === 409 || /password|email/i.test(err.message))) setStep(0);
       setError((err as Error).message);
       setBusy(false);
     }
@@ -64,18 +85,38 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             <Languages className="size-4" />{locale === "en" ? "العربية" : "English"}
           </button>
         </div>
-        <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
+        <div className={cx("mx-auto flex w-full flex-1 flex-col justify-center py-10", mode === "signup" ? "max-w-md" : "max-w-sm")}>
           <h1 className="text-2xl font-semibold tracking-tight text-fg">{mode === "login" ? t("auth.welcome") : t("auth.createTitle")}</h1>
           <p className="mt-1.5 text-sm text-fg-3">{mode === "login" ? t("auth.welcomeSub") : t("auth.createSub")}</p>
-          <form onSubmit={submit} className="mt-8 space-y-4">
-            {mode === "signup" && <Field label={t("auth.name")}><Input required autoComplete="name" value={form.name} onChange={set("name")} maxLength={120} /></Field>}
-            <Field label={t("auth.email")}><Input required type="email" autoComplete="email" value={form.email} onChange={set("email")} dir="ltr" /></Field>
-            <Field label={t("auth.password")} hint={mode === "signup" ? t("auth.passwordHint") : undefined}>
-              <Input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={set("password")} minLength={mode === "signup" ? 10 : 1} dir="ltr" />
-            </Field>
-            {mode === "signup" && <Field label={`${t("auth.workspaceName")}`}><Input value={form.workspaceName} onChange={set("workspaceName")} maxLength={120} /></Field>}
+          {mode === "signup" && (
+            <ol className="mt-6 flex items-center gap-2" aria-label="Sign-up steps">
+              {SIGNUP_STEPS.map((k, i) => (
+                <li key={k} className="flex flex-1 flex-col gap-1.5" aria-current={i === step ? "step" : undefined}>
+                  <span className={cx("h-1 rounded-full", i <= step ? "bg-accent" : "bg-surface-3")} />
+                  <span className={cx("text-[11.5px]", i === step ? "font-medium text-fg" : "text-fg-3")}>{i + 1}. {t(k)}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          <form onSubmit={submit} className="mt-6 space-y-4" noValidate={mode === "signup"}>
+            {(mode === "login" || step === 0) && (<>
+              {mode === "signup" && <Field label={t("auth.name")}><Input required autoComplete="name" value={form.name} onChange={set("name")} maxLength={120} /></Field>}
+              <Field label={t("auth.email")}><Input required type="email" autoComplete="email" value={form.email} onChange={set("email")} dir="ltr" /></Field>
+              <Field label={t("auth.password")} hint={mode === "signup" ? t("auth.passwordHint") : undefined}>
+                <Input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={set("password")} minLength={mode === "signup" ? 10 : 1} dir="ltr" />
+              </Field>
+            </>)}
+            {mode === "signup" && step === 1 && <CompanyFields value={company} onChange={setCompany} />}
+            {mode === "signup" && step === 2 && <NeedsFields value={company} onChange={setCompany} />}
             {error && <Alert tone="danger">{error}</Alert>}
-            <Button type="submit" size="lg" className="w-full justify-center" loading={busy}>{mode === "login" ? t("auth.signIn") : t("auth.signUp")}</Button>
+            <div className="flex gap-2">
+              {mode === "signup" && step > 0 && (
+                <Button type="button" variant="outline" size="lg" onClick={() => goTo(step - 1)} icon={<ArrowLeft className="size-4 rtl:rotate-180" />}>{t("onb.back")}</Button>
+              )}
+              <Button type="submit" size="lg" className="flex-1 justify-center" loading={busy}>
+                {mode === "login" ? t("auth.signIn") : step < 2 ? t("onb.su.continue") : t("onb.su.create")}
+              </Button>
+            </div>
           </form>
           <p className="mt-6 text-center text-sm text-fg-3">
             {mode === "login" ? t("auth.noAccount") : t("auth.haveAccount")}{" "}

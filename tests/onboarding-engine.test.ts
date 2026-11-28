@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { cleanStep, relevantFunctions, relevantTasks, asksTeamSize, type Answers } from "@/lib/onboarding/schema";
 import { applyEdit, blueprintHash, buildOperatingProfile, generateBlueprint, BlueprintEditError } from "@/lib/onboarding/engine";
 import { getTool } from "@/lib/tools/registry";
-import { consultingAnswers } from "./onboarding-fixtures";
+import { consultingAnswers, quickAnswers } from "./onboarding-fixtures";
+import { expandQuick } from "@/lib/onboarding/schema";
 
 
 describe("onboarding questionnaire (conditional questions)", () => {
@@ -202,5 +203,40 @@ describe("customer edits", () => {
     const x = applyEdit(bp, { op: "remove_department", department: "documents" }, a);
     expect(x.agents.some((g) => g.departmentKey === "documents")).toBe(false);
     expect(x.workflows.some((w) => w.key === "tender_response")).toBe(false);
+  });
+});
+
+describe("3-step sign-up form", () => {
+  it("expands only what the customer said: functions they asked help with, email systems, nothing invented", () => {
+    const a = expandQuick(quickAnswers());
+    expect(Object.keys(a.structure.functions).sort()).toEqual(["operations", "proposals", "research", "sales"]);
+    expect(Object.values(a.structure.functions).every((f) => f.status === "help")).toBe(true);
+    expect(a.business.objectives).toEqual([]);
+    expect(a.business.offerings).toEqual([]);
+    expect(a.work.approvalAreas).toEqual([]);
+    expect(a.systems.email!.tools).toEqual(["microsoft_365"]);
+    expect(a.identity.businessType).toBeUndefined();
+  });
+
+  it("produces a blueprint whose explanations quote the chosen help areas", () => {
+    const bp = generateBlueprint(expandQuick(quickAnswers()));
+    expect(bp.agents.map((x) => x.roleKey).sort()).toEqual(["bd_specialist", "data_analyst", "executive_assistant", "proposal_specialist", "research_analyst"]);
+    const proposal = bp.agents.find((x) => x.roleKey === "proposal_specialist")!;
+    expect(proposal.basis.map((b) => b.ref)).toContain("work.helpAreas:proposals");
+    expect(proposal.why.en).toContain("You want help with: Proposals & tenders");
+    expect(proposal.why.en).not.toContain("Repetitive task");
+    expect(bp.departments.find((d) => d.function === "research")!.why.en).toContain("You asked the digital team to help");
+    expect(bp.integrations.find((i) => i.key === "microsoft")!.status).toBe("available");
+    // Safe defaults still apply: external sends locked, record changes need approval.
+    expect(bp.approvals.find((p) => p.key === "external_send")!.locked).toBe(true);
+    expect(bp.settings.autoApproveLevel3).toBe(false);
+  });
+
+  it("hiring maps to recruitment for recruitment firms and to HR otherwise", () => {
+    expect(Object.keys(expandQuick(quickAnswers({ industry: "recruitment", help: ["hiring"] })).structure.functions)).toEqual(["recruitment"]);
+    expect(Object.keys(expandQuick(quickAnswers({ industry: "agency", help: ["hiring"] })).structure.functions)).toEqual(["hr"]);
+    const bp = generateBlueprint(expandQuick(quickAnswers({ industry: "recruitment", help: ["hiring"], email: "none" })));
+    expect(bp.agents.map((x) => x.roleKey)).toContain("recruiter");
+    expect(bp.integrations).toEqual([]);
   });
 });

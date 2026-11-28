@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
-import { getOnboardingState, previewImpact, saveStep } from "@/lib/onboarding/store";
+import { getOnboardingState, previewImpact, saveQuickAnswers } from "@/lib/onboarding/store";
 
 export const dynamic = "force-dynamic";
 
@@ -12,9 +12,10 @@ export const GET = workspaceRoute(async ({ workspaceId, role }) => {
   return { ...state, impact };
 });
 
-const Save = z.object({ step: z.string().max(40), data: z.unknown() });
+const Save = z.object({ data: z.unknown() });
 
+/** Saves the short company form and prepares a new workforce proposal. */
 export const PUT = workspaceRoute(async ({ req, workspaceId, user, role, ip }) => {
-  const b = Save.parse(await readJson(req, 64_000));
-  return saveStep({ workspaceId, userId: user.id, role, step: b.step, data: b.data, ip });
-}, { minRole: "admin", rate: { limit: 60, windowSec: 60, bucket: "onboarding" } });
+  const b = Save.parse(await readJson(req, 16_000));
+  return { blueprint: await saveQuickAnswers({ workspaceId, userId: user.id, role, data: b.data, ip }) };
+}, { minRole: "admin", rate: { limit: 30, windowSec: 60, bucket: "onboarding" } });

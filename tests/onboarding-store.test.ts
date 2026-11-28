@@ -1,33 +1,31 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { query, queryOne } from "@/lib/db";
-import { STEPS } from "@/lib/onboarding/schema";
-import { approveAndGenerate, createProposal, editBlueprint, getOnboardingState, previewImpact, rejectBlueprint, saveStep } from "@/lib/onboarding/store";
+import { approveAndGenerate, createProposal, editBlueprint, getOnboardingState, previewImpact, rejectBlueprint, saveQuickAnswers } from "@/lib/onboarding/store";
 import { createAgent, getAgentRecord, listAgentRecords } from "@/lib/agents/registry";
 import { defaultConfig } from "@/lib/agents/catalog";
 import { getWorkspaceSettings } from "@/lib/settings";
 import { addMember, makeUser } from "./helpers";
-import { consultingAnswers } from "./onboarding-fixtures";
+import { quickAnswers } from "./onboarding-fixtures";
 
 async function answerAll(workspaceId: string, userId: string) {
-  const a = consultingAnswers();
-  for (const s of STEPS) await saveStep({ workspaceId, userId, role: "owner", step: s, data: a[s] });
+  return saveQuickAnswers({ workspaceId, userId, role: "owner", data: quickAnswers() });
 }
 
 describe("onboarding → blueprint → approved workforce", () => {
   let owner: Awaited<ReturnType<typeof makeUser>>;
   beforeAll(async () => { owner = await makeUser("Onboarding Owner"); });
 
-  it("saves answers step by step and refuses a proposal until every step is complete", async () => {
-    const a = consultingAnswers();
-    await saveStep({ workspaceId: owner.workspaceId, userId: owner.userId, role: "owner", step: "identity", data: a.identity });
+  it("refuses a proposal before the company form is filled, and saving the form prepares one", async () => {
     let s = await getOnboardingState(owner.workspaceId, "owner");
-    expect(s.status).toBe("in_progress");
     expect(s.complete).toBe(false);
     await expect(createProposal({ workspaceId: owner.workspaceId, userId: owner.userId, role: "owner" })).rejects.toMatchObject({ code: "onboarding_incomplete" });
-    await answerAll(owner.workspaceId, owner.userId);
+    await expect(saveQuickAnswers({ workspaceId: owner.workspaceId, userId: owner.userId, role: "owner", data: { ...quickAnswers(), help: [] } })).rejects.toThrow();
+    const first = await answerAll(owner.workspaceId, owner.userId);
+    expect(first.status).toBe("proposed");
     s = await getOnboardingState(owner.workspaceId, "owner");
     expect(s.complete).toBe(true);
-    expect(s.profile!.facts.some((f) => f.key === "gaps")).toBe(true);
+    expect(s.status).toBe("proposed");
+    expect(s.profile!.facts.some((f) => f.key === "help")).toBe(true);
   });
 
   it("generates, edits (hash-checked), approves exactly what was reviewed, and builds the workforce", async () => {
@@ -37,6 +35,7 @@ describe("onboarding → blueprint → approved workforce", () => {
 
     const v1 = await createProposal({ workspaceId: ws, userId: owner.userId, role: "owner" });
     expect(v1.status).toBe("proposed");
+    expect(v1.version).toBe(2); // the form already prepared v1
     expect((await getOnboardingState(ws, "owner")).status).toBe("proposed");
 
     // Stale hash is refused.
@@ -60,7 +59,7 @@ describe("onboarding → blueprint → approved workforce", () => {
     const r = applied.report!;
     expect(r.departmentsCreated).toContain("delivery");
     expect(r.agents.find((x) => x.key === "research_analyst")).toMatchObject({ slug: "research", action: "reconfigured" });
-    expect(r.agents.filter((x) => x.action === "created").map((x) => x.key).sort()).toEqual(["executive_assistant", "project_manager", "quality_reviewer"]);
+    expect(r.agents.filter((x) => x.action === "created").map((x) => x.key).sort()).toEqual(["executive_assistant", "project_manager"]);
     expect(r.deactivated.map((d) => d.slug).sort()).toEqual(["marketing", "operations", "writing"]);
     expect(r.integrationsToConnect.map((i) => i.key)).toEqual(["microsoft"]);
 
@@ -78,7 +77,7 @@ describe("onboarding → blueprint → approved workforce", () => {
     expect(ea.tools).toEqual(expect.arrayContaining(["email_search", "calendar_list_events"]));
     expect(ea.tools).not.toContain("send_email");
     expect(ea.permissions.maxRiskLevel).toBeLessThanOrEqual(2);
-    expect(ea.ai.systemInstructions).toContain("Client documents are drafts");
+    expect(ea.ai.systemInstructions).toContain("Write in the language of the request");
     expect(ea.office.workstationId).toBeTruthy();
     const pmSlug = r.agents.find((x) => x.key === "project_manager")!.slug;
     expect((await getAgentRecord(ws, pmSlug))!.office.departmentKey).toBe("delivery");
@@ -102,19 +101,19 @@ describe("onboarding → blueprint → approved workforce", () => {
 
   it("a second blueprint replaces agents from the first one, but never the customer's own", async () => {
     const ws = owner.workspaceId;
-    const v2 = await createProposal({ workspaceId: ws, userId: owner.userId, role: "owner", revisionNote: "Drop the quality reviewer" });
-    expect(v2.version).toBe(2);
-    expect(v2.revisionNote).toBe("Drop the quality reviewer");
-    const edited = await editBlueprint({ workspaceId: ws, userId: owner.userId, role: "owner", id: v2.id, edit: { op: "remove_agent", agent: "quality_reviewer" }, baseHash: v2.hash });
+    const v2 = await createProposal({ workspaceId: ws, userId: owner.userId, role: "owner", revisionNote: "Drop the executive assistant" });
+    expect(v2.version).toBe(3);
+    expect(v2.revisionNote).toBe("Drop the executive assistant");
+    const edited = await editBlueprint({ workspaceId: ws, userId: owner.userId, role: "owner", id: v2.id, edit: { op: "remove_agent", agent: "executive_assistant" }, baseHash: v2.hash });
     const impact = await previewImpact(ws, edited.blueprint);
-    const prior = await queryOne<{ report: { agents: Array<{ key: string; slug: string }> } }>("SELECT generation_report AS report FROM workforce_blueprints WHERE workspace_id=$1 AND version=1", [ws]);
-    const qaSlug = prior!.report.agents.find((a) => a.key === "quality_reviewer")!.slug;
+    const prior = await queryOne<{ report: { agents: Array<{ key: string; slug: string }> } }>("SELECT generation_report AS report FROM workforce_blueprints WHERE workspace_id=$1 AND version=2", [ws]);
+    const qaSlug = prior!.report.agents.find((a) => a.key === "executive_assistant")!.slug;
     const pmSlug = prior!.report.agents.find((a) => a.key === "project_manager")!.slug;
     expect(impact.deactivate.map((d) => d.slug)).toEqual(expect.arrayContaining([qaSlug, pmSlug]));
     const done = await approveAndGenerate({ workspaceId: ws, userId: owner.userId, role: "owner", id: v2.id, hash: edited.hash });
     expect(done.status).toBe("applied");
     expect((await getAgentRecord(ws, qaSlug))!.lifecycle).toBe("inactive");
-    const v1 = await queryOne<{ status: string }>("SELECT status FROM workforce_blueprints WHERE workspace_id=$1 AND version=1", [ws]);
+    const v1 = await queryOne<{ status: string }>("SELECT status FROM workforce_blueprints WHERE workspace_id=$1 AND version=2", [ws]);
     expect(v1!.status).toBe("superseded");
     expect((await listAgentRecords(ws, { lifecycle: "active" })).some((a) => a.nameEn === "Custom Helper")).toBe(true);
   });
@@ -133,9 +132,8 @@ describe("onboarding governance", () => {
     const owner = await makeUser("Gov Owner");
     const member = await makeUser("Gov Member");
     await addMember(owner.workspaceId, member.userId, "member");
-    await expect(saveStep({ workspaceId: owner.workspaceId, userId: member.userId, role: "member", step: "identity", data: consultingAnswers().identity })).rejects.toMatchObject({ status: 403 });
-    await answerAll(owner.workspaceId, owner.userId);
-    const bp = await createProposal({ workspaceId: owner.workspaceId, userId: owner.userId, role: "owner" });
+    await expect(saveQuickAnswers({ workspaceId: owner.workspaceId, userId: member.userId, role: "member", data: quickAnswers() })).rejects.toMatchObject({ status: 403 });
+    const bp = await answerAll(owner.workspaceId, owner.userId);
     await expect(approveAndGenerate({ workspaceId: owner.workspaceId, userId: member.userId, role: "member", id: bp.id, hash: bp.hash })).rejects.toMatchObject({ status: 403 });
     expect((await getOnboardingState(owner.workspaceId, "member")).canManage).toBe(false);
 

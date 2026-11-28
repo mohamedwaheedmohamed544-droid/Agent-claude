@@ -90,8 +90,14 @@ export function mergeConfig(base: AgentDefinitionInput, patch: Partial<AgentDefi
 // ───────────────────────── Catalogue sync & workspace seeding ─────────────────────────
 
 let catalogSynced = false;
+let catalogSyncing: Promise<void> | null = null;
 export async function syncCatalog(): Promise<void> {
   if (catalogSynced) return;
+  catalogSyncing ??= doSyncCatalog().finally(() => { catalogSyncing = null; });
+  return catalogSyncing;
+}
+
+async function doSyncCatalog(): Promise<void> {
   for (const s of BUILTIN_SKILLS) {
     await query(
       `INSERT INTO skills(workspace_id, key, name, name_ar, description, category, instructions, required_tools, depends_on)
@@ -119,8 +125,22 @@ const seeded = new Set<string>();
  * workforce is entirely admin-managed. Existing per-workspace customisations of starter agents are
  * upgraded in place (same slug → history stays linked).
  */
+const seeding = new Map<string, Promise<void>>();
 export async function ensureWorkspaceSeeded(workspaceId: string): Promise<void> {
   if (seeded.has(workspaceId)) return;
+  // Concurrent requests for the same workspace share one seeding run instead of each holding a
+  // pooled connection while waiting on the advisory lock (which exhausted the pool on first load).
+  let p = seeding.get(workspaceId);
+  if (!p) {
+    p = seedWorkspace(workspaceId).finally(() => seeding.delete(workspaceId));
+    seeding.set(workspaceId, p);
+  }
+  return p;
+}
+
+async function seedWorkspace(workspaceId: string): Promise<void> {
+  const done = await queryOne<{ agents_seeded_at: string | null }>("SELECT agents_seeded_at FROM workspaces WHERE id=$1", [workspaceId]);
+  if (done?.agents_seeded_at) { seeded.add(workspaceId); return; }
   await syncCatalog();
   await transaction(async (c) => {
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`seed:${workspaceId}`]);
@@ -169,6 +189,8 @@ async function allocateWorkstation(c: Queryable, workspaceId: string, agentId: s
   const current = await queryOne<{ id: string; department_id: string }>("SELECT id, department_id FROM office_workstations WHERE agent_id=$1", [agentId], c);
   if (current?.department_id === deptId) return current.id;
   if (current) await query("UPDATE office_workstations SET agent_id=NULL WHERE id=$1", [current.id], c);
+  // Serialise desk allocation per department so concurrent creations never pick the same desk index.
+  await query("SELECT pg_advisory_xact_lock(hashtext($1))", [`desk:${deptId}`], c);
   const free = await queryOne<{ id: string }>(
     "SELECT id FROM office_workstations WHERE department_id=$1 AND agent_id IS NULL ORDER BY idx LIMIT 1 FOR UPDATE", [deptId], c,
   );
@@ -193,7 +215,7 @@ interface WriteOpts { slug: string; config: AgentDefinitionInput; isOrchestrator
 async function writeAgent(c: PoolClient, workspaceId: string, userId: string | null, o: WriteOpts): Promise<string> {
   const cfg = o.config;
   const deptId = await departmentId(c, workspaceId, cfg.office.departmentKey);
-  const skills = await loadSkills(workspaceId, cfg.skills.map((s) => s.key));
+  const skills = await loadSkills(workspaceId, cfg.skills.map((s) => s.key), c); // same connection: never take a second one inside a transaction
   const compiled = compileAgent(cfg, skills, { isOrchestrator: o.isOrchestrator });
   let agentId = o.existingId ?? null;
   const identity = [cfg.nameEn, cfg.nameAr, cfg.description, cfg.descriptionAr || null, cfg.color, cfg.capabilities, cfg.roleTitle, cfg.roleTitleAr, cfg.personality, deptId, cfg.relationships.supervisor, cfg.office];

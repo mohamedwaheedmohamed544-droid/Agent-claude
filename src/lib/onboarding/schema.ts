@@ -100,6 +100,7 @@ export type FunctionKey = (typeof FUNCTIONS)[number]["key"];
 export const FUNCTION_STATUSES = [
   o("internal", "We have a team", "لدينا فريق"), o("outsourced", "Outsourced", "مُسند لجهة خارجية"),
   o("missing", "We need it but don't have it", "نحتاجها وليست لدينا"), o("not_needed", "Not relevant", "غير مطلوبة"),
+  o("help", "Help requested", "طُلبت المساعدة"),
 ] as const;
 export type FunctionStatus = (typeof FUNCTION_STATUSES)[number]["key"];
 
@@ -221,14 +222,14 @@ export const AnswersSchema = z.object({
     subIndustry: text(120),
     website: z.string().trim().max(200).refine((v) => !v || /^https?:\/\/[^\s]+\.[^\s]+$/i.test(v), "Enter a full URL such as https://example.com").default(""),
     size: z.enum(keysOf(SIZES)),
-    businessType: z.enum(keysOf(BUSINESS_TYPES)),
+    businessType: z.enum(keysOf(BUSINESS_TYPES)).optional(),
     language: z.enum(keysOf(LANGUAGES)),
   }),
   business: z.object({
-    offerings: z.array(z.string().trim().min(1).max(120)).min(1).max(10),
-    targetCustomers: z.string().trim().min(2).max(500),
+    offerings: z.array(z.string().trim().min(1).max(120)).max(10).default([]),
+    targetCustomers: text(500),
     revenueChannels: multi(REVENUE_CHANNELS),
-    objectives: multi(OBJECTIVES).refine((v) => v.length > 0, "Choose at least one objective"),
+    objectives: multi(OBJECTIVES),
     challenges: multi(CHALLENGES),
     otherChallenges: text(500),
   }),
@@ -245,10 +246,12 @@ export const AnswersSchema = z.object({
     humanOnly: multi(HUMAN_ONLY),
     otherHumanOnly: text(500),
     sensitiveData: multi(SENSITIVE_DATA),
+    /** Quick sign-up: the help areas the customer picked (source of truth for explanations). */
+    helpAreas: z.array(z.string().max(40)).max(20).default([]),
   }),
   systems: z.object(Object.fromEntries(SYSTEM_CATEGORY_KEYS.map((k) => [k, SystemAnswerSchema.optional()])) as Record<SystemCategory, z.ZodOptional<typeof SystemAnswerSchema>>),
   priorities: z.object({
-    ranked: z.array(z.enum(keysOf(PRIORITIES))).min(1).max(3),
+    ranked: z.array(z.enum(keysOf(PRIORITIES))).max(3).default([]),
   }),
 });
 export type Answers = z.infer<typeof AnswersSchema>;
@@ -356,4 +359,82 @@ export function isComplete(a: PartialAnswers): a is Answers {
 
 export function labelOf(list: readonly Option[], key: string, locale: "en" | "ar"): string {
   return list.find((x) => x.key === key)?.label[locale] ?? key;
+}
+
+// ───────────────────────── Quick sign-up (the only questionnaire customers see) ─────────────────────────
+
+/**
+ * One list replaces the long questionnaire: "What should your digital team handle?"
+ * Each area maps to the work items, needs and business function the engine already understands.
+ */
+export interface HelpArea extends Option {
+  function: FunctionKey;
+  tasks?: TaskKey[];
+  research?: string[];
+  reporting?: string[];
+  followUps?: string[];
+}
+const h = (key: string, en: string, ar: string, fn: FunctionKey, m: Omit<HelpArea, "key" | "label" | "function">): HelpArea => ({ key, label: { en, ar }, function: fn, ...m });
+
+export const HELP_AREAS: HelpArea[] = [
+  h("sales", "Finding clients & sales follow-up", "البحث عن العملاء ومتابعة المبيعات", "sales", { tasks: ["lead_research"], research: ["leads"], followUps: ["leads"] }),
+  h("proposals", "Proposals & tenders", "العروض والمناقصات", "proposals", { tasks: ["proposal_writing", "tender_review"], research: ["tenders"] }),
+  h("reports", "Reports & KPIs", "التقارير ومؤشرات الأداء", "research", { tasks: ["weekly_reporting"], reporting: ["kpi", "management"] }),
+  h("research", "Market & competitor research", "أبحاث السوق والمنافسين", "research", { tasks: ["market_research"], research: ["market", "competitors"] }),
+  h("marketing", "Marketing & social media content", "التسويق ومحتوى التواصل الاجتماعي", "marketing", { tasks: ["social_content"] }),
+  h("admin", "Meetings, scheduling & email follow-up", "الاجتماعات والجدولة ومتابعة البريد", "operations", { tasks: ["scheduling", "meeting_notes", "email_followup"], followUps: ["clients"] }),
+  h("projects", "Client projects & delivery tracking", "مشاريع العملاء ومتابعة التنفيذ", "delivery", { tasks: ["project_tracking", "client_reporting"], reporting: ["client"] }),
+  h("operations", "Internal tasks & follow-ups", "المهام الداخلية والمتابعات", "operations", { followUps: ["internal"] }),
+  h("finance", "Invoices & financial reports", "الفواتير والتقارير المالية", "finance", { tasks: ["invoice_followup"], reporting: ["financial"], followUps: ["payments"] }),
+  h("hiring", "Hiring & CV screening", "التوظيف وفرز السير الذاتية", "hr", { tasks: ["candidate_screening"], followUps: ["candidates"] }),
+  h("support", "Answering customer inquiries", "الرد على استفسارات العملاء", "customer_support", { tasks: ["customer_inquiries"] }),
+];
+export const HELP_BY_KEY = new Map(HELP_AREAS.map((x) => [x.key, x]));
+
+export const EMAIL_PROVIDERS = [
+  o("google_workspace", "Google Workspace (Gmail)", "Google Workspace (Gmail)"),
+  o("microsoft_365", "Microsoft 365 (Outlook)", "Microsoft 365 (Outlook)"),
+  o("other", "Another provider", "مزوّد آخر"),
+  o("none", "No company email", "لا يوجد بريد للشركة"),
+] as const;
+
+export const QuickAnswersSchema = z.object({
+  companyName: z.string().trim().min(1, "Enter your company name").max(120),
+  country: z.enum(keysOf(COUNTRIES)).default("SA"),
+  industry: z.enum(keysOf(INDUSTRIES), { message: "Choose your industry" }),
+  size: z.enum(keysOf(SIZES), { message: "Choose your company size" }),
+  language: z.enum(keysOf(LANGUAGES), { message: "Choose a working language" }),
+  help: z.array(z.string().refine((k) => HELP_BY_KEY.has(k), "Unknown option")).min(1, "Choose at least one area").max(HELP_AREAS.length),
+  email: z.enum(keysOf(EMAIL_PROVIDERS), { message: "Choose your email provider" }),
+});
+export type QuickAnswers = z.infer<typeof QuickAnswersSchema>;
+
+/**
+ * Expands the quick answers into the engine's model. Only what the customer said is filled in:
+ * functions get status "help" (they asked for help there), work items come from the chosen areas,
+ * systems come from the email choice; everything else stays empty rather than guessed.
+ */
+export function expandQuick(q: QuickAnswers): Answers {
+  const areas = q.help.map((k) => HELP_BY_KEY.get(k)!);
+  const uniq = <T,>(xs: T[]) => [...new Set(xs)];
+  const functions: Record<string, FunctionAnswer> = {};
+  for (const a of areas) {
+    const fn = a.function === "hr" && q.industry === "recruitment" ? "recruitment" : a.function;
+    functions[fn] = { status: "help", teamSize: null, notes: "" };
+  }
+  const tool = q.email === "google_workspace" || q.email === "microsoft_365" ? [q.email] : [];
+  const sys = (other = "") => (q.email === "none" ? { tools: [], other: "", none: true } : { tools: tool, other, none: false });
+  return AnswersSchema.parse({
+    identity: { companyName: q.companyName, country: q.country, locations: [], industry: q.industry, subIndustry: "", website: "", size: q.size, language: q.language },
+    business: { offerings: [], targetCustomers: "", revenueChannels: [], objectives: [], challenges: [], otherChallenges: "" },
+    structure: { functions },
+    work: {
+      repetitiveTasks: uniq(areas.flatMap((a) => a.tasks ?? [])), timeConsumingTasks: [],
+      researchNeeds: uniq(areas.flatMap((a) => a.research ?? [])), reportingNeeds: uniq(areas.flatMap((a) => a.reporting ?? [])),
+      followUps: uniq(areas.flatMap((a) => a.followUps ?? [])), approvalAreas: [], humanOnly: [], otherHumanOnly: "", sensitiveData: [],
+      helpAreas: q.help,
+    },
+    systems: { email: sys(q.email === "other" ? "Other email provider" : ""), calendar: q.email === "other" ? undefined : sys() },
+    priorities: { ranked: [] },
+  });
 }

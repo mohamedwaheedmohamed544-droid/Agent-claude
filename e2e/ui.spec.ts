@@ -10,8 +10,16 @@ async function signupViaUi(page: Page) {
   await page.getByLabel("Full name").fill("Mona Analyst");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
-  // New accounts land on guided onboarding; these tests exercise the rest of the app.
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Company name").fill("Mona Co");
+  await page.getByRole("radio", { name: "Technology & digital services" }).click();
+  await page.getByRole("radio", { name: "1–9 employees" }).click();
+  await page.getByRole("radio", { name: "English", exact: true }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Reports & KPIs" }).click();
+  await page.getByRole("radio", { name: "No company email" }).click();
+  await page.getByRole("button", { name: "Create account & propose my team" }).click();
+  // New accounts land on their workforce proposal; these tests exercise the rest of the app.
   await page.waitForURL((u) => u.pathname === "/onboarding");
   await page.goto("/");
   return email;

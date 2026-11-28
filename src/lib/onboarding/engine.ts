@@ -18,7 +18,7 @@ import { BUILTIN_SKILLS } from "../agents/catalog";
 import {
   APPROVAL_AREAS, CHALLENGES, COUNTRIES, FOLLOWUPS, FUNCTIONS, HUMAN_ONLY, INDUSTRIES, LANGUAGES, OBJECTIVES, PRIORITIES,
   REPORTING_NEEDS, RESEARCH_NEEDS, REVENUE_CHANNELS, SENSITIVE_DATA, SIZES, SYSTEM_CATEGORIES, TASKS, BUSINESS_TYPES,
-  relevantFunctions, type Answers, type Bi, type FunctionKey, type Option, type SystemCategory,
+  HELP_AREAS, relevantFunctions, type Answers, type Bi, type FunctionKey, type Option, type SystemCategory,
 } from "./schema";
 import { FUNCTION_DEPARTMENTS, ROLES, ROLE_BY_KEY, WORKFLOWS, type RoleDef } from "./catalog";
 import type {
@@ -47,6 +47,7 @@ const GROUPS: Record<string, { path: string; list: readonly Option[]; prefix: Bi
   humanOnly: { path: "work.humanOnly", list: HUMAN_ONLY, prefix: bi("Human-only", "للبشر فقط") },
   sensitive: { path: "work.sensitiveData", list: SENSITIVE_DATA, prefix: bi("Sensitive data", "بيانات حساسة") },
   function: { path: "structure.functions", list: FUNCTIONS, prefix: bi("Team", "فريق") },
+  help: { path: "work.helpAreas", list: HELP_AREAS, prefix: bi("You want help with", "تريدون المساعدة في") },
 };
 
 function basis(group: keyof typeof GROUPS, key: string, suffix?: Bi): Basis {
@@ -58,11 +59,17 @@ function basis(group: keyof typeof GROUPS, key: string, suffix?: Bi): Basis {
 const STATUS_TEXT: Record<string, Bi> = {
   internal: bi("you have a team", "لديكم فريق"), missing: bi("you need it but don't have it", "تحتاجونها وليست لديكم"),
   outsourced: bi("outsourced", "مُسندة لجهة خارجية"), not_needed: bi("not relevant", "غير مطلوبة"),
+  help: bi("you asked the digital team to help here", "طلبتم مساعدة الفريق الرقمي فيها"),
 };
 
 /** Which answers support a trigger like "task:lead_research". Returns [] when the customer did not state it. */
 function triggerBasis(a: Answers, trigger: string): Basis[] {
   const [group, key] = trigger.split(":") as [string, string];
+  // Quick sign-up: explain with the help area the customer actually picked, not the derived work item.
+  if (a.work.helpAreas.length && ["task", "research", "reporting", "followup"].includes(group)) {
+    const field = { task: "tasks", research: "research", reporting: "reporting", followup: "followUps" }[group] as "tasks" | "research" | "reporting" | "followUps";
+    return HELP_AREAS.filter((h) => a.work.helpAreas.includes(h.key) && (h[field] as string[] | undefined)?.includes(key)).map((h) => basis("help", h.key));
+  }
   const out: Basis[] = [];
   if (group === "task") {
     if (a.work.repetitiveTasks.includes(key as never)) out.push(basis("task", key));
@@ -89,7 +96,7 @@ export function buildOperatingProfile(a: Answers): OperatingProfile {
   const id = a.identity;
   const facts: Fact[] = [];
   const fact = (key: string, statement: Bi, origin: Origin, b: Basis[] = []) => facts.push({ key, statement, origin, basis: b });
-  const relevant = relevantFunctions(a);
+  const relevant = [...new Set([...relevantFunctions(a), ...(Object.keys(a.structure.functions) as FunctionKey[])])];
   const functions = relevant.map((k) => {
     const f = a.structure.functions[k] ?? { status: "not_needed" as const, teamSize: null, notes: "" };
     return { key: k, label: lbl(FUNCTIONS, k), status: f.status, teamSize: f.teamSize, notes: f.notes };
@@ -97,10 +104,11 @@ export function buildOperatingProfile(a: Answers): OperatingProfile {
 
   fact("company", bi(`${id.companyName} — ${lbl(INDUSTRIES, id.industry).en}${id.subIndustry ? ` (${id.subIndustry})` : ""}, ${lbl(COUNTRIES, id.country).en}`,
     `${id.companyName} — ${lbl(INDUSTRIES, id.industry).ar}${id.subIndustry ? ` (${id.subIndustry})` : ""}، ${lbl(COUNTRIES, id.country).ar}`), "provided");
-  fact("size", bi(`${lbl(SIZES, id.size).en}; ${lbl(BUSINESS_TYPES, id.businessType).en}`, `${lbl(SIZES, id.size).ar}؛ ${lbl(BUSINESS_TYPES, id.businessType).ar}`), "provided");
+  fact("size", id.businessType ? bi(`${lbl(SIZES, id.size).en}; ${lbl(BUSINESS_TYPES, id.businessType).en}`, `${lbl(SIZES, id.size).ar}؛ ${lbl(BUSINESS_TYPES, id.businessType).ar}`) : lbl(SIZES, id.size), "provided");
   fact("language", bi(`Work language: ${lbl(LANGUAGES, id.language).en}`, `لغة العمل: ${lbl(LANGUAGES, id.language).ar}`), "provided");
-  fact("offerings", bi(`Offers: ${a.business.offerings.join(", ")}`, `الخدمات والمنتجات: ${a.business.offerings.join("، ")}`), "provided");
-  fact("customers", bi(`Target customers: ${a.business.targetCustomers}`, `العملاء المستهدفون: ${a.business.targetCustomers}`), "provided");
+  if (a.business.offerings.length) fact("offerings", bi(`Offers: ${a.business.offerings.join(", ")}`, `الخدمات والمنتجات: ${a.business.offerings.join("، ")}`), "provided");
+  if (a.business.targetCustomers) fact("customers", bi(`Target customers: ${a.business.targetCustomers}`, `العملاء المستهدفون: ${a.business.targetCustomers}`), "provided");
+  if (a.work.helpAreas.length) fact("help", bi(`You want help with: ${a.work.helpAreas.map((k) => lbl(HELP_AREAS, k).en).join(", ")}`, `تريدون المساعدة في: ${a.work.helpAreas.map((k) => lbl(HELP_AREAS, k).ar).join("، ")}`), "provided", a.work.helpAreas.map((k) => basis("help", k)));
   if (id.website) fact("website", bi(`Website: ${id.website} (recorded, not visited)`, `الموقع: ${id.website} (مسجّل ولم تتم زيارته)`), "provided");
 
   const missing = functions.filter((f) => f.status === "missing").map((f) => f.key);
@@ -121,7 +129,7 @@ export function buildOperatingProfile(a: Answers): OperatingProfile {
 
   return {
     engine: ENGINE_VERSION,
-    company: { name: id.companyName, country: id.country, locations: id.locations, industry: id.industry, subIndustry: id.subIndustry, website: id.website, size: id.size, businessType: id.businessType, language: id.language },
+    company: { name: id.companyName, country: id.country, locations: id.locations, industry: id.industry, subIndustry: id.subIndustry, website: id.website, size: id.size, businessType: id.businessType ?? null, language: id.language },
     model: { offerings: a.business.offerings, targetCustomers: a.business.targetCustomers, revenueChannels: a.business.revenueChannels, objectives: a.business.objectives, challenges: a.business.challenges },
     functions,
     demand: { repetitiveTasks: a.work.repetitiveTasks, timeConsumingTasks: a.work.timeConsumingTasks, researchNeeds: a.work.researchNeeds, reportingNeeds: a.work.reportingNeeds, followUps: a.work.followUps },
@@ -158,7 +166,7 @@ function roleAgent(role: RoleDef, key: string, dept: FunctionKey, b: Basis[], or
 export function generateBlueprint(a: Answers): WorkforceBlueprint {
   const profile = buildOperatingProfile(a);
   const statusOf = new Map(profile.functions.map((f) => [f.key, f.status]));
-  const staffable = (f: FunctionKey) => ["internal", "missing"].includes(statusOf.get(f) ?? "");
+  const staffable = (f: FunctionKey) => ["internal", "missing", "help"].includes(statusOf.get(f) ?? "");
 
   const agents: BlueprintAgent[] = [];
   const openQuestions: WorkforceBlueprint["openQuestions"] = [];
@@ -207,7 +215,9 @@ export function generateBlueprint(a: Answers): WorkforceBlueprint {
     const d = FUNCTION_DEPARTMENTS[fn];
     const st = statusOf.get(fn)!;
     departments.push({ key: d.key, function: fn, name: d.name, color: d.color, objective: d.objective, isNew: st === "missing",
-      why: st === "missing"
+      why: st === "help"
+        ? bi(`You asked the digital team to help with ${lbl(FUNCTIONS, fn).en}.`, `طلبتم مساعدة الفريق الرقمي في ${lbl(FUNCTIONS, fn).ar}.`)
+        : st === "missing"
         ? bi(`You told us you need ${lbl(FUNCTIONS, fn).en} but don't have it; this department fills that gap.`, `ذكرتم أنكم تحتاجون ${lbl(FUNCTIONS, fn).ar} وليست لديكم؛ هذا القسم يسد هذه الفجوة.`)
         : bi(`Your ${lbl(FUNCTIONS, fn).en} team has work that agents can prepare (see each agent).`, `لدى فريق ${lbl(FUNCTIONS, fn).ar} أعمال يمكن للوكلاء تجهيزها (انظر كل وكيل).`),
       basis: [basis("function", fn, STATUS_TEXT[st])], origin: "provided" });

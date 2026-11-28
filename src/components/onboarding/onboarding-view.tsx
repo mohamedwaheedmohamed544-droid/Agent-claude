@@ -6,48 +6,66 @@ import { ArrowRight, Building2, Bot, CheckCircle2, Play, Plug, RefreshCcw, Spark
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useT } from "@/components/providers";
-import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, LoadingBlock, PageHeader, Textarea } from "@/components/ui";
-import { CHALLENGES, FUNCTION_STATUSES, FUNCTIONS, INDUSTRIES, OBJECTIVES, PRIORITIES, SIZES, labelOf, type PartialAnswers } from "@/lib/onboarding/schema";
+import { Alert, Badge, Button, Card, CardHeader, ErrorState, LoadingBlock, PageHeader } from "@/components/ui";
 import type { BlueprintRecord, OnboardingState } from "@/lib/onboarding/types";
-import { OnboardingWizard } from "./wizard";
+import { CompanyFields, EMPTY_QUICK, NeedsFields, companyError, needsError, type QuickDraft } from "./company-form";
 import { BlueprintReview, type Impact } from "./blueprint-review";
 import { useBi } from "./controls";
 
 type State = OnboardingState & { impact: Impact | null };
 
-function AnswersSummary({ state, onEdit, onGenerated }: { state: State; onEdit: () => void; onGenerated: () => void }) {
-  const { t, locale } = useT();
-  const a = state.answers as PartialAnswers;
-  const [note, setNote] = useState("");
+/** The short company form (same questions as sign-up). Saving it prepares a new proposal immediately. */
+function QuickForm({ state, onGenerated }: { state: State; onGenerated: () => void }) {
+  const { t } = useT();
+  const saved = state.answers as Partial<QuickDraft>;
+  const [draft, setDraft] = useState<QuickDraft>({ ...EMPTY_QUICK, ...saved, help: Array.isArray(saved.help) ? saved.help : [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const revising = Boolean(state.blueprint);
-  const generate = async () => {
+  const save = async () => {
+    const k = companyError(draft) ?? needsError(draft);
+    if (k) return setError(t(k));
     setBusy(true); setError(null);
-    try { await api("/api/onboarding/proposal", { body: { revisionNote: note || null } }); onGenerated(); }
+    try { await api("/api/onboarding", { method: "PUT", body: { data: draft } }); onGenerated(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  const fns = Object.entries(a.structure?.functions ?? {});
   return (
-    <Card>
-      <CardHeader title={t("onb.review.answersTitle")} actions={state.canManage && <Button variant="ghost" onClick={onEdit}>{t("onb.review.editAnswers")}</Button>} />
-      <dl className="grid gap-x-6 gap-y-3 px-5 pb-5 text-[13px] sm:grid-cols-2">
-        <div><dt className="text-fg-3">{t("onb.q.companyName")}</dt><dd className="font-medium text-fg" dir="auto">{a.identity?.companyName}</dd></div>
-        <div><dt className="text-fg-3">{t("onb.q.industry")}</dt><dd className="text-fg">{labelOf(INDUSTRIES, a.identity?.industry ?? "", locale)} · {labelOf(SIZES, a.identity?.size ?? "", locale)}</dd></div>
-        <div><dt className="text-fg-3">{t("onb.q.objectives")}</dt><dd className="text-fg">{(a.business?.objectives ?? []).map((k) => labelOf(OBJECTIVES, k, locale)).join("، ")}</dd></div>
-        <div><dt className="text-fg-3">{t("onb.q.challenges")}</dt><dd className="text-fg">{(a.business?.challenges ?? []).map((k) => labelOf(CHALLENGES, k, locale)).join("، ") || "—"}</dd></div>
-        <div className="sm:col-span-2"><dt className="text-fg-3">{t("onb.q.functions")}</dt>
-          <dd className="mt-1 flex flex-wrap gap-1.5">{fns.map(([k, f]) => <Badge key={k} tone={f.status === "internal" ? "success" : f.status === "missing" ? "warning" : "neutral"}>{labelOf(FUNCTIONS, k, locale)} · {labelOf(FUNCTION_STATUSES, f.status ?? "", locale)}</Badge>)}</dd></div>
-        <div className="sm:col-span-2"><dt className="text-fg-3">{t("onb.q.priorities")}</dt><dd className="text-fg">{(a.priorities?.ranked ?? []).map((k, i) => `${i + 1}. ${labelOf(PRIORITIES, k, locale)}`).join("  ")}</dd></div>
-      </dl>
+    <Card className="max-w-3xl p-5 sm:p-6">
+      <h2 className="text-[18px] font-semibold text-fg">{t("onb.su.formTitle")}</h2>
+      <p className="mt-1 text-[13px] text-fg-3">{t("onb.su.formBody")}</p>
+      <div className="mt-6 space-y-8">
+        <CompanyFields value={draft} onChange={setDraft} />
+        <div className="border-t border-border pt-6"><NeedsFields value={draft} onChange={setDraft} /></div>
+      </div>
+      {error && <div className="mt-5"><Alert tone="danger">{error}</Alert></div>}
       {state.canManage && (
-        <div className="space-y-3 border-t border-border px-5 py-4">
-          {revising && <Field label={t("onb.review.revisionNote")}><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} dir="auto" /></Field>}
-          {error && <Alert tone="danger">{error}</Alert>}
-          <Button size="lg" onClick={generate} loading={busy} icon={<Sparkles className="size-4" />}>{revising ? t("onb.review.regenerate") : t("onb.review.generate")}</Button>
+        <div className="mt-6 border-t border-border pt-4">
+          <Button size="lg" onClick={save} loading={busy} icon={<Sparkles className="size-4" />}>{t("onb.su.save")}</Button>
         </div>
       )}
     </Card>
+  );
+}
+
+type IntegrationEntry = { provider: string; configured: boolean; status: string };
+
+function ConnectButton({ provider, name }: { provider: string; name: string }) {
+  const { t } = useT();
+  const { data } = useApi<{ integrations: IntegrationEntry[] }>("/api/integrations");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const entry = data?.integrations.find((i) => i.provider === provider);
+  if (entry?.status === "connected") return <Badge tone="success">{name} ✓</Badge>;
+  if (entry && !entry.configured) return <p className="text-[12.5px] text-warning">{t("onb.done.notConfigured", { name })}</p>;
+  const connect = async () => {
+    setBusy(true); setError(null);
+    try { window.location.href = (await api<{ authorizeUrl: string }>(`/api/integrations/${provider}/connect`, { body: {} })).authorizeUrl; }
+    catch (e) { setError((e as Error).message); setBusy(false); }
+  };
+  return (
+    <div>
+      <Button size="sm" onClick={connect} loading={busy || !data} icon={<Plug className="size-3.5" />}>{t("onb.done.connectNow", { name })}</Button>
+      {error && <p className="mt-1 text-[12px] text-danger">{error}</p>}
+    </div>
   );
 }
 
@@ -96,7 +114,7 @@ function Done({ record, onRestart, canManage }: { record: BlueprintRecord; onRes
               <p className="flex items-center gap-2 text-[15px] font-semibold text-fg"><Plug className="size-4 text-accent" />{t("onb.done.connect")}</p>
               <p className="mt-1 text-[13px] text-fg-2">{t("onb.done.connectBody")}</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                {r.integrationsToConnect.map((i) => <Link key={i.key} href="/integrations"><Button size="sm" variant="outline" icon={<ArrowRight className="size-3.5 rtl:rotate-180" />}>{bi(i.name)}</Button></Link>)}
+                {r.integrationsToConnect.map((i) => <ConnectButton key={i.key} provider={i.key} name={bi(i.name)} />)}
               </div>
             </Card>
           )}
@@ -128,7 +146,7 @@ function Done({ record, onRestart, canManage }: { record: BlueprintRecord; onRes
 export function OnboardingView() {
   const { t } = useT();
   const { data, error, loading, reload, setData } = useApi<State>("/api/onboarding");
-  const [mode, setMode] = useState<"auto" | "wizard" | "summary">("auto");
+  const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   if (loading && !data) return <LoadingBlock rows={5} />;
@@ -136,18 +154,14 @@ export function OnboardingView() {
   const s = data!;
   const bp = s.blueprint;
   const pending = bp && ["proposed", "failed"].includes(bp.status);
-
-  let view: "wizard" | "summary" | "review" | "done";
-  if (mode === "wizard") view = "wizard";
-  else if (mode === "summary") view = "summary";
-  else if (pending) view = "review";
-  else if (bp?.status === "applied") view = "done";
-  else view = s.complete ? "summary" : "wizard";
-  if (view === "wizard" && !s.canManage) view = s.complete ? "summary" : "review";
+  let view: "form" | "review" | "done";
+  if (editing || !bp || (!pending && bp.status !== "applied")) view = "form";
+  else view = pending ? "review" : "done";
+  if (view === "form" && !s.canManage && bp) view = pending ? "review" : "done";
 
   const header = (
     <PageHeader icon={<Sparkles className="size-5" />} title={t("onb.title")} description={t("onb.subtitle")}
-      actions={view === "wizard" && s.canManage && s.status !== "active" ? (
+      actions={view === "form" && !bp && s.canManage && s.status !== "active" ? (
         <Button variant="ghost" onClick={async () => { await api("/api/onboarding/skip", { body: {} }); window.location.href = "/"; }}>{t("onb.skip")}</Button>
       ) : undefined} />
   );
@@ -157,16 +171,15 @@ export function OnboardingView() {
       {header}
       {!s.canManage && <div className="mb-4"><Alert tone="info">{t("onb.viewerNote")}</Alert></div>}
       {notice && <div className="mb-4"><Alert tone="warning">{notice}</Alert></div>}
-      {view === "wizard" && <OnboardingWizard state={s} onSaved={(n) => setData({ ...s, ...n })} onFinished={() => { setMode("summary"); void reload(); }} />}
-      {view === "summary" && <AnswersSummary state={s} onEdit={() => setMode("wizard")} onGenerated={() => { setMode("auto"); setNotice(null); void reload(); }} />}
+      {view === "form" && <QuickForm state={s} onGenerated={() => { setEditing(false); setNotice(null); void reload(); }} />}
       {view === "review" && bp && (
         <BlueprintReview record={bp} profile={s.profile} impact={s.impact} canManage={s.canManage}
           onChanged={(r, n) => { setNotice(n ?? null); if (r) setData({ ...s, blueprint: r }); void reload(); }}
-          onApproved={(r) => { setNotice(null); setData({ ...s, blueprint: r, status: "active" }); setMode("auto"); void reload(); }}
-          onEditAnswers={() => setMode("wizard")} />
+          onApproved={(r) => { setNotice(null); setData({ ...s, blueprint: r, status: "active" }); void reload(); }}
+          onEditAnswers={() => setEditing(true)} />
       )}
       {view === "review" && !bp && <Card className="p-6 text-[13px] text-fg-3">{t("onb.bp.nothing")}</Card>}
-      {view === "done" && bp && <Done record={bp} canManage={s.canManage} onRestart={() => setMode("summary")} />}
+      {view === "done" && bp && <Done record={bp} canManage={s.canManage} onRestart={() => setEditing(true)} />}
     </div>
   );
 }

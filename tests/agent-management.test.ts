@@ -258,3 +258,22 @@ describe("Agent Management — governance", () => {
     expect((await getOfficeState(u.workspaceId)).profiles.map((p) => p.slug)).not.toContain(copy.slug);
   });
 });
+
+describe("connection pool safety", () => {
+  it("many simultaneous first requests to a new workspace and parallel agent creation do not exhaust the pool", async () => {
+    const { makeUser } = await import("./helpers");
+    const { listAgentRecords, listDepartments, createAgent } = await import("@/lib/agents/registry");
+    const { defaultConfig } = await import("@/lib/agents/catalog");
+    const u = await makeUser("Pool Safety");
+    const started = Date.now();
+    // Dashboard-style burst on a never-seeded workspace (the pool holds 5 connections).
+    await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? listAgentRecords(u.workspaceId) : listDepartments(u.workspaceId))));
+    // Each creation runs a transaction that also loads skills; this deadlocked when skills used a second connection.
+    const made = await Promise.all(Array.from({ length: 8 }, (_, i) => createAgent(u.workspaceId, u.userId, defaultConfig({
+      nameAr: `متوازي ${i}`, nameEn: `Parallel ${i}`, skills: [{ key: "web_research", mandatory: false }],
+      office: { ...defaultConfig({ nameAr: "x", nameEn: "x" }).office, departmentKey: "research" },
+    }))));
+    expect(made).toHaveLength(8);
+    expect(Date.now() - started).toBeLessThan(9_000); // the pool's connection timeout is 10 s
+  }, 20_000);
+});

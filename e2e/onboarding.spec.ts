@@ -13,98 +13,47 @@ const shot = (page: Page, name: string) => (process.env.UPDATE_SCREENSHOTS ? pag
 type Snapshot = { ready: boolean; characters: Record<string, unknown> };
 const snap = (page: Page) => page.evaluate(() => (window as unknown as { __NEXUS_OFFICE__?: Snapshot }).__NEXUS_OFFICE__ ?? null);
 
-async function next(page: Page) {
-  await page.getByRole("button", { name: /Save & continue|Save & review answers/ }).click();
-}
-
 test.describe.configure({ mode: "serial" });
 
-test("register → onboarding → proposal → edit → approve → configured workforce", async ({ page }) => {
+test("3-step sign-up (account → company → team needs) → proposal → edit → approve → configured workforce", async ({ page }) => {
   test.setTimeout(180_000);
   await page.addInitScript(() => { try { localStorage.setItem("nexus-office-quality", "low"); } catch { /* ignore */ } });
 
-  // Register: new accounts land on guided onboarding.
+  // Step 1 — account
   await page.goto("/signup");
+  await expect(page.getByText("1. Your account")).toBeVisible();
   await page.getByLabel("Full name").fill("Sara Founder");
   await page.getByLabel("Email").fill(`onb-${randomUUID().slice(0, 8)}@example.com`);
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await page.waitForURL((u) => u.pathname === "/onboarding");
-  await expect(page.getByRole("heading", { name: "Set up your digital workforce" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
 
-  // A — identity
+  // Step 2 — company (4 questions); missing answers are caught before moving on
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Enter your company name.")).toBeVisible();
   await page.getByLabel("Company name").fill("Masar Advisory");
-  await page.getByLabel("Operating cities").fill("Riyadh");
-  await page.keyboard.press("Enter");
   await page.getByRole("radio", { name: "Consulting & professional services" }).click();
   await page.getByRole("radio", { name: "10–24 employees" }).click();
-  await page.getByRole("radio", { name: "B2G — government" }).click();
   await page.getByRole("radio", { name: "Arabic and English" }).click();
-  await next(page);
+  await page.getByRole("button", { name: "Continue" }).click();
 
-  // B — business model
-  await expect(page.getByRole("heading", { name: "Business model" })).toBeVisible();
-  await page.getByLabel("Main products and services").fill("Strategy consulting");
-  await page.keyboard.press("Enter");
-  await page.getByLabel("Describe your target customers").fill("Government entities and large companies in Saudi Arabia");
-  await page.getByRole("button", { name: "Tenders & RFPs" }).click();
-  await page.getByRole("button", { name: "Grow revenue and win more clients" }).click();
-  await page.getByRole("button", { name: "Better reporting and decisions" }).click();
-  await page.getByRole("button", { name: "Proposals and tenders take too long" }).click();
-  await page.getByRole("button", { name: "Reports take too long to prepare" }).click();
-  await next(page);
-
-  // C — teams (conditional: proposals shown for B2G, recruitment not shown for consulting)
-  await expect(page.getByRole("heading", { name: "Teams" })).toBeVisible();
-  await expect(page.locator('[data-function="proposals"]')).toBeVisible();
-  await expect(page.locator('[data-function="recruitment"]')).toHaveCount(0);
-  const status: Record<string, string> = {
-    sales: "We have a team", marketing: "Not relevant", delivery: "We have a team", operations: "We have a team",
-    finance: "Outsourced", hr: "Not relevant", research: "We need it but don't have it", proposals: "We have a team",
-  };
-  for (const [fn, label] of Object.entries(status)) await page.locator(`[data-function="${fn}"]`).getByRole("radio", { name: label }).click();
-  await next(page);
-
-  // D — work & processes
-  await expect(page.getByRole("heading", { name: "Work & processes" })).toBeVisible();
-  for (const name of ["Writing proposals", "Reviewing tenders & RFPs", "Weekly / monthly reports", "Meeting notes & action items"]) {
-    await page.getByRole("group", { name: /Which tasks are repetitive/ }).getByRole("button", { name }).click();
+  // Step 3 — what the digital team should handle + email provider
+  for (const name of ["Proposals & tenders", "Reports & KPIs", "Market & competitor research", "Meetings, scheduling & email follow-up", "Finding clients & sales follow-up"]) {
+    await page.getByRole("button", { name }).click();
   }
-  await page.getByRole("group", { name: /What do you research regularly/ }).getByRole("button", { name: "Competitors" }).click();
-  await page.getByRole("group", { name: /What do you research regularly/ }).getByRole("button", { name: "Tender opportunities" }).click();
-  await page.getByRole("button", { name: "Internal KPI reports" }).click();
-  await page.getByRole("button", { name: "Sending emails to people outside the company" }).click();
-  await page.getByRole("button", { name: "Pricing and quotations" }).click();
-  await page.getByRole("button", { name: "Final pricing decisions" }).click();
-  await page.getByLabel(/Any other rule for the digital workforce/).fill("Never contact a government client directly");
-  await next(page);
+  await page.getByRole("radio", { name: "Microsoft 365 (Outlook)" }).click();
+  await page.getByRole("button", { name: "Create account & propose my team" }).click();
 
-  // E — systems
-  await expect(page.getByRole("heading", { name: "Systems" })).toBeVisible();
-  await page.locator('[data-system="email"]').getByRole("button", { name: /Microsoft 365/ }).click();
-  await page.locator('[data-system="calendar"]').getByRole("button", { name: /Outlook Calendar/ }).click();
-  await page.locator('[data-system="project_management"]').getByRole("button", { name: "Asana" }).click();
-  await next(page);
-
-  // F — priorities
-  await page.getByRole("button", { name: "Increase revenue" }).click();
-  await page.getByRole("button", { name: "Better reporting & decision support" }).click();
-  await next(page);
-
-  // Summary → proposal
-  await expect(page.getByText("Your company profile")).toBeVisible();
-  await page.getByRole("button", { name: "Generate workforce proposal" }).click();
+  // The account, company profile and proposal are created together; the user lands on the proposal.
+  await page.waitForURL((u) => u.pathname === "/onboarding");
   await expect(page.getByRole("heading", { name: "Workforce proposal v1" })).toBeVisible({ timeout: 20_000 });
 
   // Every recommendation explains itself; unsupported systems are labelled honestly.
   const proposal = page.locator('[data-agent="proposal_specialist"]');
   await expect(proposal).toContainText("Proposal & Tender Specialist");
-  await expect(proposal).toContainText("Repetitive task: Writing proposals");
-  await expect(page.locator('[data-department="research"]')).toContainText("New capability");
+  await expect(proposal).toContainText("You want help with: Proposals & tenders");
+  await expect(page.locator('[data-department="research"]')).toContainText("You asked the digital team to help");
   await expect(page.locator('[data-integration="microsoft"]')).toContainText("Connector available");
-  await expect(page.locator('[data-integration="asana"]')).toContainText("No connector yet");
   await expect(page.locator('[data-approval="external_send"]').getByRole("switch")).toBeDisabled();
-  await expect(page.locator('[data-approval="customer_rule"]')).toContainText("Never contact a government client directly");
   await expect(page.getByText(/Your answers point to a Marketing Strategist/)).toBeVisible(); // open question, not an agent
   await expect(page.locator('[data-agent="marketing_strategist"]')).toHaveCount(0);
   await shot(page, "onboarding-proposal");
@@ -133,7 +82,8 @@ test("register → onboarding → proposal → edit → approve → configured w
   await dialog.getByRole("button", { name: "Approve & create workforce" }).click();
 
   await expect(page.getByRole("heading", { name: "Your digital workforce is ready" })).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByRole("button", { name: "Microsoft 365" })).toBeVisible();
+  // One-click connect is offered; this test server has no Microsoft OAuth app, so it explains what is missing.
+  await expect(page.getByText("Connecting Microsoft 365 needs the platform administrator")).toBeVisible();
   await shot(page, "onboarding-done");
 
   // The workforce is real: agents, departments and approval policy via the API.
@@ -179,4 +129,11 @@ test("Arabic interface renders the questionnaire right-to-left", async ({ page, 
   // The dashboard invites the admin to finish setup.
   await page.goto("/");
   await expect(page.getByTestId("onboarding-card")).toBeVisible();
+});
+
+test("sign-up with incomplete company details is refused and creates no account", async ({ request }) => {
+  const email = `onb-bad-${randomUUID().slice(0, 8)}@example.com`;
+  const r = await request.post("/api/auth/signup", { data: { name: "Bad", email, password: PASSWORD, onboarding: { companyName: "X", industry: "consulting", size: "10-24", language: "en", help: [], email: "none" } } });
+  expect(r.status()).toBe(400);
+  expect((await request.post("/api/auth/login", { data: { email, password: PASSWORD } })).status()).toBe(401);
 });

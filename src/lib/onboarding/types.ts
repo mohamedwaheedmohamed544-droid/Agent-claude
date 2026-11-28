@@ -10,9 +10,9 @@ export interface Fact { key: string; statement: Bi; origin: Origin; basis: Basis
 
 export interface OperatingProfile {
   engine: string;
-  company: { name: string; country: string; locations: string[]; industry: string; subIndustry: string; website: string; size: string; businessType: string; language: "ar" | "en" | "both" };
+  company: { name: string; country: string; locations: string[]; industry: string; subIndustry: string; website: string; size: string; businessType: string | null; language: "ar" | "en" | "both" };
   model: { offerings: string[]; targetCustomers: string; revenueChannels: string[]; objectives: string[]; challenges: string[] };
-  functions: Array<{ key: FunctionKey; label: Bi; status: "internal" | "outsourced" | "missing" | "not_needed"; teamSize: number | null; notes: string }>;
+  functions: Array<{ key: FunctionKey; label: Bi; status: "internal" | "outsourced" | "missing" | "not_needed" | "help"; teamSize: number | null; notes: string }>;
   demand: { repetitiveTasks: string[]; timeConsumingTasks: string[]; researchNeeds: string[]; reportingNeeds: string[]; followUps: string[] };
   governance: {
     approvalAreas: string[]; humanOnly: string[]; otherHumanOnly: string; sensitiveData: string[];

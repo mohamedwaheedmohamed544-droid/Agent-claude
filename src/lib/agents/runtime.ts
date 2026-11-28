@@ -1,4 +1,4 @@
-import { query, queryOne } from "../db";
+import { query, queryOne, type Queryable } from "../db";
 import { allTools, getTool } from "../tools/registry";
 import { SAFETY_POLICY } from "./definitions";
 import type { AgentDefinitionInput, AgentLifecycle, AgentPermissions, ModelTier, SkillRecord } from "./types";
@@ -57,13 +57,13 @@ export function invalidateRuntime(workspaceId: string, slug?: string) {
   for (const k of cache.keys()) if (k.startsWith(`${workspaceId}:`) && (!slug || k === `${workspaceId}:${slug}`)) cache.delete(k);
 }
 
-export async function loadSkills(workspaceId: string, keys: string[]): Promise<SkillRecord[]> {
+export async function loadSkills(workspaceId: string, keys: string[], client?: Queryable): Promise<SkillRecord[]> {
   if (!keys.length) return [];
   return query<SkillRecord>(
     `SELECT DISTINCT ON (key) key, name, name_ar AS "nameAr", description, category, instructions, required_tools AS "requiredTools",
             depends_on AS "dependsOn", (workspace_id IS NULL) AS builtin
        FROM skills WHERE (workspace_id=$1 OR workspace_id IS NULL) AND key = ANY($2) ORDER BY key, (workspace_id IS NULL)`,
-    [workspaceId, keys],
+    [workspaceId, keys], client,
   );
 }
 

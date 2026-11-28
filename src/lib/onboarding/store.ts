@@ -16,7 +16,7 @@ import { createAgent, ensureWorkspaceSeeded, getAgentRecord, listAgentRecords, l
 import type { AgentDefinitionInput } from "../agents/types";
 import { getWorkspaceSettings } from "../settings";
 import { ROLE_RANK, type Role } from "../auth/session";
-import { STEPS, cleanStep, isComplete, type Answers, type PartialAnswers, type StepKey } from "./schema";
+import { QuickAnswersSchema, expandQuick, type Answers, type QuickAnswers } from "./schema";
 import { ENGINE_VERSION, applyEdit, blueprintHash, buildOperatingProfile, generateBlueprint, BlueprintEditError } from "./engine";
 import type { BlueprintEdit, BlueprintRecord, BlueprintStatus, GenerationReport, OnboardingState, WorkforceBlueprint } from "./types";
 
@@ -41,19 +41,15 @@ async function setStatus(workspaceId: string, status: OnboardingState["status"])
   await query("UPDATE workspaces SET onboarding_status=$2, updated_at=now() WHERE id=$1", [workspaceId, status]);
 }
 
-async function loadAnswers(workspaceId: string): Promise<{ answers: PartialAnswers; currentStep: string; profile: unknown } | null> {
-  const r = await queryOne<{ answers: PartialAnswers; current_step: string; profile: unknown }>("SELECT answers, current_step, profile FROM company_profiles WHERE workspace_id=$1", [workspaceId]);
-  return r ? { answers: r.answers, currentStep: r.current_step, profile: r.profile } : null;
+async function loadAnswers(workspaceId: string): Promise<{ answers: Record<string, unknown>; profile: unknown } | null> {
+  const r = await queryOne<{ answers: Record<string, unknown>; profile: unknown }>("SELECT answers, profile FROM company_profiles WHERE workspace_id=$1", [workspaceId]);
+  return r ? { answers: r.answers, profile: r.profile } : null;
 }
 
-/** Re-validates every step in order (later steps depend on earlier answers). Returns the first invalid step. */
-function validateAll(a: PartialAnswers): { answers: Answers | null; invalidStep: StepKey | null } {
-  const out: PartialAnswers = {};
-  for (const s of STEPS) {
-    if (a[s] === undefined) return { answers: null, invalidStep: s };
-    try { (out as Record<string, unknown>)[s] = cleanStep(s, a[s], out); } catch { return { answers: null, invalidStep: s }; }
-  }
-  return isComplete(out) ? { answers: out, invalidStep: null } : { answers: null, invalidStep: "identity" };
+/** The stored quick sign-up answers, expanded into the engine model (null when missing or incomplete). */
+function validateAll(raw: Record<string, unknown> | undefined): { answers: Answers | null; quick: QuickAnswers | null; invalidStep: string | null } {
+  const q = QuickAnswersSchema.safeParse(raw ?? {});
+  return q.success ? { answers: expandQuick(q.data), quick: q.data, invalidStep: null } : { answers: null, quick: null, invalidStep: "company" };
 }
 
 export async function getOnboardingState(workspaceId: string, role: Role): Promise<OnboardingState> {
@@ -65,8 +61,8 @@ export async function getOnboardingState(workspaceId: string, role: Role): Promi
   const v = validateAll(stored?.answers ?? {});
   return {
     status: ws?.onboarding_status ?? "not_started",
-    answers: (stored?.answers ?? {}) as Record<string, unknown>,
-    currentStep: stored?.currentStep ?? "identity",
+    answers: v.quick ?? stored?.answers ?? {},
+    currentStep: v.quick ? "done" : "company",
     profile: (stored?.profile as OnboardingState["profile"]) ?? null,
     complete: Boolean(v.answers),
     blueprint: latest ? toRecord(latest) : null,
@@ -75,27 +71,22 @@ export async function getOnboardingState(workspaceId: string, role: Role): Promi
   };
 }
 
-export async function saveStep(p: { workspaceId: string; userId: string; role: Role; step: string; data: unknown; ip?: string }): Promise<OnboardingState> {
+/**
+ * Saves the quick sign-up answers (company + what the team should handle + email provider) and immediately
+ * prepares a workforce proposal for review. Used by sign-up and by the onboarding page.
+ */
+export async function saveQuickAnswers(p: { workspaceId: string; userId: string; role: Role; data: unknown; ip?: string }): Promise<BlueprintRecord> {
   requireManager(p.role);
-  if (!(STEPS as readonly string[]).includes(p.step)) throw badRequest("Unknown step");
-  const step = p.step as StepKey;
-  const stored = (await loadAnswers(p.workspaceId))?.answers ?? {};
-  const context: PartialAnswers = { ...stored };
-  const cleaned = cleanStep(step, p.data, context);
-  const answers: PartialAnswers = { ...stored, [step]: cleaned };
-  const next = STEPS[Math.min(STEPS.indexOf(step) + 1, STEPS.length - 1)];
-  const v = validateAll(answers);
-  const profile = v.answers ? buildOperatingProfile(v.answers) : null;
+  const quick = QuickAnswersSchema.parse(p.data);
+  const profile = buildOperatingProfile(expandQuick(quick));
   await query(
-    `INSERT INTO company_profiles(workspace_id, answers, profile, current_step, updated_by, completed_at)
-     VALUES ($1,$2,$3,$4,$5, CASE WHEN $6 THEN now() END)
-     ON CONFLICT (workspace_id) DO UPDATE SET answers=$2, profile=$3, current_step=$4, updated_by=$5, updated_at=now(),
-       completed_at = CASE WHEN $6 THEN COALESCE(company_profiles.completed_at, now()) ELSE NULL END`,
-    [p.workspaceId, answers, profile, next, p.userId, Boolean(v.answers)],
+    `INSERT INTO company_profiles(workspace_id, answers, profile, current_step, updated_by, completed_at) VALUES ($1,$2,$3,'done',$4, now())
+     ON CONFLICT (workspace_id) DO UPDATE SET answers=$2, profile=$3, current_step='done', updated_by=$4, updated_at=now(), completed_at=now()`,
+    [p.workspaceId, quick, profile, p.userId],
   );
-  await query("UPDATE workspaces SET onboarding_status='in_progress' WHERE id=$1 AND onboarding_status IN ('not_started','skipped')", [p.workspaceId]);
-  await audit({ workspaceId: p.workspaceId, userId: p.userId, actorType: "user", action: "onboarding.step_saved", targetType: "onboarding", targetId: step, ip: p.ip });
-  return getOnboardingState(p.workspaceId, p.role);
+  await query("UPDATE workspaces SET name=$2 WHERE id=$1 AND onboarding_status IN ('not_started','in_progress','skipped')", [p.workspaceId, quick.companyName]);
+  await audit({ workspaceId: p.workspaceId, userId: p.userId, actorType: "user", action: "onboarding.answers_saved", targetType: "onboarding", ip: p.ip });
+  return createProposal({ workspaceId: p.workspaceId, userId: p.userId, role: p.role, ip: p.ip });
 }
 
 export async function skipOnboarding(workspaceId: string, userId: string, role: Role): Promise<void> {
@@ -108,7 +99,7 @@ export async function createProposal(p: { workspaceId: string; userId: string; r
   requireManager(p.role);
   const stored = await loadAnswers(p.workspaceId);
   const v = validateAll(stored?.answers ?? {});
-  if (!v.answers) throw new AppError(400, "onboarding_incomplete", `Please complete the "${v.invalidStep}" step first`, { step: v.invalidStep });
+  if (!v.answers) throw new AppError(400, "onboarding_incomplete", "Please tell us about your company first", { step: v.invalidStep });
   const bp = generateBlueprint(v.answers);
   const profile = buildOperatingProfile(v.answers);
   const row = await transaction(async (c) => {

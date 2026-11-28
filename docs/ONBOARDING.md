@@ -4,10 +4,16 @@
 
 ## Flow
 
-1. **Questionnaire** (`/onboarding`, owners/admins). Six steps: identity, business model, teams, work & processes, systems, priorities.
-   The questions are conditional (`src/lib/onboarding/schema.ts`). For example, recruitment is asked only of recruitment firms,
-   tenders only of B2G/tender-led companies, customer support only of B2C/mixed businesses, and team size only of companies with 10+ employees.
-   The server validates with the same rules and drops answers to questions the company was not asked.
+1. **Sign-up is the questionnaire** (`/signup`, three short steps, about 9 inputs):
+   1. *Your account*: name, email, password.
+   2. *Your company*: name, industry, size, working language.
+   3. *Your digital team*: "What should your digital team handle?" (pick from 11 areas) and which email the company uses.
+
+   The account, company profile and first proposal are created together when the user presses
+   **Create account & propose my team**. Invalid company details are rejected *before* the account is created.
+   Accounts created without company details (or older accounts) see the same short form on `/onboarding`.
+   Each help area maps to the work items and business function the engine understands (`HELP_AREAS` in `schema.ts`).
+   Nothing else is guessed: approvals, sensitive data and other systems keep safe defaults the customer can change during review.
 2. **Company Operating Profile**: facts derived from the answers, each tagged `provided`, `inferred` or `needs_confirmation`.
 3. **Workforce Blueprint** (`src/lib/onboarding/engine.ts`, deterministic, `rules-1`):
    * A role is recommended only when a *stated* answer triggers it (task, need, objective, challenge, channel or approval).
@@ -35,7 +41,8 @@
 | Method | Path | Role |
 |---|---|---|
 | GET | `/api/onboarding` | any member (admins also get the impact preview) |
-| PUT | `/api/onboarding` `{step, data}` | admin |
+| PUT | `/api/onboarding` `{data}` (short company form → new proposal) | admin |
+| POST | `/api/auth/signup` `{…, onboarding}` | public (creates account + proposal) |
 | POST | `/api/onboarding/skip` | admin |
 | POST | `/api/onboarding/proposal` `{revisionNote?}` | admin |
 | PATCH | `/api/onboarding/blueprints/:id` `{edit, baseHash}` | admin |

@@ -1,4 +1,4 @@
-import { AnswersSchema, type Answers } from "@/lib/onboarding/schema";
+import { AnswersSchema, QuickAnswersSchema, type Answers, type QuickAnswers } from "@/lib/onboarding/schema";
 
 /** A Saudi B2G consulting firm used across onboarding tests. */
 export function consultingAnswers(overrides: Partial<Answers> = {}): Answers {
@@ -15,5 +15,13 @@ export function consultingAnswers(overrides: Partial<Answers> = {}): Answers {
     systems: { email: { tools: ["microsoft_365"], other: "", none: false }, calendar: { tools: ["microsoft_365"], other: "", none: false }, storage: { tools: ["onedrive"], other: "", none: false }, crm: { tools: [], other: "", none: true }, project_management: { tools: ["asana"], other: "", none: false } },
     priorities: { ranked: ["revenue", "reporting"] },
     ...overrides,
+  });
+}
+
+/** The same consulting firm through the 3-step sign-up form. */
+export function quickAnswers(overrides: Partial<QuickAnswers> = {}): QuickAnswers {
+  return QuickAnswersSchema.parse({
+    companyName: "Masar Advisory", industry: "consulting", size: "10-24", language: "both",
+    help: ["proposals", "reports", "research", "admin", "sales"], email: "microsoft_365", ...overrides,
   });
 }
