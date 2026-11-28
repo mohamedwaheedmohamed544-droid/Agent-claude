@@ -325,7 +325,7 @@ export async function validateAgentConfig(workspaceId: string, raw: unknown, slu
   const cfg = parsed.data as AgentDefinitionInput;
   for (const t of cfg.tools) {
     const tool = getTool(t);
-    if (!tool) errors.push({ field: "tools", message: `Unknown tool "${t}"` });
+    if (!tool || tool.internal) errors.push({ field: "tools", message: `Unknown tool "${t}"` });
     else if (tool.riskLevel > cfg.permissions.maxRiskLevel) warnings.push({ field: "tools", message: `"${t}" (risk ${tool.riskLevel}) is above the risk ceiling and will be blocked` });
     else if (cfg.permissions.restrictedCategories.includes(tool.category)) warnings.push({ field: "tools", message: `"${t}" is in restricted category "${tool.category}" and will be blocked` });
   }

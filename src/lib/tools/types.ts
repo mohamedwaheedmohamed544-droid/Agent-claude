@@ -42,6 +42,8 @@ export interface ToolDefinition<I = any> {
   /** Integration provider that must be connected (e.g. 'google', 'microsoft'). */
   integration?: string;
   timeoutMs?: number;
+  /** Platform-internal (e.g. human review checkpoints): never offered to or callable by agents. */
+  internal?: boolean;
   preview?: (input: I) => ApprovalPreview;
   handler: (input: I, ctx: ToolContext) => Promise<unknown>;
 }

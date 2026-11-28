@@ -10,9 +10,11 @@ export interface PlanStep {
   expected_output: string;
   depends_on: string[];
   condition: string | null;
-  /** "meeting" = real multi-agent meeting chaired by the orchestrator; `agent` is ignored for meetings. */
-  kind?: "agent" | "meeting";
+  /** "meeting" = real multi-agent meeting chaired by the orchestrator; "review" = human checkpoint (workflows only). */
+  kind?: "agent" | "meeting" | "review";
   participants?: string[];
+  /** Workflows: retry budget for recoverable failures (default 3). */
+  max_attempts?: number;
 }
 
 export interface Plan {

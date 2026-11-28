@@ -30,28 +30,30 @@ interface StepRow {
   id: string; step_key: string; position: number; agent_slug: string; title: string; input: string; expected_output: string | null;
   condition: string | null; status: StepStatus; output: string | null; output_meta: StepResult["meta"] | Record<string, never>;
   attempts: number; max_attempts: number; next_attempt_at: string | null; checkpoint: Checkpoint | null; deps: string[];
-  kind: "agent" | "meeting"; participants: string[];
+  kind: "agent" | "meeting" | "review"; participants: string[];
 }
 
 // ───────────────────────── Creation ─────────────────────────
 
 export async function createTaskFromPlan(p: {
   workspaceId: string; userId: string | null; conversationId: string | null; objective: string; plan: Plan; parentTaskId?: string | null;
+  workflow?: { id: string; version: number } | null;
 }): Promise<string> {
   const taskId = await transaction(async (c) => {
     const t = await queryOne<{ id: string }>(
-      `INSERT INTO tasks(workspace_id, conversation_id, parent_task_id, created_by, title, objective, status, mode, plan)
-       VALUES ($1,$2,$3,$4,$5,$6,'planned',$7,$8) RETURNING id`,
-      [p.workspaceId, p.conversationId, p.parentTaskId ?? null, p.userId, (p.plan.title || p.objective).slice(0, 200), p.objective, p.plan.mode === "multi" ? "multi" : "single", p.plan],
+      `INSERT INTO tasks(workspace_id, conversation_id, parent_task_id, created_by, title, objective, status, mode, plan, workflow_id, workflow_version)
+       VALUES ($1,$2,$3,$4,$5,$6,'planned',$7,$8,$9,$10) RETURNING id`,
+      [p.workspaceId, p.conversationId, p.parentTaskId ?? null, p.userId, (p.plan.title || p.objective).slice(0, 200), p.objective, p.plan.mode === "multi" ? "multi" : "single", p.plan,
+        p.workflow?.id ?? null, p.workflow?.version ?? null],
       c,
     );
     const ids = new Map<string, string>();
     for (const [i, s] of p.plan.steps.entries()) {
       const row = await queryOne<{ id: string }>(
-        `INSERT INTO task_steps(task_id, workspace_id, step_key, position, agent_slug, title, input, expected_output, condition, kind, participants)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-        [t!.id, p.workspaceId, s.key, i, s.kind === "meeting" ? "orchestrator" : s.agent, s.title.slice(0, 300), s.instruction, s.expected_output, s.condition,
-          s.kind === "meeting" ? "meeting" : "agent", s.kind === "meeting" ? s.participants ?? [] : []], c,
+        `INSERT INTO task_steps(task_id, workspace_id, step_key, position, agent_slug, title, input, expected_output, condition, kind, participants, max_attempts)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12,3)) RETURNING id`,
+        [t!.id, p.workspaceId, s.key, i, s.kind === "meeting" || s.kind === "review" ? "orchestrator" : s.agent, s.title.slice(0, 300), s.instruction, s.expected_output, s.condition,
+          s.kind ?? "agent", s.kind === "meeting" ? s.participants ?? [] : [], s.max_attempts ?? null], c,
       );
       ids.set(s.key, row!.id);
     }
@@ -158,6 +160,10 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         return;
       }
     }
+    if (step.kind === "review") {
+      await runReviewStep(task, step, deps, all);
+      return;
+    }
     if (step.kind === "meeting") {
       const { output, meetingId } = await runMeeting({
         workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, stepId: step.id, objective: task.objective,
@@ -225,6 +231,50 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       await refreshPresence(task.workspace_id).catch(() => {});
     }
   }
+}
+
+/**
+ * Human review checkpoint: the first visit opens an approval (same hash-bound flow, roles and notifications as
+ * tool approvals) and parks the step; after the decision the step completes (passing the reviewed work on) or
+ * fails with the reviewer's reason.
+ */
+async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all: StepRow[]): Promise<void> {
+  const a = await queryOne<{ id: string; status: string; decision_note: string | null; reviewer: string | null }>(
+    `SELECT a.id, a.status, a.decision_note, u.name AS reviewer FROM approvals a LEFT JOIN users u ON u.id=a.decided_by
+      WHERE a.step_id=$1 AND a.tool_name='human_review' AND a.status IN ('pending','approved','rejected','executed') ORDER BY a.created_at DESC LIMIT 1`, [step.id]);
+  if (!a) {
+    const params = {
+      step: step.title, instruction: step.input,
+      reviewed: deps.map((d) => ({ title: d.title, agent: d.agent_slug, excerpt: (d.output ?? "").slice(0, 1500) })),
+    };
+    const { approvalHash } = await import("../tools/executor");
+    const row = await queryOne<{ id: string }>(
+      `INSERT INTO approvals(workspace_id, task_id, step_id, tool_name, risk_level, agent_slug, summary, destination, params, params_hash)
+       VALUES ($1,$2,$3,'human_review',3,'orchestrator',$4,NULL,$5,$6) RETURNING id`,
+      [task.workspace_id, task.id, step.id, `Review: ${step.title}`.slice(0, 1000), params, approvalHash("human_review", params)]);
+    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1", [step.id]);
+    await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_requested", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: row!.id } });
+    await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "waiting_approval", taskId: task.id, stepId: step.id, zone: "executive", summary: `Waiting for review: ${step.title}`, payload: { approvalId: row!.id, tool: "human_review" } });
+    return;
+  }
+  if (a.status === "pending") {
+    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1", [step.id]);
+    return;
+  }
+  if (a.status === "rejected") {
+    await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1",
+      [step.id, { message: `Rejected in review${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? `: ${a.decision_note}` : ""}`, recoverable: false }]);
+    await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_rejected", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
+    return;
+  }
+  // Approved: pass the reviewed work on so later steps build on exactly what was approved.
+  await query("UPDATE approvals SET status='executed', executed_at=now() WHERE id=$1 AND status='approved'", [a.id]);
+  const reviewed = deps.map((d) => `### ${d.title}\n${d.output ?? ""}`).join("\n\n");
+  const output = truncateToTokens(`Approved${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? ` — ${a.decision_note}` : ""}.\n\n${reviewed}`, 6000);
+  await query(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
+    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id }]);
+  await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_approved", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
+  await announceCompletion(task, step, all, output);
 }
 
 /** Orchestrator → specialist delegation (once per step, not repeated on resume after an approval). */

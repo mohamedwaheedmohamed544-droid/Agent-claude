@@ -17,7 +17,7 @@ export const GET = workspaceRoute(async ({ workspaceId }) => {
   const st = new Map(stats.map((s) => [s.tool, s]));
   const conn = new Set(connected.map((c) => c.provider));
   return {
-    tools: allTools().map((t) => ({
+    tools: allTools().filter((t) => !t.internal).map((t) => ({
       name: t.name, description: t.description, category: t.category, riskLevel: t.riskLevel,
       requiredPermissions: t.requiredPermissions, integration: t.integration ?? null,
       integrationConnected: t.integration ? t.integration.split("|").some((p) => conn.has(p)) : null,

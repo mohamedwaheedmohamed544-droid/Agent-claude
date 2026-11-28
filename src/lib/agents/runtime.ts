@@ -200,5 +200,5 @@ export async function endRuntimeSession(id: string | null, status: "completed" |
 }
 
 export function toolCatalog() {
-  return allTools().map((t) => ({ name: t.name, description: t.description, category: t.category, riskLevel: t.riskLevel, integration: t.integration ?? null }));
+  return allTools().filter((t) => !t.internal).map((t) => ({ name: t.name, description: t.description, category: t.category, riskLevel: t.riskLevel, integration: t.integration ?? null }));
 }

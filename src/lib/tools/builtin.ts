@@ -405,9 +405,27 @@ const httpPostWebhook = defineTool({
   },
 });
 
+/**
+ * Workflow review checkpoint. Not an agent tool: the engine creates its approval when a workflow reaches a
+ * human review step, so reviews use the same hash-bound approval flow, roles, audit and notifications.
+ */
+const humanReview = defineTool({
+  name: "human_review",
+  description: "Human review checkpoint in a workflow (internal; not callable by agents).",
+  category: "operations",
+  riskLevel: 3,
+  internal: true,
+  input: z.object({ step: z.string(), instruction: z.string(), reviewed: z.array(z.object({ title: z.string(), agent: z.string(), excerpt: z.string() })) }),
+  output: { decision: "approved | rejected" },
+  requiredPermissions: ["workflow:review"],
+  preview: (i) => ({ summary: `Review: ${i.step}` }),
+  handler: async () => { throw new ToolUserError("human_review is a workflow checkpoint and cannot be called by an agent"); },
+});
+
 export const BUILTIN_TOOLS: ToolDefinition[] = [
   knowledgeSearch, memorySearch, webSearchTool, fetchUrl, listFiles, readFile, analyzeSpreadsheet, listWorkItems,
   createDocument, createSpreadsheet, draftEmail, createWorkItem, proposeMemory,
   updateWorkItem,
   httpPostWebhook,
+  humanReview,
 ] as ToolDefinition[];

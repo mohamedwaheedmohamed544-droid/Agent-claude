@@ -20,11 +20,12 @@ export interface ScheduleRecord {
   id: string; title: string; prompt: string; frequency: Frequency; weekday: number | null; dayOfMonth: number | null;
   timeOfDay: string; timezone: string; enabled: boolean; nextRunAt: string; lastRunAt: string | null; lastTaskId: string | null;
   lastError: string | null; runCount: number; source: string | null; createdBy: string; createdByName: string | null; createdAt: string;
+  workflowId: string | null; workflowInputs: Record<string, string>;
 }
 
 const COLS = `s.id, s.title, s.prompt, s.frequency, s.weekday, s.day_of_month AS "dayOfMonth", s.time_of_day AS "timeOfDay", s.timezone, s.enabled,
   s.next_run_at AS "nextRunAt", s.last_run_at AS "lastRunAt", s.last_task_id AS "lastTaskId", s.last_error AS "lastError", s.run_count AS "runCount",
-  s.source, s.created_by AS "createdBy", u.name AS "createdByName", s.created_at AS "createdAt"`;
+  s.source, s.created_by AS "createdBy", u.name AS "createdByName", s.created_at AS "createdAt", s.workflow_id AS "workflowId", s.workflow_inputs AS "workflowInputs"`;
 
 function validTimezone(tz: string): boolean {
   try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; }
@@ -32,7 +33,10 @@ function validTimezone(tz: string): boolean {
 
 export const ScheduleInput = z.object({
   title: z.string().trim().min(2).max(120),
-  prompt: z.string().trim().min(5).max(4000),
+  prompt: z.string().trim().max(4000).default(""),
+  /** Run a saved workflow (with fixed inputs) instead of a free-text instruction. */
+  workflowId: z.string().uuid().nullish(),
+  workflowInputs: z.record(z.string(), z.string().max(500)).default({}),
   frequency: z.enum(FREQUENCIES),
   weekday: z.number().int().min(0).max(6).nullish(),
   dayOfMonth: z.number().int().min(1).max(28).nullish(),
@@ -40,6 +44,7 @@ export const ScheduleInput = z.object({
   timezone: z.string().max(64).refine(validTimezone, "Unknown timezone").default("Asia/Riyadh"),
   source: z.string().max(60).nullish(),
 }).superRefine((v, ctx) => {
+  if (!v.workflowId && v.prompt.length < 5) ctx.addIssue({ code: "custom", path: ["prompt"], message: "Describe what the team should do" });
   if (v.frequency === "weekly" && (v.weekday === null || v.weekday === undefined)) ctx.addIssue({ code: "custom", path: ["weekday"], message: "Choose a day of the week" });
   if (v.frequency === "monthly" && !v.dayOfMonth) ctx.addIssue({ code: "custom", path: ["dayOfMonth"], message: "Choose a day of the month (1–28)" });
 });
@@ -98,10 +103,14 @@ export async function createSchedule(workspaceId: string, userId: string, role: 
   const v = ScheduleInput.parse(raw);
   const count = await queryOne<{ n: number }>("SELECT count(*)::int AS n FROM scheduled_tasks WHERE workspace_id=$1", [workspaceId]);
   if (count!.n >= 50) throw badRequest("A workspace can have up to 50 schedules");
+  if (v.workflowId && !(await queryOne("SELECT 1 FROM workflows WHERE workspace_id=$1 AND id=$2 AND status='published'", [workspaceId, v.workflowId]))) {
+    throw badRequest("Only published workflows of this workspace can be scheduled");
+  }
   const row = await queryOne<{ id: string }>(
-    `INSERT INTO scheduled_tasks(workspace_id, created_by, title, prompt, frequency, weekday, day_of_month, time_of_day, timezone, next_run_at, source)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-    [workspaceId, userId, v.title, v.prompt, v.frequency, v.frequency === "weekly" ? v.weekday : null, v.frequency === "monthly" ? v.dayOfMonth : null, v.timeOfDay, v.timezone, nextRunAt(v), v.source ?? null],
+    `INSERT INTO scheduled_tasks(workspace_id, created_by, title, prompt, frequency, weekday, day_of_month, time_of_day, timezone, next_run_at, source, workflow_id, workflow_inputs)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+    [workspaceId, userId, v.title, v.prompt || v.title, v.frequency, v.frequency === "weekly" ? v.weekday : null, v.frequency === "monthly" ? v.dayOfMonth : null, v.timeOfDay, v.timezone, nextRunAt(v), v.source ?? null,
+      v.workflowId ?? null, v.workflowInputs],
   );
   await audit({ workspaceId, userId, actorType: "user", action: "schedule.created", targetType: "schedule", targetId: row!.id, metadata: { title: v.title, frequency: v.frequency, time: v.timeOfDay }, ip });
   return getSchedule(workspaceId, row!.id);
@@ -138,7 +147,8 @@ export async function deleteSchedule(workspaceId: string, id: string, userId: st
 
 // ───────────────────────── Runner ─────────────────────────
 
-type DueRow = { id: string; workspace_id: string; created_by: string; title: string; prompt: string; frequency: Frequency; weekday: number | null; day_of_month: number | null; time_of_day: string; timezone: string };
+type DueRow = { id: string; workspace_id: string; created_by: string; title: string; prompt: string; frequency: Frequency; weekday: number | null; day_of_month: number | null; time_of_day: string; timezone: string; workflow_id: string | null; workflow_inputs: Record<string, string> };
+const DUE_COLS = "id, workspace_id, created_by, title, prompt, frequency, weekday, day_of_month, time_of_day, timezone, workflow_id, workflow_inputs";
 
 /** Starts one run of a schedule as its creator. Returns the task id (null for a direct answer). */
 async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<string | null> {
@@ -149,12 +159,18 @@ async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<stri
     await audit({ workspaceId: s.workspace_id, actorType: "system", action: "schedule.paused", targetType: "schedule", targetId: s.id, metadata: { reason: "creator_not_permitted" } });
     return null;
   }
-  const { handleChatMessage } = await import("../orchestrator/chat");
   try {
-    const r = await handleChatMessage({ workspaceId: s.workspace_id, userId: s.created_by, locale: member.locale ?? "en", text: s.prompt });
-    await query("UPDATE scheduled_tasks SET last_task_id=$2, last_error=NULL, run_count=run_count+1, updated_at=now() WHERE id=$1", [s.id, r.taskId]);
-    await audit({ workspaceId: s.workspace_id, userId: s.created_by, actorType: "system", action: "schedule.ran", targetType: "schedule", targetId: s.id, metadata: { trigger, taskId: r.taskId, conversationId: r.conversationId } });
-    return r.taskId;
+    let taskId: string | null;
+    if (s.workflow_id) {
+      const { runWorkflow } = await import("../workflows/store");
+      taskId = (await runWorkflow({ workspaceId: s.workspace_id, userId: s.created_by, role: member.role, id: s.workflow_id, inputs: s.workflow_inputs, trigger: "schedule" })).taskId;
+    } else {
+      const { handleChatMessage } = await import("../orchestrator/chat");
+      taskId = (await handleChatMessage({ workspaceId: s.workspace_id, userId: s.created_by, locale: member.locale ?? "en", text: s.prompt })).taskId;
+    }
+    await query("UPDATE scheduled_tasks SET last_task_id=$2, last_error=NULL, run_count=run_count+1, updated_at=now() WHERE id=$1", [s.id, taskId]);
+    await audit({ workspaceId: s.workspace_id, userId: s.created_by, actorType: "system", action: "schedule.ran", targetType: "schedule", targetId: s.id, metadata: { trigger, taskId, workflowId: s.workflow_id } });
+    return taskId;
   } catch (e) {
     const msg = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 500);
     await query("UPDATE scheduled_tasks SET last_error=$2, updated_at=now() WHERE id=$1", [s.id, msg]);
@@ -170,7 +186,7 @@ async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<stri
 export async function runDueSchedules(limit = 5, workspaceId?: string): Promise<string[]> {
   const claimed = await transaction(async (c) => {
     const rows = (await c.query<DueRow>(
-      `SELECT id, workspace_id, created_by, title, prompt, frequency, weekday, day_of_month, time_of_day, timezone FROM scheduled_tasks
+      `SELECT ${DUE_COLS} FROM scheduled_tasks
         WHERE enabled AND next_run_at <= now() ${workspaceId ? "AND workspace_id=$2" : ""}
         ORDER BY next_run_at LIMIT $1 FOR UPDATE SKIP LOCKED`, workspaceId ? [limit, workspaceId] : [limit])).rows;
     for (const r of rows) {
@@ -187,7 +203,7 @@ export async function runDueSchedules(limit = 5, workspaceId?: string): Promise<
 /** "Run now" from the UI: does not change the regular timing. */
 export async function runScheduleNow(workspaceId: string, id: string, userId: string, role: Role): Promise<{ taskId: string | null }> {
   await assertCanManage(workspaceId, id, userId, role);
-  const s = await queryOne<DueRow>("SELECT id, workspace_id, created_by, title, prompt, frequency, weekday, day_of_month, time_of_day, timezone FROM scheduled_tasks WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
+  const s = await queryOne<DueRow>(`SELECT ${DUE_COLS} FROM scheduled_tasks WHERE workspace_id=$1 AND id=$2`, [workspaceId, id]);
   await query("UPDATE scheduled_tasks SET last_run_at=now() WHERE id=$1", [id]);
   return { taskId: await startRun(s!, "manual") };
 }

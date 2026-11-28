@@ -66,7 +66,7 @@ export async function executeTool(
 ): Promise<ToolOutcome> {
   const tool = getTool(name);
   if (!tool) return { status: "blocked", error: `Unknown tool "${name}"` };
-  const denial = !allowedTools.includes(name) ? "not_allowed_for_agent"
+  const denial = tool.internal ? "internal_tool" : !allowedTools.includes(name) ? "not_allowed_for_agent"
     : policy.maxRiskLevel !== undefined && tool.riskLevel > policy.maxRiskLevel ? "above_agent_risk_ceiling"
     : policy.restrictedCategories?.includes(tool.category) ? "restricted_category" : null;
   if (denial) {
