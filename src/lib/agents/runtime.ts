@@ -79,6 +79,8 @@ export function compileAgent(config: AgentDefinitionInput, skills: SkillRecord[]
     if (perms.restrictedCategories.includes(t.category)) { blocked.push({ name, reason: `Category "${t.category}" is restricted for this agent` }); continue; }
     allowed.push(name);
   }
+  // Every specialist can escalate to a person; asking never needs a higher permission ceiling.
+  if (!opts.isOrchestrator && !allowed.includes("ask_human")) allowed.push("ask_human");
   const skillKeys = new Set(skills.map((s) => s.key));
   const missingTools = [...new Set(skills.flatMap((s) => s.requiredTools).filter((t) => !allowed.includes(t)))];
   const missingSkills = [...new Set(skills.flatMap((s) => s.dependsOn).filter((k) => !skillKeys.has(k)))];

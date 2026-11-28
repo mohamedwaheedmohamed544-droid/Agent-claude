@@ -66,7 +66,9 @@ export function ApprovalsBell({ approvals, reload }: { approvals: Approval[]; re
         <RiskBadge level={a.riskLevel} />
       </div>
       {!compact && a.taskTitle && <p className="truncate text-[11.5px] text-fg-3" dir="auto">{a.taskTitle}</p>}
-      {canDecide(a) ? (
+      {a.toolName === "ask_human" || a.toolName === "human_review" ? (
+        <Link href="/approvals" onClick={() => setOpen(false)} className="inline-flex"><Button size="sm" variant="secondary">{a.toolName === "ask_human" ? t("bell.answer") : t("bell.review")}</Button></Link>
+      ) : canDecide(a) ? (
         <div className="flex gap-2">
           <Button size="sm" variant="success" loading={busy === a.id} icon={<Check className="size-3.5" />} onClick={() => decide(a, "approve")}>{t("bell.approve")}</Button>
           <Button size="sm" variant="outline" disabled={busy === a.id} icon={<X className="size-3.5" />} onClick={() => decide(a, "reject")}>{t("bell.reject")}</Button>

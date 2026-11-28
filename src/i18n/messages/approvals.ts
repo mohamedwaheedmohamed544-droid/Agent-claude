@@ -1,6 +1,11 @@
 /** i18n strings for the "approvals" area. Keys are prefixed with "approvals.". Keep en and ar in sync. */
 export const approvals = {
   en: {
+    "approvals.questionFrom": "Question from the agent",
+    "approvals.answerLabel": "Your answer",
+    "approvals.answerPlaceholder": "Type your answer — the agent continues from it.",
+    "approvals.sendAnswer": "Send answer",
+    "approvals.decline": "Don't answer",
     "approvals.description": "Agents stop and ask before modifying data or acting outside Nexus. Review the exact action, then decide.",
     "approvals.tab.pending": "Pending",
     "approvals.tab.history": "History",
@@ -52,6 +57,11 @@ export const approvals = {
     "approvals.decided.superseded": "Superseded on {time}",
   } as Record<string, string>,
   ar: {
+    "approvals.questionFrom": "سؤال من الوكيل",
+    "approvals.answerLabel": "إجابتك",
+    "approvals.answerPlaceholder": "اكتب إجابتك — وسيكمل الوكيل بناءً عليها.",
+    "approvals.sendAnswer": "إرسال الإجابة",
+    "approvals.decline": "عدم الإجابة",
     "approvals.description": "يتوقف الوكلاء ويطلبون الإذن قبل تعديل البيانات أو تنفيذ أي إجراء خارج نيكسس. راجع الإجراء بدقة ثم اتخذ قرارك.",
     "approvals.tab.pending": "معلّقة",
     "approvals.tab.history": "السجل",

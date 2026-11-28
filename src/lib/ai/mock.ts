@@ -41,6 +41,9 @@ function planFor(objective: string) {
   if (o.includes("work item") && o.includes("complete")) {
     return { mode: "single", title: "Update work item", reply: null, steps: [step("s1", "operations", "Update work item", objective)] };
   }
+  if (o.includes("[ask]")) {
+    return { mode: "single", title: "Needs a person", reply: null, steps: [step("s1", "research", "Research with a question", objective)] };
+  }
   if (o.includes("[fail]")) {
     return { mode: "single", title: "Failing task", reply: null, steps: [step("s1", "research", "Failing step", objective)] };
   }
@@ -139,6 +142,9 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     const step = userText.toLowerCase();
     const call = (name: string, args: Record<string, unknown>): ToolCall => ({ id: `toolu_mock_${++callCounter}`, name, input: args });
     if (step.includes("[fail]")) throw new Error("mock: simulated provider failure");
+    if (step.includes("[ask]") && toolNames.has("ask_human")) {
+      return done(null, [call("ask_human", { question: "Which region should the research focus on?", options: ["Riyadh", "Jeddah"] })]);
+    }
     if (step.includes("webhook") && toolNames.has("http_post_webhook")) {
       const url = userText.match(/https?:\/\/[^\s"'<>]+/)?.[0] ?? "https://example.com/hook";
       return done(null, [call("http_post_webhook", { url, payload: { message: "Hello from Nexus" } })]);

@@ -68,7 +68,7 @@ export async function executeTool(
   if (!tool) return { status: "blocked", error: `Unknown tool "${name}"` };
   const denial = tool.internal ? "internal_tool" : !allowedTools.includes(name) ? "not_allowed_for_agent"
     : policy.maxRiskLevel !== undefined && tool.riskLevel > policy.maxRiskLevel ? "above_agent_risk_ceiling"
-    : policy.restrictedCategories?.includes(tool.category) ? "restricted_category" : null;
+    : policy.restrictedCategories?.includes(tool.category) && !tool.alwaysAsk ? "restricted_category" : null;
   if (denial) {
     await audit({ workspaceId: ctx.workspaceId, actorType: "agent", actor: ctx.agentSlug, action: "tool.blocked", targetType: "tool", targetId: name, metadata: { reason: denial, taskId: ctx.taskId } });
     return { status: "blocked", error: `Tool "${name}" is not permitted for this agent (${denial.replace(/_/g, " ")})` };
@@ -92,10 +92,10 @@ export async function executeTool(
   }
 
   const hash = approvalHash(name, input);
-  const idempotencyKey = tool.riskLevel >= 3 ? sha256(`${ctx.workspaceId}|${ctx.taskId}|${ctx.stepId}|${hash}`) : undefined;
+  const idempotencyKey = tool.riskLevel >= 3 || tool.alwaysAsk ? sha256(`${ctx.workspaceId}|${ctx.taskId}|${ctx.stepId}|${hash}`) : undefined;
   let approvalId: string | null = null;
 
-  if (requiresApproval(tool.riskLevel, settings.autoApproveLevel3 && !policy.alwaysApproveModify)) {
+  if (tool.alwaysAsk || requiresApproval(tool.riskLevel, settings.autoApproveLevel3 && !policy.alwaysApproveModify)) {
     if (!ctx.stepId || !ctx.taskId) return { status: "blocked", error: "Actions requiring approval can only run inside a task" };
     const decision = await transaction(async (c) => {
       const existing = await queryOne<{ id: string; status: string }>(
@@ -121,6 +121,9 @@ export async function executeTool(
       );
       return { kind: "created" as const, id: created!.id };
     });
+    if (decision.kind === "rejected" && tool.alwaysAsk) {
+      return { status: "rejected", error: "The person declined to answer. Continue with what you know, state your assumptions clearly, and do not ask the same question again." };
+    }
     if (decision.kind === "rejected") {
       return { status: "rejected", error: "The user REJECTED this exact action. Do not retry it or achieve the same effect another way. Report that it was not performed." };
     }
@@ -160,7 +163,7 @@ export async function executeTool(
   );
   const started = Date.now();
   try {
-    const output = await withTimeout(tool.handler(input, { ...ctx, idempotencyKey, memoryAccess: policy.memoryAccess ?? "own" }), tool.timeoutMs ?? 45_000, name);
+    const output = await withTimeout(tool.handler(input, { ...ctx, idempotencyKey, memoryAccess: policy.memoryAccess ?? "own", approvalId }), tool.timeoutMs ?? 45_000, name);
     const safeOutput = JSON.parse(redactSecrets(JSON.stringify(output ?? null)));
     await query("UPDATE tool_executions SET status='succeeded', output=$2, duration_ms=$3 WHERE id=$1", [exec!.id, safeOutput, Date.now() - started]);
     if (tool.riskLevel >= 3) {

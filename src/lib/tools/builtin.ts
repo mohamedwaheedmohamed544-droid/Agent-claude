@@ -406,6 +406,32 @@ const httpPostWebhook = defineTool({
 });
 
 /**
+ * Escalation to a person: the step pauses until someone answers in the approvals inbox, then the agent
+ * continues with the answer. Available to every specialist; never needs a higher permission ceiling.
+ */
+const askHuman = defineTool({
+  name: "ask_human",
+  description: "Ask a person in the workspace a question when you are blocked by missing information, an ambiguity, or a judgment call that should not be made by an agent. The step pauses until they answer; you then receive the answer. Ask one clear question; do not ask what you can find with your other tools.",
+  category: "operations",
+  riskLevel: 1,
+  alwaysAsk: true,
+  input: z.object({
+    question: z.string().min(5).max(1000),
+    context: z.string().max(1500).optional(),
+    options: z.array(z.string().min(1).max(200)).max(5).optional(),
+  }),
+  output: { answer: "string", answered_by: "string" },
+  requiredPermissions: [],
+  preview: (i) => ({ summary: `Question: ${i.question}` }),
+  handler: async (_i, ctx) => {
+    const a = await queryOne<{ decision_note: string | null; name: string | null }>(
+      "SELECT a.decision_note, u.name FROM approvals a LEFT JOIN users u ON u.id=a.decided_by WHERE a.id=$1 AND a.workspace_id=$2", [ctx.approvalId, ctx.workspaceId]);
+    if (!a) throw new ToolUserError("The answer could not be found");
+    return { answer: a.decision_note?.trim() || "Approved without further comment — proceed with your best judgment.", answered_by: a.name ?? "a workspace member" };
+  },
+});
+
+/**
  * Workflow review checkpoint. Not an agent tool: the engine creates its approval when a workflow reaches a
  * human review step, so reviews use the same hash-bound approval flow, roles, audit and notifications.
  */
@@ -427,5 +453,6 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   createDocument, createSpreadsheet, draftEmail, createWorkItem, proposeMemory,
   updateWorkItem,
   httpPostWebhook,
+  askHuman,
   humanReview,
 ] as ToolDefinition[];

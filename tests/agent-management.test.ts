@@ -209,7 +209,7 @@ describe("Agent Management — governance", () => {
     expect(validation.missingTools).toContain("web_search"); // the skill needs it but the category is restricted
     const agent = await createAgent(u.workspaceId, u.userId, cfg);
     const rt = (await getAgentRuntime(u.workspaceId, agent.slug))!;
-    expect(rt.allowedTools).toEqual(["knowledge_search"]);
+    expect(rt.allowedTools).toEqual(["knowledge_search", "ask_human"]); // every specialist may escalate to a person
     const ctx = { workspaceId: u.workspaceId, userId: u.userId, taskId: null, stepId: null, agentSlug: agent.slug, conversationId: null };
     // Even if a caller passes a broader allow-list, the agent policy blocks the call.
     const blocked = await executeTool("http_post_webhook", { url: "https://example.com/h", payload: {} }, ctx, ["http_post_webhook"], { maxRiskLevel: 2 });

@@ -143,6 +143,10 @@ export function ApprovalCard({ approval: a, onChanged, compact, showTask = true 
   }
 
   const onApprove = () => (a.riskLevel >= 4 ? setConfirm("approve") : decide("approve"));
+  // A question from an agent (ask_human) is answered, not approved; a workflow review shows the work under review.
+  const isQuestion = a.toolName === "ask_human";
+  const isReview = a.toolName === "human_review";
+  const qp = a.params as { question?: string; context?: string; options?: string[]; reviewed?: Array<{ title: string; agent: string; excerpt: string }> };
 
   return (
     <Card className={cx("overflow-hidden", pending && a.riskLevel >= 4 && "border-danger/40", compact && "shadow-none")}>
@@ -186,7 +190,30 @@ export function ApprovalCard({ approval: a, onChanged, compact, showTask = true 
           )}
         </div>
 
-        {pending && <RiskExplanation level={a.riskLevel} />}
+        {isQuestion && (
+          <div className="rounded-xl border border-info/30 bg-info-soft/40 p-3" data-testid="agent-question">
+            <p className="text-[12px] font-medium text-info">{t("approvals.questionFrom")}</p>
+            <p className="mt-1 text-[14px] text-fg" dir="auto">{qp.question}</p>
+            {qp.context && <p className="mt-1 text-[12.5px] text-fg-2" dir="auto">{qp.context}</p>}
+            {pending && Boolean(qp.options?.length) && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {qp.options!.map((o) => <button key={o} type="button" onClick={() => setNote(o)} className="rounded-full border border-border bg-surface px-2.5 py-1 text-[12.5px] text-fg-2 hover:border-accent" dir="auto">{o}</button>)}
+              </div>
+            )}
+          </div>
+        )}
+        {isReview && Boolean(qp.reviewed?.length) && (
+          <div className="space-y-2" data-testid="review-content">
+            {qp.reviewed!.map((r) => (
+              <details key={r.title} className="rounded-xl border border-border bg-surface-2 p-3 text-[13px]" open={!compact}>
+                <summary className="cursor-pointer font-medium text-fg" dir="auto">{r.title} <span className="font-normal text-fg-3">· <AgentName slug={r.agent} /></span></summary>
+                <p className="mt-2 whitespace-pre-wrap text-fg-2" dir="auto">{r.excerpt || "—"}</p>
+              </details>
+            ))}
+          </div>
+        )}
+
+        {pending && !isQuestion && !isReview && <RiskExplanation level={a.riskLevel} />}
 
         {compact && (
           <button type="button" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}
@@ -195,7 +222,7 @@ export function ApprovalCard({ approval: a, onChanged, compact, showTask = true 
             {expanded ? t("approvals.hideParams") : t("approvals.showParams")}
           </button>
         )}
-        {expanded && <ParamsView params={a.params} />}
+        {expanded && !isQuestion && !isReview && <ParamsView params={a.params} />}
 
         <p className="flex items-center gap-1.5 text-[11px] text-fg-3" title={a.paramsHash}>
           <Fingerprint className="size-3" />{t("approvals.fingerprint")} <code className="font-mono" dir="ltr">{a.paramsHash.slice(0, 12)}</code>
@@ -212,21 +239,26 @@ export function ApprovalCard({ approval: a, onChanged, compact, showTask = true 
 
         {pending && !expired && (
           <div className="space-y-2 border-t border-border pt-3">
-            {noteOpen && (
+            {isQuestion && (
+              <Field label={t("approvals.answerLabel")}>
+                <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder={t("approvals.answerPlaceholder")} dir="auto" />
+              </Field>
+            )}
+            {noteOpen && !isQuestion && (
               <Field label={t("approvals.noteLabel")}>
                 <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder={t("approvals.notePlaceholder")} dir="auto" />
               </Field>
             )}
             {!allowed && <p className="text-[12.5px] text-fg-3">{can("member") ? t("approvals.ownerOnly") : t("approvals.viewerOnly")}</p>}
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {!noteOpen && (
+              {!noteOpen && !isQuestion && (
                 <Button variant="ghost" size="sm" onClick={() => setNoteOpen(true)} disabled={!allowed} className="me-auto">{t("approvals.addNote")}</Button>
               )}
-              <Button variant="outline" size="sm" icon={<X className="size-4" />} onClick={() => setConfirm("reject")} disabled={!allowed || busy !== null} loading={busy === "reject"}>
-                {t("action.reject")}
+              <Button variant="outline" size="sm" icon={<X className="size-4" />} onClick={() => (isQuestion ? decide("reject") : setConfirm("reject"))} disabled={!allowed || busy !== null} loading={busy === "reject"}>
+                {isQuestion ? t("approvals.decline") : t("action.reject")}
               </Button>
-              <Button variant={a.riskLevel >= 4 ? "danger" : "success"} size="sm" icon={<Check className="size-4" />} onClick={onApprove} disabled={!allowed || busy !== null} loading={busy === "approve"}>
-                {t("action.approve")}
+              <Button variant={a.riskLevel >= 4 ? "danger" : "success"} size="sm" icon={<Check className="size-4" />} onClick={onApprove} disabled={!allowed || busy !== null || (isQuestion && !note.trim())} loading={busy === "approve"}>
+                {isQuestion ? t("approvals.sendAnswer") : t("action.approve")}
               </Button>
             </div>
           </div>

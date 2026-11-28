@@ -20,6 +20,8 @@ export interface ToolContext {
   idempotencyKey?: string;
   /** Whether the calling agent may read other agents' private memory. */
   memoryAccess?: "own" | "shared";
+  /** The approval that authorised this call (approval-gated tools only). */
+  approvalId?: string | null;
 }
 
 export interface ApprovalPreview {
@@ -44,6 +46,8 @@ export interface ToolDefinition<I = any> {
   timeoutMs?: number;
   /** Platform-internal (e.g. human review checkpoints): never offered to or callable by agents. */
   internal?: boolean;
+  /** Needs a person every time (e.g. asking a question). Safe at any risk ceiling because nothing happens without them. */
+  alwaysAsk?: boolean;
   preview?: (input: I) => ApprovalPreview;
   handler: (input: I, ctx: ToolContext) => Promise<unknown>;
 }
