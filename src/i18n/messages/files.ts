@@ -1,6 +1,8 @@
 /** i18n strings for the "files" area. Keys are prefixed with "files.". Keep en and ar in sync. */
 export const files = {
   en: {
+    "files.col.classification": "Classification",
+    "files.classificationFor": "Classification of {name}",
     "files.title": "Files",
     "files.subtitle": "Upload documents once and every agent can read, cite and search them. Text is extracted, chunked and indexed automatically.",
     "files.searchPlaceholder": "Search by file name…",
@@ -80,6 +82,8 @@ export const files = {
     "files.empty.clearFilters": "Clear filters",
   } as Record<string, string>,
   ar: {
+    "files.col.classification": "التصنيف",
+    "files.classificationFor": "تصنيف {name}",
     "files.title": "الملفات",
     "files.subtitle": "ارفع مستنداتك مرة واحدة ليتمكن جميع الوكلاء من قراءتها والاستشهاد بها والبحث فيها. يُستخرج النص ويُقسَّم ويُفهرس تلقائيًا.",
     "files.searchPlaceholder": "ابحث باسم الملف…",

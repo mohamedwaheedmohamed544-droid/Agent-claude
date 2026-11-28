@@ -1,5 +1,5 @@
 import { query, queryOne, type Queryable } from "../db";
-import { notFound } from "../errors";
+import { AppError, notFound } from "../errors";
 
 /** Data access for knowledge files. Every statement is scoped by workspace_id. */
 
@@ -20,6 +20,8 @@ export interface FileDTO {
   conversationId: string | null;
   uploadedBy: string | null;
   uploadedByName: string | null;
+  /** Data classification: public / internal / confidential / restricted. */
+  classification: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -37,13 +39,14 @@ interface FileRow {
   conversation_id: string | null;
   uploaded_by: string | null;
   uploaded_by_name: string | null;
+  classification: string;
   created_at: Date;
   updated_at: Date;
 }
 
 const FILE_SELECT = `
   SELECT f.id, f.filename, f.mime_type, f.size_bytes, f.status, f.chunk_count, f.error, f.knowledge_base_id,
-         b.name AS knowledge_base_name, f.conversation_id, f.uploaded_by, u.name AS uploaded_by_name, f.created_at, f.updated_at
+         b.name AS knowledge_base_name, f.conversation_id, f.uploaded_by, u.name AS uploaded_by_name, f.classification, f.created_at, f.updated_at
     FROM knowledge_files f
     LEFT JOIN knowledge_bases b ON b.id = f.knowledge_base_id AND b.workspace_id = f.workspace_id
     LEFT JOIN users u ON u.id = f.uploaded_by`;
@@ -62,6 +65,7 @@ function toDTO(r: FileRow): FileDTO {
     conversationId: r.conversation_id,
     uploadedBy: r.uploaded_by,
     uploadedByName: r.uploaded_by_name,
+    classification: r.classification,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
@@ -189,4 +193,18 @@ export async function moveFile(workspaceId: string, fileId: string, knowledgeBas
     : null;
   if (!r) throw notFound("File not found");
   return requireFile(workspaceId, fileId);
+}
+
+/**
+ * Changes a file's classification. Anyone who can edit files may raise it; lowering it (exposing the data to
+ * more agents) requires an admin.
+ */
+export async function classifyFile(workspaceId: string, fileId: string, level: string, canLower: boolean): Promise<{ file: FileDTO; from: string }> {
+  const { LEVELS, rank } = await import("../security/classification");
+  if (!(LEVELS as readonly string[]).includes(level)) throw new AppError(400, "bad_request", "Unknown classification");
+  const cur = await queryOne<{ classification: string }>("SELECT classification FROM knowledge_files WHERE workspace_id=$1 AND id=$2", [workspaceId, fileId]);
+  if (!cur) throw new AppError(404, "not_found", "File not found");
+  if (rank(level) < rank(cur.classification) && !canLower) throw new AppError(403, "forbidden", "Only an admin can lower a file's classification");
+  await query("UPDATE knowledge_files SET classification=$3, updated_at=now() WHERE workspace_id=$1 AND id=$2", [workspaceId, fileId, level]);
+  return { file: (await getFile(workspaceId, fileId))!, from: cur.classification };
 }

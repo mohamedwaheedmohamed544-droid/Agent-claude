@@ -61,6 +61,7 @@ export function FilesTable({ files, bases, onChanged, showBase = true }: {
           <tr>
             <Th>{t("files.col.name")}</Th>
             <Th>{t("files.col.status")}</Th>
+            <Th>{t("files.col.classification")}</Th>
             <Th className="text-end">{t("files.col.chunks")}</Th>
             {showBase && <Th>{t("files.col.base")}</Th>}
             <Th>{t("files.col.uploaded")}</Th>
@@ -80,6 +81,7 @@ export function FilesTable({ files, bases, onChanged, showBase = true }: {
                 </button>
               </Td>
               <Td><FileStatus file={f} busy={reprocessing.has(f.id)} /></Td>
+              <Td><ClassificationSelect file={f} onChanged={onChanged} onError={setActionError} /></Td>
               <Td className="text-end tabular-nums">{f.status === "ready" ? f.chunkCount : "—"}</Td>
               {showBase && <Td className="max-w-[180px]"><span className="block truncate" dir="auto">{f.knowledgeBaseName ?? <span className="text-fg-3">{t("files.noBase")}</span>}</span></Td>}
               <Td className="whitespace-nowrap">
@@ -136,6 +138,28 @@ function FileStatus({ file, busy }: { file: FileItem; busy?: boolean }) {
       <StatusBadge status={busy ? "processing" : file.status} />
       {warning && !busy && <span className="text-[11.5px] font-medium text-warning">{t("files.status.keywordOnly")}</span>}
     </span>
+  );
+}
+
+const LEVEL_TONE: Record<string, string> = {
+  public: "text-fg-2", internal: "text-info", confidential: "text-warning", restricted: "text-danger",
+};
+
+/** Data classification of a file. Raising is open to editors; lowering requires an admin (enforced on the server). */
+function ClassificationSelect({ file, onChanged, onError }: { file: FileItem; onChanged: () => void; onError: (m: string | null) => void }) {
+  const { t, can } = useApp();
+  const [busy, setBusy] = useState(false);
+  const level = file.classification ?? "internal";
+  return (
+    <Select aria-label={t("files.classificationFor", { name: file.filename })} value={level} disabled={busy || !can("member")}
+      className={cx("h-8 w-36 text-[12.5px] font-medium", LEVEL_TONE[level])}
+      onChange={async (e) => {
+        setBusy(true); onError(null);
+        try { await api(`/api/files/${file.id}`, { method: "PATCH", body: { classification: e.target.value } }); onChanged(); }
+        catch (err) { onError((err as Error).message); } finally { setBusy(false); }
+      }}>
+      {["public", "internal", "confidential", "restricted"].map((l) => <option key={l} value={l}>{t(`classification.${l}`)}</option>)}
+    </Select>
   );
 }
 

@@ -43,6 +43,8 @@ export interface AgentPermissions {
   restrictedCategories: string[];
   /** "own" = only its private memory + workspace memory; "shared" = may also read other agents' private memory. */
   memoryAccess: "own" | "shared";
+  /** Highest data classification the agent may receive (default Confidential; Restricted needs an explicit grant). */
+  dataClearance?: "internal" | "confidential" | "restricted";
 }
 
 export interface AgentRelationships {

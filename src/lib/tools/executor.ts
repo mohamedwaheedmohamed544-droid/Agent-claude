@@ -1,3 +1,4 @@
+import { DEFAULT_CLEARANCE } from "../security/classification";
 import { ZodError } from "zod";
 import { query, queryOne, transaction } from "../db";
 import { audit } from "../audit";
@@ -59,6 +60,7 @@ export interface AgentToolPolicy {
   maxRiskLevel?: number;
   restrictedCategories?: string[];
   memoryAccess?: "own" | "shared";
+  dataClearance?: "internal" | "confidential" | "restricted";
 }
 
 export async function executeTool(
@@ -163,7 +165,7 @@ export async function executeTool(
   );
   const started = Date.now();
   try {
-    const output = await withTimeout(tool.handler(input, { ...ctx, idempotencyKey, memoryAccess: policy.memoryAccess ?? "own", approvalId }), tool.timeoutMs ?? 45_000, name);
+    const output = await withTimeout(tool.handler(input, { ...ctx, idempotencyKey, memoryAccess: policy.memoryAccess ?? "own", dataClearance: policy.dataClearance ?? DEFAULT_CLEARANCE, approvalId }), tool.timeoutMs ?? 45_000, name);
     const safeOutput = JSON.parse(redactSecrets(JSON.stringify(output ?? null)));
     await query("UPDATE tool_executions SET status='succeeded', output=$2, duration_ms=$3 WHERE id=$1", [exec!.id, safeOutput, Date.now() - started]);
     if (tool.riskLevel >= 3) {

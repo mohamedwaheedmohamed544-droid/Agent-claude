@@ -16,6 +16,7 @@ export interface UploadedFile {
   /** Failure reason, or a non-fatal note prefixed with "warning:". */
   error: string | null;
   knowledgeBaseId: string | null;
+  classification?: string;
   createdAt: string;
 }
 

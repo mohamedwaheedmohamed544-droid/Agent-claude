@@ -479,6 +479,11 @@ export function ToolsSection({ c, set, err, lk }: SectionProps) {
             <option value="shared">{t("agents.builder.perm.memory.shared")}</option>
           </Select>
         </Field>
+        <Field label={t("agents.builder.perm.clearance")} hint={t("agents.builder.perm.clearanceHint")} error={err("permissions.dataClearance")}>
+          <Select aria-label={t("agents.builder.perm.clearance")} value={p.dataClearance ?? "confidential"} onChange={(e) => setPerm({ dataClearance: e.target.value as "internal" | "confidential" | "restricted" })}>
+            {(["internal", "confidential", "restricted"] as const).map((l) => <option key={l} value={l}>{t(`classification.${l}`)}</option>)}
+          </Select>
+        </Field>
         <div>
           <span className="mb-1.5 block text-[13px] font-medium text-fg-2" id="restricted-label">{t("agents.builder.perm.restricted")}</span>
           <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="restricted-label">

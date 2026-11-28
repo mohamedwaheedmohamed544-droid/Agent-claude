@@ -20,6 +20,8 @@ export interface ToolContext {
   idempotencyKey?: string;
   /** Whether the calling agent may read other agents' private memory. */
   memoryAccess?: "own" | "shared";
+  /** Highest data classification the calling agent may receive. */
+  dataClearance?: "internal" | "confidential" | "restricted";
   /** The approval that authorised this call (approval-gated tools only). */
   approvalId?: string | null;
 }

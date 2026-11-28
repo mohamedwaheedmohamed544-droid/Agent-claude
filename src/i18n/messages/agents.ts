@@ -1,6 +1,8 @@
 /** i18n strings for Agent Management ("agents.*"). Keep en and ar in sync. */
 export const agents = {
   en: {
+    "agents.builder.perm.clearance": "Data clearance",
+    "agents.builder.perm.clearanceHint": "Highest classification this agent may read or receive from other agents. Restricted data needs an explicit grant.",
     "agents.title": "Agent Management",
     "agents.subtitle": "Create, configure and govern your AI workforce — identities, skills, tools, permissions, relationships and where each agent sits in the Virtual Office.",
     "agents.subtitleReadOnly": "Your AI workforce: who each agent is, what it can do and how it is governed. Only admins can make changes.",
@@ -639,6 +641,8 @@ export const agents = {
     "agents.category.integration": "Integrations",
   },
   ar: {
+    "agents.builder.perm.clearance": "تصريح البيانات",
+    "agents.builder.perm.clearanceHint": "أعلى تصنيف يمكن لهذا الوكيل قراءته أو استلامه من الوكلاء الآخرين. البيانات المقيّدة تتطلب منحًا صريحًا.",
     "agents.title": "إدارة الوكلاء",
     "agents.subtitle": "أنشئ فريق عملك من الوكلاء الأذكياء واضبطه وأدِره: الهوية والمهارات والأدوات والصلاحيات والعلاقات وموقع كل وكيل في المكتب الافتراضي.",
     "agents.subtitleReadOnly": "فريق عملك من الوكلاء الأذكياء: من هو كل وكيل، وما الذي يستطيع فعله، وكيف تُدار صلاحياته. التعديل متاح للمسؤولين فقط.",

@@ -48,6 +48,7 @@ export const AgentConfigSchema = z.object({
     alwaysApproveModify: z.boolean(),
     restrictedCategories: z.array(z.string().max(40)).max(20),
     memoryAccess: z.enum(["own", "shared"]),
+    dataClearance: z.enum(["internal", "confidential", "restricted"]).optional(),
   }),
   relationships: z.object({
     supervisor: z.string().max(80).nullable(),

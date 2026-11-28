@@ -23,6 +23,7 @@ export interface UploadInput {
   bytes: Buffer;
   knowledgeBaseId?: string | null;
   conversationId?: string | null;
+  classification?: string | null;
 }
 
 export interface UploadResult {
@@ -58,9 +59,10 @@ export async function ingestUpload(input: UploadInput): Promise<UploadResult> {
       return { id: existing.id, duplicate: true, retry: existing.status === "failed" };
     }
     const row = await queryOne<{ id: string }>(
-      `INSERT INTO knowledge_files(workspace_id, knowledge_base_id, conversation_id, filename, mime_type, size_bytes, sha256, content, status, uploaded_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'processing',$9) RETURNING id`,
-      [input.workspaceId, kbId, convId, v.filename, v.mimeType, input.bytes.length, hash, input.bytes, input.userId], c,
+      `INSERT INTO knowledge_files(workspace_id, knowledge_base_id, conversation_id, filename, mime_type, size_bytes, sha256, content, status, uploaded_by, classification)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'processing',$9,$10) RETURNING id`,
+      [input.workspaceId, kbId, convId, v.filename, v.mimeType, input.bytes.length, hash, input.bytes, input.userId,
+        ["public", "internal", "confidential", "restricted"].includes(input.classification ?? "") ? input.classification : "internal"], c,
     );
     return { id: row!.id, duplicate: false, retry: false };
   });

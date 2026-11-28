@@ -8,7 +8,9 @@ import { markdownToDocx, rowsToXlsx, saveArtifact } from "../artifacts";
 import { htmlToText, safeFetch } from "../security/net";
 import { parseCsv } from "../knowledge/parsers";
 import { getWorkspaceSettings } from "../settings";
-import { defineTool, ToolUserError, type ToolDefinition } from "./types";
+import { defineTool, ToolUserError, type ToolContext, type ToolDefinition } from "./types";
+import { DEFAULT_CLEARANCE, allowedLevels, permits } from "../security/classification";
+import { audit } from "../audit";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "must be a UUID");
 
@@ -27,8 +29,8 @@ const knowledgeSearch = defineTool({
   output: { hits: "Array<{ file, file_id, chunk, score, content }>" },
   requiredPermissions: ["knowledge:read"],
   handler: async (i, ctx) => {
-    const hits = await searchKnowledge(ctx.workspaceId, i.query, { userId: ctx.userId, taskId: ctx.taskId, agentSlug: ctx.agentSlug }, { limit: i.limit ?? 6, fileIds: i.file_ids });
-    return { hits: hits.map((h) => ({ file: h.filename, file_id: h.fileId, chunk: h.chunkIndex, score: h.score, content: h.content })) };
+    const hits = await searchKnowledge(ctx.workspaceId, i.query, { userId: ctx.userId, taskId: ctx.taskId, agentSlug: ctx.agentSlug }, { limit: i.limit ?? 6, fileIds: i.file_ids, clearance: ctx.dataClearance ?? DEFAULT_CLEARANCE });
+    return { hits: hits.map((h) => ({ file: h.filename, file_id: h.fileId, chunk: h.chunkIndex, score: h.score, classification: h.classification, content: h.content })) };
   },
 });
 
@@ -87,9 +89,9 @@ const listFiles = defineTool({
   requiredPermissions: ["files:read"],
   handler: async (i, ctx) => ({
     files: await query(
-      `SELECT id, filename, mime_type, size_bytes, status, chunk_count, created_at FROM knowledge_files
-        WHERE workspace_id=$1 AND ($2::text IS NULL OR filename ILIKE '%' || $2 || '%') ORDER BY created_at DESC LIMIT $3`,
-      [ctx.workspaceId, i.name_contains ?? null, i.limit ?? 25],
+      `SELECT id, filename, mime_type, size_bytes, status, chunk_count, classification, created_at FROM knowledge_files
+        WHERE workspace_id=$1 AND ($2::text IS NULL OR filename ILIKE '%' || $2 || '%') AND classification = ANY($4::text[]) ORDER BY created_at DESC LIMIT $3`,
+      [ctx.workspaceId, i.name_contains ?? null, i.limit ?? 25, allowedLevels(ctx.dataClearance ?? DEFAULT_CLEARANCE)],
     ),
   }),
 });
@@ -103,23 +105,34 @@ const readFile = defineTool({
   output: { filename: "string", text: "string", offset: "number", next_offset: "number|null", total_chars: "number" },
   requiredPermissions: ["files:read"],
   handler: async (i, ctx) => {
-    const f = await queryOne<{ filename: string; extracted_text: string | null; status: string }>(
-      "SELECT filename, extracted_text, status FROM knowledge_files WHERE id=$1 AND workspace_id=$2", [i.file_id, ctx.workspaceId],
+    const f = await queryOne<{ filename: string; extracted_text: string | null; status: string; classification: string }>(
+      "SELECT filename, extracted_text, status, classification FROM knowledge_files WHERE id=$1 AND workspace_id=$2", [i.file_id, ctx.workspaceId],
     );
     if (!f) throw new ToolUserError("File not found in this workspace");
+    await assertCleared(ctx, i.file_id, f.classification);
     if (f.status !== "ready" || !f.extracted_text) throw new ToolUserError(`File is not ready (status: ${f.status})`);
     const offset = i.offset ?? 0;
     const text = f.extracted_text.slice(offset, offset + 20_000);
     const next = offset + text.length < f.extracted_text.length ? offset + text.length : null;
-    return { filename: f.filename, text, offset, next_offset: next, total_chars: f.extracted_text.length };
+    return { filename: f.filename, classification: f.classification, text, offset, next_offset: next, total_chars: f.extracted_text.length };
   },
 });
 
-async function loadTable(workspaceId: string, fileId: string, sheet?: string) {
-  const f = await queryOne<{ filename: string; mime_type: string; content: Buffer; extracted_text: string | null }>(
-    "SELECT filename, mime_type, content, extracted_text FROM knowledge_files WHERE id=$1 AND workspace_id=$2", [fileId, workspaceId],
+/** Data-classification gate for agents reading a specific file (search and listings filter instead). */
+async function assertCleared(ctx: ToolContext, fileId: string, classification: string) {
+  const clearance = ctx.dataClearance ?? DEFAULT_CLEARANCE;
+  if (permits(clearance, classification)) return;
+  await audit({ workspaceId: ctx.workspaceId, actorType: "agent", actor: ctx.agentSlug, action: "data.access_blocked", targetType: "file", targetId: fileId, metadata: { classification, clearance, taskId: ctx.taskId } });
+  throw new ToolUserError(`This file is classified ${classification}; you are cleared for ${clearance} data. Do not try to obtain it another way; use ask_human if a person should decide.`);
+}
+
+async function loadTable(ctx: ToolContext, fileId: string, sheet?: string) {
+  const workspaceId = ctx.workspaceId;
+  const f = await queryOne<{ filename: string; mime_type: string; content: Buffer; extracted_text: string | null; classification: string }>(
+    "SELECT filename, mime_type, content, extracted_text, classification FROM knowledge_files WHERE id=$1 AND workspace_id=$2", [fileId, workspaceId],
   );
   if (!f) throw new ToolUserError("File not found in this workspace");
+  await assertCleared(ctx, fileId, f.classification);
   let rows: string[][] = [];
   if (/\.csv$/i.test(f.filename) || f.mime_type.includes("csv")) {
     rows = parseCsv(f.content.toString("utf8"));
@@ -137,7 +150,7 @@ async function loadTable(workspaceId: string, fileId: string, sheet?: string) {
   }
   if (!rows.length) throw new ToolUserError("The sheet is empty");
   const headers = rows[0].map((h, idx) => h || `column_${idx + 1}`);
-  return { filename: f.filename, headers, data: rows.slice(1) };
+  return { filename: f.filename, classification: f.classification, headers, data: rows.slice(1) };
 }
 
 function cellText(v: unknown): string {
@@ -173,7 +186,7 @@ const analyzeSpreadsheet = defineTool({
   output: { filename: "string", rows: "number", columns: "Array<profile>", groups: "Array<{ key, value }>?", sample: "rows[]" },
   requiredPermissions: ["files:read"],
   handler: async (i, ctx) => {
-    const t = await loadTable(ctx.workspaceId, i.file_id, i.sheet);
+    const t = await loadTable(ctx, i.file_id, i.sheet);
     const columns = t.headers.map((h, idx) => {
       const vals = t.data.map((r) => r[idx] ?? "").filter((v) => v !== "");
       const nums = vals.map(num).filter((n): n is number => n !== null);

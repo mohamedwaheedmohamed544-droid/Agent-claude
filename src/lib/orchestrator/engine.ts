@@ -15,6 +15,7 @@ import type { Plan } from "./planner";
 import { emitEvent, refreshPresence, sendAgentMessage } from "../office/events";
 import { runMeeting } from "../office/meetings";
 import { zoneOf } from "../office/directory";
+import { DEFAULT_CLEARANCE, maxLevel, permits } from "../security/classification";
 
 export type TaskStatus = "draft" | "planned" | "running" | "waiting_approval" | "paused" | "completed" | "failed" | "cancelled";
 export type StepStatus = "pending" | "running" | "waiting_approval" | "completed" | "failed" | "skipped" | "cancelled";
@@ -150,8 +151,24 @@ async function evaluateCondition(task: TaskRow, step: StepRow, deps: StepRow[]):
   return data;
 }
 
+/** Highest classification among the outputs a step receives. */
+function incomingLevel(deps: StepRow[]): string {
+  return maxLevel(...deps.map((d) => (d.output_meta as { classification?: string } | null)?.classification));
+}
+
+/** Refuses to hand data to an agent cleared below its classification (checked before the agent sees anything). */
+async function blockHandoff(task: TaskRow, step: StepRow, agent: string, clearance: string, level: string) {
+  const reason = `Blocked by data policy: this step would receive ${level} data, but ${agent} is cleared for ${clearance} data only.`;
+  await sendAgentMessage({ workspaceId: task.workspace_id, from: "orchestrator", to: agent, kind: "delegation", taskId: task.id, stepId: step.id,
+    content: `${step.title}\n(not delivered)`, purpose: step.title, expectedOutput: step.expected_output, classification: level,
+    permission: { allowed: false, clearance, level, reason } });
+  await audit({ workspaceId: task.workspace_id, actorType: "system", action: "data.handoff_blocked", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, agent, clearance, level } });
+  await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1", [step.id, { message: reason, recoverable: false }]);
+}
+
 async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<void> {
   const deps = all.filter((s) => step.deps.includes(s.id) && s.status === "completed");
+  const incoming = incomingLevel(deps);
   try {
     if (step.condition && !step.checkpoint) {
       const c = await evaluateCondition(task, step, deps);
@@ -161,10 +178,15 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       }
     }
     if (step.kind === "review") {
-      await runReviewStep(task, step, deps, all);
+      await runReviewStep(task, step, deps, all, incoming);
       return;
     }
     if (step.kind === "meeting") {
+      for (const p of step.participants) {
+        const cfg = await getAgent(task.workspace_id, p);
+        const clearance = cfg?.permissions.dataClearance ?? DEFAULT_CLEARANCE;
+        if (!permits(clearance, incoming)) { await blockHandoff(task, step, p, clearance, incoming); return; }
+      }
       const { output, meetingId } = await runMeeting({
         workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, stepId: step.id, objective: task.objective,
         title: step.title, instruction: step.input, participants: step.participants,
@@ -172,7 +194,7 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       });
       await query(
         `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-        [step.id, output, { sources: [], artifacts: [], toolCalls: [], meetingId }],
+        [step.id, output, { sources: [], artifacts: [], toolCalls: [], meetingId, classification: incoming }],
       );
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: "orchestrator", action: "meeting.completed", targetType: "meeting", targetId: meetingId, metadata: { taskId: task.id, participants: step.participants } });
       await announceCompletion(task, step, all, output);
@@ -180,7 +202,9 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     }
     const agent = await getAgent(task.workspace_id, step.agent_slug);
     if (!agent || !agent.runnable) throw new AppError(400, "agent_unavailable", `Agent ${step.agent_slug} is not available (archived or deleted)`);
-    await announceDelegation(task, step);
+    const clearance = agent.permissions.dataClearance ?? DEFAULT_CLEARANCE;
+    if (!permits(clearance, incoming)) { await blockHandoff(task, step, step.agent_slug, clearance, incoming); return; }
+    await announceDelegation(task, step, { clearance, level: incoming });
     const sessionId = await startRuntimeSession(agent, task.id, step.id);
     let result: Awaited<ReturnType<typeof runAgentStep>>;
     try {
@@ -194,10 +218,12 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       await endRuntimeSession(sessionId, err instanceof ApprovalRequiredError || err instanceof EmergencyStopError ? "interrupted" : "failed");
       throw err;
     }
+    const level = maxLevel(result.meta.classification, incoming);
     await query(
       `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-      [step.id, result.output, result.meta],
+      [step.id, result.output, { ...result.meta, classification: level }],
     );
+    await query("UPDATE generated_artifacts SET classification=$2 WHERE step_id=$1", [step.id, level]);
     await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.completed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, tools: result.meta.toolCalls.length } });
     await announceCompletion(task, step, all, result.output);
   } catch (e) {
@@ -238,7 +264,7 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
  * tool approvals) and parks the step; after the decision the step completes (passing the reviewed work on) or
  * fails with the reviewer's reason.
  */
-async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all: StepRow[]): Promise<void> {
+async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all: StepRow[], level: string): Promise<void> {
   const a = await queryOne<{ id: string; status: string; decision_note: string | null; reviewer: string | null }>(
     `SELECT a.id, a.status, a.decision_note, u.name AS reviewer FROM approvals a LEFT JOIN users u ON u.id=a.decided_by
       WHERE a.step_id=$1 AND a.tool_name='human_review' AND a.status IN ('pending','approved','rejected','executed') ORDER BY a.created_at DESC LIMIT 1`, [step.id]);
@@ -272,13 +298,13 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
   const reviewed = deps.map((d) => `### ${d.title}\n${d.output ?? ""}`).join("\n\n");
   const output = truncateToTokens(`Approved${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? ` — ${a.decision_note}` : ""}.\n\n${reviewed}`, 6000);
   await query(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id }]);
+    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id, classification: level }]);
   await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_approved", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
   await announceCompletion(task, step, all, output);
 }
 
 /** Orchestrator → specialist delegation (once per step, not repeated on resume after an approval). */
-async function announceDelegation(task: TaskRow, step: StepRow) {
+async function announceDelegation(task: TaskRow, step: StepRow, check: { clearance: string; level: string }) {
   try {
     const already = await queryOne("SELECT 1 FROM agent_messages WHERE step_id=$1 AND kind='delegation'", [step.id]);
     if (already) {
@@ -287,7 +313,8 @@ async function announceDelegation(task: TaskRow, step: StepRow) {
     }
     const messageId = await sendAgentMessage({
       workspaceId: task.workspace_id, from: "orchestrator", to: step.agent_slug, kind: "delegation", taskId: task.id, stepId: step.id,
-      content: `${step.title}\n${step.input}`,
+      content: `${step.title}\n${step.input}`, purpose: step.title, expectedOutput: step.expected_output, classification: check.level,
+      permission: { allowed: true, clearance: check.clearance, level: check.level },
     });
     await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "delegated", relatedAgent: step.agent_slug, taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title, payload: { messageId } }, { refresh: false });
     await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "step_started", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title });
@@ -304,13 +331,21 @@ async function announceCompletion(task: TaskRow, step: StepRow, all: StepRow[], 
     for (const s of all.filter((x) => x.deps.includes(step.id))) {
       for (const r of s.kind === "meeting" ? s.participants : [s.agent_slug]) if (r !== sender) recipients.add(r);
     }
+    const level = (await queryOne<{ c: string | null }>("SELECT output_meta->>'classification' AS c FROM task_steps WHERE id=$1", [step.id]))?.c ?? "internal";
     const brief = output.length > 1500 ? `${output.slice(0, 1500)}…` : output;
     for (const r of recipients) {
       if (r === "orchestrator") continue;
-      await sendAgentMessage({ workspaceId: task.workspace_id, from: sender, to: r, kind: "handoff", taskId: task.id, stepId: step.id, content: brief });
+      const clearance = (await getAgent(task.workspace_id, r))?.permissions.dataClearance ?? DEFAULT_CLEARANCE;
+      const allowed = permits(clearance, level);
+      const next = all.find((x) => x.deps.includes(step.id) && (x.agent_slug === r || x.participants.includes(r)));
+      await sendAgentMessage({ workspaceId: task.workspace_id, from: sender, to: r, kind: "handoff", taskId: task.id, stepId: step.id,
+        content: allowed ? brief : "(withheld: classification above the recipient's clearance)", purpose: next ? `Input for: ${next.title}` : step.title,
+        expectedOutput: next?.expected_output ?? null, classification: level,
+        permission: { allowed, clearance, level, ...(allowed ? {} : { reason: `${r} is cleared for ${clearance} data only` }) } });
     }
     if (sender !== "orchestrator") {
-      await sendAgentMessage({ workspaceId: task.workspace_id, from: sender, to: "orchestrator", kind: "result", taskId: task.id, stepId: step.id, content: brief });
+      await sendAgentMessage({ workspaceId: task.workspace_id, from: sender, to: "orchestrator", kind: "result", taskId: task.id, stepId: step.id, content: brief,
+        purpose: `Result of: ${step.title}`, classification: level });
     }
     const agents = step.kind === "meeting" ? step.participants : [sender];
     for (const a of agents) {

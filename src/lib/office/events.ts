@@ -47,13 +47,18 @@ export async function emitEvent(e: EmitInput, opts: { refresh?: boolean } = {}):
 export async function sendAgentMessage(m: {
   workspaceId: string; from: string; to: string; kind: AgentMessage["kind"]; content: string;
   taskId?: string | null; stepId?: string | null; meetingId?: string | null;
+  /** Collaboration protocol (Blueprint §7.3): business purpose, expected output, data classification, permission check. */
+  purpose?: string | null; expectedOutput?: string | null; classification?: string | null;
+  permission?: { allowed: boolean; clearance: string; level: string; reason?: string } | null;
 }): Promise<string | null> {
   try {
     const content = redactSecrets(m.content).slice(0, 4000);
     const row = await queryOne<{ id: string }>(
-      `INSERT INTO agent_messages(workspace_id, task_id, step_id, meeting_id, from_agent, to_agent, kind, content)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [m.workspaceId, m.taskId ?? null, m.stepId ?? null, m.meetingId ?? null, m.from, m.to, m.kind, content],
+      `INSERT INTO agent_messages(workspace_id, task_id, step_id, meeting_id, from_agent, to_agent, kind, content, purpose, expected_output, data_classification, permission, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      [m.workspaceId, m.taskId ?? null, m.stepId ?? null, m.meetingId ?? null, m.from, m.to, m.kind, content,
+        m.purpose?.slice(0, 300) ?? null, m.expectedOutput?.slice(0, 500) ?? null, m.classification ?? "internal", m.permission ?? null,
+        m.permission && !m.permission.allowed ? "blocked" : "delivered"],
     );
     const brief = content.replace(/\s+/g, " ").slice(0, 160);
     await emitEvent({ workspaceId: m.workspaceId, agent: m.from, type: "message_sent", relatedAgent: m.to, taskId: m.taskId, stepId: m.stepId, meetingId: m.meetingId, summary: brief, payload: { messageId: row!.id, kind: m.kind } }, { refresh: false });

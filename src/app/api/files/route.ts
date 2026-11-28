@@ -59,6 +59,7 @@ export const POST = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
     bytes: Buffer.from(await file.arrayBuffer()),
     knowledgeBaseId: optionalField(form, "knowledgeBaseId"),
     conversationId: optionalField(form, "conversationId"),
+    classification: optionalField(form, "classification"),
   });
   if (!result.duplicate) {
     await audit({
