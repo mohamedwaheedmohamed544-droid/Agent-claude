@@ -172,7 +172,7 @@ Rules:
 | P0 | Cross-tenant release-gate tests | 0 | ✅ Done (`e2e/tenancy.spec.ts`) |
 | P0 | Onboarding records sensitive data categories and human-controlled tasks; generated agents get least-privilege ceilings and approval points from them | 1 | ✅ Done |
 | P1 | PostgreSQL RLS as defence-in-depth (`SET LOCAL app.workspace_id` per transaction; policies on all tenant tables) | 4 | Planned. Needs a query-layer refactor so every query runs in a tenant-bound transaction |
-| P1 | Invitations with acceptance; neutral responses to stop account enumeration | 4 | Planned |
+| P1 | Invitations with acceptance; neutral responses to stop account enumeration | 4 | ✅ Invitations done (migration 009): nobody joins without accepting, invite responses are identical for known/unknown emails, links are hashed, single-use, 7-day. Sign-up still answers 409 for an existing email |
 | P1 | Password reset + email verification (needs a transactional email provider: **business decision**) | 4 | Blocked on provider choice |
 | P1 | MFA (TOTP) | 4 | Planned |
 | P1 | Data classification columns + executor enforcement | 2–3 | Planned |

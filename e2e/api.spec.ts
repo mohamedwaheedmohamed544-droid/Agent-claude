@@ -1,5 +1,5 @@
 import { test, expect, request as pwRequest } from "@playwright/test";
-import { PASSWORD, signup, waitForTask } from "./helpers";
+import { PASSWORD, inviteAndAccept, signup, waitForTask } from "./helpers";
 
 test.describe("API end-to-end (production build, real Postgres, mock LLM)", () => {
   test("health reports database, pgvector and migrations without leaking config", async ({ request }) => {
@@ -125,7 +125,7 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     const v = await signup(viewer, "Viewer");
     const me = await (await owner.get("/api/auth/me")).json();
     const wsId = me.currentWorkspace.workspaceId;
-    expect((await owner.post("/api/workspaces/members", { data: { email: v.email, role: "viewer" } })).status()).toBe(200);
+    await inviteAndAccept(owner, viewer, v.email, "viewer");
     const hdr = { "x-nexus-workspace": wsId };
     expect((await viewer.get("/api/tasks", { headers: hdr })).status()).toBe(200);
     expect((await viewer.post("/api/chat", { headers: hdr, data: { message: "hello" } })).status()).toBe(403);

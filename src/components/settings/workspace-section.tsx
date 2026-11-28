@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Crown, UserPlus, Users } from "lucide-react";
-import { Badge, Button, Card, CardHeader, Dialog, EmptyState, ErrorState, Field, Input, LoadingBlock, Select } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Dialog, EmptyState, ErrorState, Field, Input, LoadingBlock, Select, useCopy } from "@/components/ui";
 import { useApp, type Role } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -45,6 +45,7 @@ export function WorkspaceSection({ data, onSaved }: { data: SettingsResponse; on
 }
 
 interface Member { id: string; name: string; email: string; role: Role; joinedAt: string }
+interface Invitation { id: string; email: string; role: Role; expiresAt: string }
 const ASSIGNABLE: Role[] = ["admin", "member", "viewer"];
 
 export function MembersSection() {
@@ -58,15 +59,18 @@ export function MembersSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
   const [fb, setFb] = useFeedback();
+  const invites = useApi<{ invitations: Invitation[] }>(admin ? "/api/workspaces/invitations" : null);
+  const [link, setLink] = useState<{ email: string; url: string } | null>(null);
+  const [copied, copy] = useCopy();
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdding(true);
     try {
-      await api("/api/workspaces/members", { method: "POST", body: { email: email.trim(), role } });
+      const r = await api<{ link: string }>("/api/workspaces/members", { method: "POST", body: { email: email.trim(), role } });
+      setLink({ email: email.trim(), url: r.link });
       setEmail("");
-      await reload();
-      setFb({ tone: "success", text: t("settings.members.added") });
+      await invites.reload();
     } catch (err) {
       setFb({ tone: "danger", text: (err as Error).message });
     } finally { setAdding(false); }
@@ -117,6 +121,32 @@ export function MembersSection() {
           </div>
           <Button type="submit" loading={adding} icon={<UserPlus className="size-4" />} className="sm:mb-[22px]">{t("settings.members.add")}</Button>
         </form>
+      )}
+      {admin && link && (
+        <div className="border-b border-border bg-success-soft/40 px-5 py-4" data-testid="invite-link">
+          <p className="text-[13.5px] font-medium text-fg">{t("settings.invite.created", { email: link.email })}</p>
+          <p className="mt-0.5 text-[12.5px] text-fg-2">{t("settings.invite.share")}</p>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <Input readOnly value={link.url} dir="ltr" aria-label={t("settings.invite.linkLabel")} onFocus={(e) => e.currentTarget.select()} />
+            <Button type="button" variant="outline" onClick={() => copy(link.url)}>{copied ? t("settings.invite.copied") : t("settings.invite.copy")}</Button>
+            <a href={`https://wa.me/?text=${encodeURIComponent(`${t("settings.invite.waText")} ${link.url}`)}`} target="_blank" rel="noopener noreferrer">
+              <Button type="button" variant="secondary">{t("settings.invite.whatsapp")}</Button>
+            </a>
+          </div>
+        </div>
+      )}
+      {admin && Boolean(invites.data?.invitations.length) && (
+        <div className="border-b border-border px-5 py-3">
+          <p className="text-[12.5px] font-medium text-fg-2">{t("settings.invite.pending")}</p>
+          <ul className="mt-2 space-y-1.5">
+            {invites.data!.invitations.map((i) => (
+              <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px]" data-invitation={i.email}>
+                <span dir="ltr" className="text-fg">{i.email} <span className="text-fg-3">· {t(`settings.role.${i.role}`)} · {t("settings.invite.expires", { date: f.date(i.expiresAt) })}</span></span>
+                <Button size="sm" variant="ghost" onClick={async () => { await api(`/api/workspaces/invitations/${i.id}`, { method: "DELETE" }); await invites.reload(); }}>{t("settings.invite.revoke")}</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <FeedbackMessage fb={fb} onDismiss={() => setFb(null)} className="px-5 pt-3" />
       {error && !data ? <div className="p-5"><ErrorState error={error} onRetry={reload} /></div> : loading && !data ? <div className="p-5"><LoadingBlock rows={3} /></div> : !data?.members.length ? (

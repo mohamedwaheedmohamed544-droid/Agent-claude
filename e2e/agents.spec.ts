@@ -1,6 +1,6 @@
 import { test, expect, request as pwRequest, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { PASSWORD, signup, waitForTask } from "./helpers";
+import { PASSWORD, inviteAndAccept, signup, waitForTask } from "./helpers";
 
 type Snapshot = { ready: boolean; characters: Record<string, { zone: string; floor?: number; animation: string; walking: boolean }> };
 const snap = (page: Page) => page.evaluate(() => (window as unknown as { __NEXUS_OFFICE__?: Snapshot }).__NEXUS_OFFICE__ ?? null);
@@ -125,7 +125,7 @@ test.describe("Agent Management → live office (admin flow)", () => {
     const me = await (await page.request.get("/api/auth/me")).json();
     const viewer = await pwRequest.newContext({ baseURL });
     const v = await signup(viewer, "Viewer");
-    expect((await page.request.post("/api/workspaces/members", { data: { email: v.email, role: "member" } })).status()).toBe(200);
+    await inviteAndAccept(page.request, viewer, v.email, "member");
     const hdr = { "x-nexus-workspace": me.currentWorkspace.workspaceId };
     expect((await viewer.get("/api/agents", { headers: hdr })).status()).toBe(200);
     expect((await viewer.post("/api/agents", { headers: hdr, data: { config: specialist(99, "research") } })).status()).toBe(403);

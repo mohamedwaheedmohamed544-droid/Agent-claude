@@ -156,3 +156,41 @@ test("sign-up with incomplete company details is refused and creates no account"
   expect(r.status()).toBe(400);
   expect((await request.post("/api/auth/login", { data: { email, password: PASSWORD } })).status()).toBe(401);
 });
+
+test("invite a colleague: link → colleague creates account from it → joins the workspace (no company questions)", async ({ page, browser }) => {
+  const owner = await page.request.post("/api/auth/signup", { data: { name: "Team Owner", email: `own-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+  expect(owner.status()).toBe(200);
+  const colleagueEmail = `col-${randomUUID().slice(0, 8)}@example.com`;
+  await page.goto("/settings");
+  await page.getByRole("tab", { name: "Workspace & members" }).click();
+  await page.getByPlaceholder("name@company.com").fill(colleagueEmail);
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  const box = page.getByTestId("invite-link");
+  await expect(box).toContainText(colleagueEmail);
+  const link = await box.getByLabel("Invitation link").inputValue();
+  expect(await box.getByRole("link").getAttribute("href")).toContain("wa.me");
+  await expect(page.locator(`[data-invitation="${colleagueEmail}"]`)).toBeVisible();
+  // Not a member until they accept.
+  expect(JSON.stringify(await (await page.request.get("/api/workspaces/members")).json())).not.toContain(colleagueEmail);
+
+  const ctx = await browser.newContext();
+  const col = await ctx.newPage();
+  await col.goto(link);
+  await expect(col.getByRole("heading", { name: /Join Team's Workspace on Nexus/ })).toBeVisible();
+  await col.getByRole("link", { name: "Create my account" }).click();
+  await expect(col.getByText("You're joining Team's Workspace")).toBeVisible();
+  await expect(col.getByLabel("Email")).toHaveValue(colleagueEmail);
+  await col.getByLabel("Full name").fill("Colleague");
+  await col.getByLabel("Password").fill(PASSWORD);
+  await col.getByRole("button", { name: "Create account & join" }).click();
+  await col.waitForURL((u) => u.pathname === "/");
+  const me = await (await col.request.get("/api/auth/me")).json();
+  expect(me.currentWorkspace.workspaceName).toBe("Team's Workspace");
+  expect(me.currentWorkspace.role).toBe("member");
+  expect(me.workspaces).toHaveLength(1); // no extra workspace was created for them
+  // The link is single-use.
+  await col.goto(link);
+  await expect(col.getByText("This invitation has already been used.")).toBeVisible();
+  await ctx.close();
+  expect(JSON.stringify(await (await page.request.get("/api/workspaces/members")).json())).toContain(colleagueEmail);
+});

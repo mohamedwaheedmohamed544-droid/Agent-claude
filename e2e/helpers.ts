@@ -22,3 +22,12 @@ export async function waitForTask(request: APIRequestContext, taskId: string, un
   }
   throw new Error(`Task ${taskId} did not reach ${until.join("/")} (last: ${last?.task.status})`);
 }
+
+/** Owner invites `email` with `role`; the invitee (signed in as that email) accepts the link. */
+export async function inviteAndAccept(owner: APIRequestContext, invitee: APIRequestContext, email: string, role: "admin" | "member" | "viewer") {
+  const r = await owner.post("/api/workspaces/members", { data: { email, role } });
+  expect(r.status(), await r.text()).toBe(201);
+  const token = new URL((await r.json()).link).pathname.split("/").pop()!;
+  const a = await invitee.post(`/api/invitations/${token}/accept`);
+  expect(a.status(), await a.text()).toBe(200);
+}

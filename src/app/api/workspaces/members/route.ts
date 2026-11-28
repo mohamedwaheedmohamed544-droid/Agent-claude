@@ -2,7 +2,9 @@ import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
 import { query, queryOne } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { badRequest, conflict, forbidden, notFound } from "@/lib/errors";
+import { badRequest, forbidden, notFound } from "@/lib/errors";
+import { createInvitation } from "@/lib/invitations";
+import { requestOrigin } from "@/lib/integrations/providers";
 
 export const GET = workspaceRoute(async ({ workspaceId }) => ({
   members: await query(
@@ -13,17 +15,15 @@ export const GET = workspaceRoute(async ({ workspaceId }) => ({
 
 const Add = z.object({ email: z.string().trim().toLowerCase().email(), role: z.enum(["admin", "member", "viewer"]) });
 
-/** Adds an existing Nexus user to the workspace by email (admins only). */
+/**
+ * Invites someone by email (admins only). Nobody is added without accepting: the response is an invitation
+ * link to share, identical whether or not the email already has a Nexus account.
+ */
 export const POST = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
   const b = Add.parse(await readJson(req));
-  const target = await queryOne<{ id: string }>("SELECT id FROM users WHERE email=$1", [b.email]);
-  if (!target) throw notFound("No Nexus account exists for that email. Ask them to sign up first.");
-  const exists = await queryOne("SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2", [workspaceId, target.id]);
-  if (exists) throw conflict("This user is already a member");
-  await query("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ($1,$2,$3)", [workspaceId, target.id, b.role]);
-  await audit({ workspaceId, userId: user.id, actorType: "user", action: "member.added", targetType: "user", targetId: target.id, metadata: { role: b.role }, ip });
-  return { ok: true };
-}, { minRole: "admin" });
+  const { invitation, token } = await createInvitation({ workspaceId, invitedBy: user.id, email: b.email, role: b.role, ip });
+  return Response.json({ invitation, link: `${requestOrigin(req)}/invite/${token}` }, { status: 201 });
+}, { minRole: "admin", rate: { limit: 30, windowSec: 600, bucket: "invite" } });
 
 const Update = z.object({ userId: z.string().uuid(), role: z.enum(["admin", "member", "viewer"]).optional(), remove: z.boolean().optional() });
 
