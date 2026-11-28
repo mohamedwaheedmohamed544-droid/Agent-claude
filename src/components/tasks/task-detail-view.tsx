@@ -1,5 +1,6 @@
 "use client";
 
+import { TraceTimeline } from "./trace-timeline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Coins, Cpu, FileText, Hash, ListTree, MessageSquare, MousePointerClick, ShieldCheck, Target, Trophy } from "lucide-react";
@@ -182,6 +183,7 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
           </dl>
         </Card>
       </div>
+      <div className="mt-6"><TraceTimeline taskId={taskId} live={["planned", "running", "waiting_approval"].includes(task.status)} /></div>
     </div>
   );
 }
