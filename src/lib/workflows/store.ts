@@ -107,6 +107,13 @@ export async function createWorkflow(p: { workspaceId: string; userId: string; r
     meta = Meta.parse({ name: b.name ?? t.name[lang], description: b.description ?? t.description[lang] });
   } else {
     meta = Meta.parse({ name: b.name, description: b.description });
+    if (b.definition === undefined) {
+      // Blank workflow: one step with the first active specialist, ready to edit.
+      await ensureWorkspaceSeeded(p.workspaceId);
+      const first = (await listAgentRecords(p.workspaceId, { lifecycle: "active" })).find((a) => !a.isOrchestrator);
+      if (!first) throw badRequest("Activate at least one specialist agent first");
+      b.definition = { steps: [{ key: "step_1", kind: "agent", agent: first.slug, title: "First step", instruction: "Describe what the agent should do" }] };
+    }
     const v = await validateDefinition(p.workspaceId, b.definition);
     if (!v.definition) throwIssues(v.issues);
     definition = v.definition;

@@ -26,6 +26,8 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the design, task lifecy
 | Agent Management | Database-driven workforce — create, edit (versioned), duplicate, activate/deactivate, archive/restore, delete agents from the UI; Agent Builder (identity, avatar, responsibilities, Claude model, skills, tools, permission ceiling, relationships, office placement); Skills Registry, 12 templates, import/export, departments; "Ask راشد" natural-language design with preview + confirmation. A Runtime Factory compiles each agent from its stored config; the orchestrator discovers active agents per request |
 | Adaptive office | Office generated from data: compact → standard → expanded → large → multi-floor (auto or manual), workstations allocated per department, agents walk in/out live as the workforce changes |
 | Company onboarding | Six-step conditional questionnaire (EN/AR) → Company Operating Profile → Workforce Blueprint where every department, agent, approval point and integration shows *why* and which answers it rests on (provided / inferred / needs confirmation). Customers edit, then approve the exact version reviewed (hash-bound); the workforce is generated through the agent registry with least-privilege permissions and a live office. Nothing external is activated. See [docs/ONBOARDING.md](docs/ONBOARDING.md) |
+| Workflow Studio | Versioned multi-agent workflows: agent, meeting and human-review steps, dependencies (parallel where possible), conditions, retries and inputs; templates resolved to your own agents; live validation; publish, run, schedule; every run records the version it used |
+| Collaboration & data control | Agents can ask a person (`ask_human`) and continue from the answer. Files carry a classification (public → restricted); each agent has a data clearance enforced inside the tools, RAG context and every hand-off. Each task has a collaboration trace: delegations, hand-offs (purpose, expected output, classification, permission check), questions, reviews, decisions |
 | Scheduled tasks | Recurring instructions (daily, workdays Sun–Thu, weekly, monthly; any timezone) that run as their creator through the normal engine and approvals. Claimed atomically (never twice), pause themselves if the creator loses permission. Started by the cron tick and by the app's 20-second poll while Nexus is open |
 | Control | Emergency stop, per-tool enable/disable, agent prompt/tool/model customisation with version history, roles (owner/admin/member/viewer), audit log, usage & cost analytics, system health |
 
@@ -80,8 +82,8 @@ It cannot be undone except through a Neon point-in-time restore. The next sign-u
 ## Testing
 
 ```bash
-npm test                 # 128 unit/integration tests against a real Postgres test DB (mock LLM)
-npm run build && npm run test:e2e   # 28 Playwright tests: API, tenant isolation, onboarding, desktop UI, mobile, agents, office — against `next start`
+npm test                 # 158 unit/integration tests against a real Postgres test DB (mock LLM)
+npm run build && npm run test:e2e   # 34 Playwright tests: API, tenant isolation, onboarding, workflows, desktop UI, mobile, agents, office — against `next start`
 ```
 
 Tests need a local PostgreSQL with pgvector; databases are configured by `TEST_DATABASE_URL` (default
