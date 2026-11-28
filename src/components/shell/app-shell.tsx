@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, BarChart3, Bot, BookOpen, Brain, Check, ChevronDown, FolderOpen, Languages, LayoutDashboard, ListChecks, LogOut,
+  Activity, BarChart3, Bot, CalendarClock, BookOpen, Brain, Check, ChevronDown, FolderOpen, Languages, LayoutDashboard, ListChecks, LogOut,
   Building2, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
@@ -18,6 +18,7 @@ const NAV = [
     { href: "/chat", key: "nav.chat", icon: MessageSquare },
     { href: "/office", key: "nav.office", icon: Building2 },
     { href: "/tasks", key: "nav.tasks", icon: ListChecks },
+    { href: "/schedules", key: "nav.schedules", icon: CalendarClock },
     { href: "/approvals", key: "nav.approvals", icon: ShieldCheck, badge: "approvals" as const },
     { href: "/agents", key: "nav.agents", icon: Bot },
   ] },

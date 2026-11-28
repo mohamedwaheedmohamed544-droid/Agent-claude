@@ -92,6 +92,19 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
   await expect(page.getByText("Connecting Microsoft 365 needs the platform administrator")).toBeVisible();
   await shot(page, "onboarding-done");
 
+  // Schedule a starter workflow to recur weekly, straight from the result screen.
+  await page.locator("li", { hasText: "Weekly KPI report" }).getByRole("link", { name: "Schedule weekly" }).click();
+  await page.waitForURL(/\/schedules\?/);
+  const dlg = page.getByRole("dialog");
+  await expect(dlg.getByLabel("What should the team do?")).toHaveValue(/KPI/);
+  await dlg.getByLabel("Day", { exact: true }).selectOption({ label: "Sunday" });
+  await dlg.getByRole("button", { name: "Save schedule" }).click();
+  const row = page.locator('[data-schedule="Weekly KPI report"]');
+  await expect(row).toContainText("Every week · Sunday · 09:00");
+  await row.getByRole("button", { name: "Run now" }).click();
+  await expect(page.getByText("Started — see Tasks.")).toBeVisible();
+  await expect(row.getByRole("link", { name: "Open result" })).toBeVisible({ timeout: 35_000 });
+
   // The workforce is real: agents, departments and approval policy via the API.
   const agents = await (await page.request.get("/api/agents")).json();
   const active = (agents.agents as Array<{ nameAr: string; lifecycle: string; office: { departmentKey: string } }>).filter((a) => a.lifecycle === "active");

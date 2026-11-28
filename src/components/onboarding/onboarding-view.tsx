@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Building2, Bot, CheckCircle2, Play, Plug, RefreshCcw, Sparkles } from "lucide-react";
+import { ArrowRight, Building2, Bot, CalendarClock, CheckCircle2, Play, Plug, RefreshCcw, Sparkles } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useT } from "@/components/providers";
@@ -136,7 +136,10 @@ function Done({ record, onRestart, canManage }: { record: BlueprintRecord; onRes
                 {bp.workflows.map((w) => (
                   <li key={w.key} className="flex items-center justify-between gap-3 text-[13px]">
                     <div className="min-w-0"><p className="font-medium text-fg">{bi(w.name)}</p><p className="truncate text-fg-3" dir="auto">{bi(w.description)}</p></div>
-                    <Link href={`/chat?q=${encodeURIComponent(w.prompt[locale])}`}><Button size="sm" variant="secondary" icon={<Play className="size-3.5" />}>{t("onb.bp.run")}</Button></Link>
+                    <div className="flex shrink-0 gap-1.5">
+                      <Link href={`/chat?q=${encodeURIComponent(w.prompt[locale])}`}><Button size="sm" variant="secondary" icon={<Play className="size-3.5" />}>{t("onb.bp.run")}</Button></Link>
+                      <Link href={`/schedules?${new URLSearchParams({ prompt: w.prompt[locale], title: bi(w.name), source: w.key })}`}><Button size="sm" variant="outline" icon={<CalendarClock className="size-3.5" />}>{t("sch.schedule")}</Button></Link>
+                    </div>
                   </li>
                 ))}
               </ul>
