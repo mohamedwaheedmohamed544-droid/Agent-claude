@@ -63,6 +63,22 @@ test.describe("UI end-to-end (desktop)", () => {
     expect(done.toolExecutions.filter((e: { toolName: string; status: string }) => e.toolName === "update_work_item" && e.status === "succeeded")).toHaveLength(1);
   });
 
+  test("approval notification: a new request pops up and can be approved from the bell's toast", async ({ page }) => {
+    await signupViaUi(page);
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /Approvals \(0 pending\)/ })).toBeVisible();
+    const wi = await (await page.request.post("/api/work-items", { data: { title: "Renew trade licence" } })).json();
+    const chat = await (await page.request.post("/api/chat", { data: { message: `Mark work item ${wi.item.id} as complete` } })).json();
+    await waitForTask(page.request, chat.taskId, ["waiting_approval"]);
+    const toast = page.getByTestId("approval-toast");
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: /Approvals \(1 pending\)/ })).toBeVisible();
+    await toast.getByRole("button", { name: "Approve" }).click();
+    const done = await waitForTask(page.request, chat.taskId, ["completed", "failed"]);
+    expect(done.task.status).toBe("completed");
+    await expect(page.getByRole("button", { name: /Approvals \(0 pending\)/ })).toBeVisible({ timeout: 25_000 });
+  });
+
   test("every section renders without errors in English and Arabic (RTL), light and dark", async ({ page }) => {
     await signupViaUi(page);
     for (const locale of ["en", "ar"] as const) {

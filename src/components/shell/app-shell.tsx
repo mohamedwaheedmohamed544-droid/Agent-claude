@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
+import type { Approval } from "@/components/tasks/types";
+import { ApprovalsBell } from "./approvals-bell";
 import { useApp, type Theme } from "../providers";
 import { Button, Dialog, Field, Input, cx } from "../ui";
 
@@ -44,7 +46,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { t, session } = useApp();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { data: pending } = useApi<{ approvals: unknown[] }>("/api/approvals?status=pending", { intervalMs: 20_000 });
+  const { data: pending, reload: reloadPending } = useApi<{ approvals: Approval[] }>("/api/approvals?status=pending", { intervalMs: 20_000 });
   const pendingCount = pending?.approvals.length ?? 0;
 
   useEffect(() => setMobileOpen(false), [pathname]);
@@ -101,7 +103,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar onMenu={() => setMobileOpen(true)} pendingCount={pendingCount} />
+        <TopBar onMenu={() => setMobileOpen(true)} approvals={pending?.approvals ?? []} reloadApprovals={reloadPending} />
         {session.emergencyStop && <EmergencyBanner />}
         <main className="min-w-0 flex-1">{children}</main>
       </div>
@@ -109,7 +111,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function TopBar({ onMenu, pendingCount }: { onMenu: () => void; pendingCount: number }) {
+function TopBar({ onMenu, approvals, reloadApprovals }: { onMenu: () => void; approvals: Approval[]; reloadApprovals: () => Promise<void> | void }) {
   const { t, locale, setLocale, theme, setTheme, session, refreshSession, can } = useApp();
   const router = useRouter();
   const [confirm, setConfirm] = useState(false);
@@ -126,11 +128,7 @@ function TopBar({ onMenu, pendingCount }: { onMenu: () => void; pendingCount: nu
       <button onClick={onMenu} className="rounded-lg p-2 text-fg-2 hover:bg-surface-2 lg:hidden" aria-label={t("shell.menu")}><Menu className="size-5" /></button>
       <div className="min-w-0 flex-1 truncate text-sm text-fg-3 lg:hidden">{session.currentWorkspace?.workspaceName}</div>
       <div className="ms-auto flex items-center gap-1.5">
-        {pendingCount > 0 && (
-          <Link href="/approvals" className="hidden items-center gap-1.5 rounded-lg bg-warning-soft px-2.5 py-1.5 text-[12.5px] font-medium text-warning sm:inline-flex">
-            <ShieldCheck className="size-3.5" />{t("shell.pendingApprovals", { n: pendingCount })}
-          </Link>
-        )}
+        <ApprovalsBell approvals={approvals} reload={reloadApprovals} />
         <button onClick={() => setLocale(locale === "en" ? "ar" : "en")} className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-fg-2 hover:bg-surface-2" title={t("shell.language")}>
           <Languages className="size-4" />{locale === "en" ? "العربية" : "English"}
         </button>
