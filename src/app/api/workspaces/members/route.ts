@@ -11,6 +11,14 @@ export const GET = workspaceRoute(async ({ workspaceId }) => ({
     `SELECT u.id, u.name, u.email, m.role, m.created_at AS "joinedAt" FROM workspace_members m JOIN users u ON u.id=m.user_id
       WHERE m.workspace_id=$1 ORDER BY m.created_at`, [workspaceId],
   ),
+  // People with admin access through the organization that owns this workspace (managed on the Organization page).
+  organizationAccess: await query(
+    `SELECT u.id, u.name, u.email, om.role AS "organizationRole", o.name AS "organizationName"
+       FROM workspaces w JOIN organizations o ON o.id=w.organization_id JOIN organization_members om ON om.organization_id=o.id JOIN users u ON u.id=om.user_id
+      WHERE w.id=$1 AND om.role IN ('owner','admin')
+        AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=om.user_id)
+      ORDER BY u.name`, [workspaceId],
+  ),
 }));
 
 const Add = z.object({ email: z.string().trim().toLowerCase().email(), role: z.enum(["admin", "member", "viewer"]) });

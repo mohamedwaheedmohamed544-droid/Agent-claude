@@ -6,6 +6,7 @@
  * The scheduler is driven by the cron tick and, opportunistically, by the app's periodic approvals poll
  * (so schedules fire within ~20 s while anyone has Nexus open, even on Vercel Hobby's daily cron).
  */
+import { getMembership } from "../auth/session";
 import { z } from "zod";
 import { query, queryOne, transaction } from "../db";
 import { badRequest, forbidden, notFound } from "../errors";
@@ -152,8 +153,9 @@ const DUE_COLS = "id, workspace_id, created_by, title, prompt, frequency, weekda
 
 /** Starts one run of a schedule as its creator. Returns the task id (null for a direct answer). */
 async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<string | null> {
-  const member = await queryOne<{ role: Role; locale: "en" | "ar" }>(
-    "SELECT m.role, u.locale FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND m.user_id=$2", [s.workspace_id, s.created_by]);
+  const access = await getMembership(s.created_by, s.workspace_id);
+  const locale = (await queryOne<{ locale: "en" | "ar" }>("SELECT locale FROM users WHERE id=$1", [s.created_by]))?.locale ?? "en";
+  const member = access ? { role: access.role, locale } : null;
   if (!member || ROLE_RANK[member.role] < ROLE_RANK.member) {
     await query("UPDATE scheduled_tasks SET enabled=false, last_error=$2, updated_at=now() WHERE id=$1", [s.id, "Paused: the person who created this schedule no longer has permission to run tasks in this workspace."]);
     await audit({ workspaceId: s.workspace_id, actorType: "system", action: "schedule.paused", targetType: "schedule", targetId: s.id, metadata: { reason: "creator_not_permitted" } });

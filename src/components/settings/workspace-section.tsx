@@ -52,7 +52,7 @@ export function MembersSection() {
   const { t, can, session } = useApp();
   const f = useFormat();
   const admin = can("admin");
-  const { data, error, loading, reload } = useApi<{ members: Member[] }>("/api/workspaces/members");
+  const { data, error, loading, reload } = useApi<{ members: Member[]; organizationAccess?: Array<{ id: string; name: string; email: string; organizationRole: string; organizationName: string }> }>("/api/workspaces/members");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [adding, setAdding] = useState(false);
@@ -195,6 +195,19 @@ export function MembersSection() {
         </>}>
         <p className="text-sm text-fg-2">{t("settings.members.removeBody", { name: removing?.name ?? "", email: removing?.email ?? "" })}</p>
       </Dialog>
+      {Boolean(data?.organizationAccess?.length) && (
+        <div className="border-t border-border px-5 py-4">
+          <p className="text-[13px] font-medium text-fg-2">{t("settings.members.viaOrg", { org: data!.organizationAccess![0].organizationName })}</p>
+          <ul className="mt-2 space-y-1 text-[13px] text-fg-2">
+            {data!.organizationAccess!.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center gap-x-2">
+                <span className="font-medium text-fg">{p.name}</span><span className="text-fg-3" dir="ltr">{p.email}</span>
+                <span className="text-fg-3">· {t(`org.role.${p.organizationRole}`)} → {t("settings.members.adminAccess")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Card>
   );
 }

@@ -19,7 +19,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 |---|---|---|
 | Individual account + workspace | ✅ | `users`, `workspaces`, `workspace_members`; signup creates a workspace |
 | Several workspaces per user | ✅ | `GET/POST /api/workspaces`, workspace switcher |
-| **Organization account owning several workspaces** | ❌ | No `organizations` table; each workspace has a single `owner_id`. No organization-level admins, members or settings |
+| Organization account owning several workspaces | ✅ | Migration `018`, `src/lib/organizations.ts`, Organization page. Owners/admins get workspace admin on the organization's workspaces through `getMembership` (never owner); members see the overview only; organization-level audit |
 | RBAC per workspace | ✅ | owner / admin / member / viewer, enforced in `workspaceRoute` |
 | Tenant isolation | ✅ | Cross-tenant test gate (Phase 0) |
 | Teams inside a workspace | 🟡 | Departments exist (agents, office zones, supervisors) but are not a budget or permission boundary |
@@ -92,7 +92,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning needs budgets and consent in place.
 
 1. ~~**Resource hierarchy** (§9)~~: done. Settings → Budgets; `tests/budgets.test.ts`.
-2. **Organization accounts** (§5): `organizations` that own workspaces, organization admins, organization-level usage view. Additive migration; individual accounts stay as they are.
+2. ~~**Organization accounts** (§5)~~: done. Organization page; `tests/organizations.test.ts`, `e2e/organizations.spec.ts`. Limitation: members are added by the email of an existing account (no organization invitation links yet).
 3. **Data export and deletion** (§5, §10): workspace export (JSON plus files), owner-initiated deletion with a grace period, retention settings.
 4. **V1.1 Phase 3, stage 1**: feedback on task results (rating and correction), quality scores per agent, central-learning consent record (off by default, scoped, withdrawable), then pattern detection.
 5. **Secret rotation**: versioned encryption keys with re-encryption.

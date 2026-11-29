@@ -4,6 +4,7 @@
  * only as a hash; values from outside are passed to agents as untrusted data, never as instructions; runs
  * execute as the person who created the trigger, with their current role checked on every call.
  */
+import { getMembership } from "../auth/session";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { query, queryOne } from "../db";
 import { AppError, forbidden, notFound } from "../errors";
@@ -52,7 +53,7 @@ export async function fireTrigger(p: { triggerId: string; secret: string | null;
     "SELECT id, workspace_id, workflow_id, secret_hash, created_by, enabled FROM workflow_triggers WHERE id=$1 AND revoked_at IS NULL", [p.triggerId]);
   const got = Buffer.from(sha256(p.secret));
   if (!t || !t.enabled || got.length !== Buffer.from(t.secret_hash).length || !timingSafeEqual(got, Buffer.from(t.secret_hash))) throw unauthorized();
-  const member = await queryOne<{ role: Role }>("SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2", [t.workspace_id, t.created_by]);
+  const member = await getMembership(t.created_by, t.workspace_id);
   const wf = await getWorkflow(t.workspace_id, t.workflow_id);
   const fail = async (status: number, code: string, message: string): Promise<never> => {
     await query("UPDATE workflow_triggers SET last_error=$2, last_fired_at=now() WHERE id=$1", [t.id, message]);

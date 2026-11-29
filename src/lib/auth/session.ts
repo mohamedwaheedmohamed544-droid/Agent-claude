@@ -77,25 +77,49 @@ export interface Membership {
   workspaceId: string;
   workspaceName: string;
   role: Role;
+  organizationId: string | null;
+  organizationName: string | null;
+  /** "workspace" = direct member; "organization" = access only through an organization owner/admin role. */
+  via: "workspace" | "organization";
+}
+
+const MEMBER_RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
+
+/**
+ * Effective workspace access (Product Master V1.1 §5), the single source for every workspace-scoped check:
+ * a direct workspace membership, or — for workspaces owned by an organization — the organization's owners and
+ * admins, who get the workspace 'admin' role (never 'owner'). The higher of the two applies.
+ */
+const EFFECTIVE_SQL = `
+  SELECT w.id, w.name, m.role, w.organization_id, o.name AS organization_name, 'workspace' AS via, w.created_at
+    FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id LEFT JOIN organizations o ON o.id = w.organization_id
+   WHERE m.user_id = $1
+  UNION ALL
+  SELECT w.id, w.name, 'admin' AS role, w.organization_id, o.name, 'organization', w.created_at
+    FROM organization_members om JOIN workspaces w ON w.organization_id = om.organization_id JOIN organizations o ON o.id = om.organization_id
+   WHERE om.user_id = $1 AND om.role IN ('owner', 'admin')`;
+
+type EffRow = { id: string; name: string; role: Role; organization_id: string | null; organization_name: string | null; via: "workspace" | "organization"; created_at: Date };
+
+function merge(rows: EffRow[]): Membership[] {
+  const best = new Map<string, EffRow>();
+  for (const r of rows) {
+    const cur = best.get(r.id);
+    if (!cur || MEMBER_RANK[r.role] > MEMBER_RANK[cur.role] || (MEMBER_RANK[r.role] === MEMBER_RANK[cur.role] && r.via === "workspace")) best.set(r.id, r);
+  }
+  return [...best.values()]
+    .sort((a, b) => a.created_at.getTime() - b.created_at.getTime())
+    .map((r) => ({ workspaceId: r.id, workspaceName: r.name, role: r.role, organizationId: r.organization_id, organizationName: r.organization_name, via: r.via }));
 }
 
 export async function listMemberships(userId: string): Promise<Membership[]> {
-  const rows = await query<{ id: string; name: string; role: Role }>(
-    `SELECT w.id, w.name, m.role FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
-      WHERE m.user_id = $1 ORDER BY w.created_at`,
-    [userId],
-  );
-  return rows.map((r) => ({ workspaceId: r.id, workspaceName: r.name, role: r.role }));
+  return merge(await query<EffRow>(EFFECTIVE_SQL, [userId]));
 }
 
-export async function getMembership(userId: string, workspaceId: string): Promise<Membership | null> {
+export async function getMembership(userId: string, workspaceId: string, client?: Queryable): Promise<Membership | null> {
   if (!/^[0-9a-f-]{36}$/i.test(workspaceId)) return null;
-  const r = await queryOne<{ id: string; name: string; role: Role }>(
-    `SELECT w.id, w.name, m.role FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
-      WHERE m.user_id = $1 AND m.workspace_id = $2`,
-    [userId, workspaceId],
-  );
-  return r ? { workspaceId: r.id, workspaceName: r.name, role: r.role } : null;
+  const rows = await query<EffRow>(`SELECT * FROM (${EFFECTIVE_SQL}) eff WHERE id = $2`, [userId, workspaceId], client);
+  return merge(rows)[0] ?? null;
 }
 
 /** Creates a workspace and makes the user its owner. */

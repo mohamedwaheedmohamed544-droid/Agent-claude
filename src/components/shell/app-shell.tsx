@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, BarChart3, Bot, CalendarClock, BookOpen, Brain, Check, ChevronDown, FolderOpen, Languages, LayoutDashboard, ListChecks, LogOut,
-  Building2, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, Workflow, X,
+  Building2, Landmark, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, Workflow, X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -35,6 +35,7 @@ const NAV = [
     { href: "/integrations", key: "nav.integrations", icon: Plug },
     { href: "/analytics", key: "nav.analytics", icon: BarChart3 },
     { href: "/activity", key: "nav.activity", icon: Activity },
+    { href: "/organizations", key: "nav.organizations", icon: Landmark },
     { href: "/settings", key: "nav.settings", icon: Settings },
   ] },
 ];
@@ -229,7 +230,10 @@ function WorkspaceSwitcher() {
         <div className="absolute inset-x-0 top-full z-20 mt-1 rounded-xl border border-border bg-surface p-1 shadow-pop">
           {session.workspaces.map((w) => (
             <button key={w.workspaceId} onClick={() => switchTo(w.workspaceId)} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[13px] hover:bg-surface-2">
-              <span className="min-w-0 flex-1 truncate text-fg">{w.workspaceName}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-fg">{w.workspaceName}</span>
+                {w.organizationName && <span className="block truncate text-[11px] text-fg-3">{w.organizationName}</span>}
+              </span>
               <span className="text-[11px] text-fg-3">{w.role}</span>
               {w.workspaceId === current?.workspaceId && <Check className="size-3.5 text-accent" />}
             </button>
