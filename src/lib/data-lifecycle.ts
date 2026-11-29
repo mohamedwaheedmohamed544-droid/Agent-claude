@@ -26,6 +26,7 @@ export const EXPORTED: Record<string, { omit?: string[]; base64?: string[] }> = 
   agents: {}, approvals: {}, audit_logs: {}, budget_alerts: {}, company_profiles: {}, conversations: {}, departments: {},
   generated_artifacts: { base64: ["content_bytes"] },
   integrations: { omit: ["encrypted_tokens"] },
+  learning_consents: {}, output_feedback: {},
   knowledge_bases: {},
   knowledge_files: { base64: ["content"] },
   meeting_messages: {}, meetings: {},

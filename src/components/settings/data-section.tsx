@@ -89,6 +89,8 @@ export function DataSection({ data, onSaved }: { data: SettingsResponse; onSaved
         </div>
       </Card>
 
+      <ConsentCard owner={owner} />
+
       <Card className="border-danger/40">
         <CardHeader title={t("settings.data.deleteTitle")} description={t("settings.data.deleteDesc", { days: del.data?.graceDays ?? 7 })} />
         <div className="space-y-3 px-5 pb-5">
@@ -115,5 +117,56 @@ export function DataSection({ data, onSaved }: { data: SettingsResponse; onSaved
         </div>
       </Dialog>
     </div>
+  );
+}
+
+const SCOPES = ["quality_signals", "deidentified_patterns"] as const;
+
+/** Central platform learning (Product Master V1.1 §8.2): explicit, scoped, withdrawable; off by default. */
+function ConsentCard({ owner }: { owner: boolean }) {
+  const { t, locale } = useApp();
+  const c = useApi<{ enabled: boolean; scopes: string[]; decidedBy: string | null; decidedAt: string | null; transmitting: boolean; history: Array<{ action: string; scopes: string[]; by: string | null; at: string }> }>("/api/learning/consent");
+  const [scopes, setScopes] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { if (c.data) setScopes(c.data.scopes); }, [c.data]);
+  const save = async (enabled: boolean) => {
+    setBusy(true); setErr(null);
+    try { c.setData(await api("/api/learning/consent", { body: { enabled, scopes: enabled ? scopes : [] } })); }
+    catch (e) { setErr((e as Error).message); }
+    finally { setBusy(false); }
+  };
+  if (!c.data) return null;
+  const changed = JSON.stringify([...scopes].sort()) !== JSON.stringify([...c.data.scopes].sort());
+  return (
+    <Card>
+      <CardHeader title={t("learning.consent.title")} description={t("learning.consent.desc")} />
+      <div className="space-y-3 px-5 pb-5">
+        <Alert tone="info">{t("learning.consent.local")}</Alert>
+        <p className="text-[13px] text-fg-2">
+          {c.data.enabled
+            ? t("learning.consent.on", { by: c.data.decidedBy ?? "—", date: c.data.decidedAt ? new Date(c.data.decidedAt).toLocaleDateString(locale === "ar" ? "ar" : "en") : "" })
+            : t("learning.consent.off")}
+        </p>
+        <div className="space-y-2">
+          {SCOPES.map((s) => (
+            <label key={s} className="flex items-start gap-2 text-[13px] text-fg-2">
+              <input type="checkbox" className="mt-0.5" checked={scopes.includes(s)} disabled={!owner || busy}
+                onChange={(e) => setScopes((cur) => (e.target.checked ? [...cur, s] : cur.filter((x) => x !== s)))} />
+              <span><span className="font-medium text-fg">{t(`learning.scope.${s}`)}</span> — {t(`learning.scope.${s}.desc`)}</span>
+            </label>
+          ))}
+        </div>
+        <p className="text-[12px] text-fg-3">{t("learning.consent.never")}</p>
+        {!c.data.transmitting && <p className="text-[12px] text-fg-3">{t("learning.consent.notYet")}</p>}
+        {err && <Alert tone="danger">{err}</Alert>}
+        {owner ? (
+          <div className="flex flex-wrap gap-2">
+            <Button loading={busy} disabled={!scopes.length || (c.data.enabled && !changed)} onClick={() => save(true)}>{c.data.enabled ? t("learning.consent.update") : t("learning.consent.grant")}</Button>
+            {c.data.enabled && <Button variant="outline" disabled={busy} onClick={() => save(false)}>{t("learning.consent.withdraw")}</Button>}
+          </div>
+        ) : <p className="text-[12.5px] text-fg-3">{t("settings.data.ownerOnly")}</p>}
+      </div>
+    </Card>
   );
 }

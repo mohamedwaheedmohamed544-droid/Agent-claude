@@ -8,6 +8,7 @@ import { useApi } from "@/lib/client/hooks";
 import { BarChart, BreakdownBar, Meter, OutcomeBar, STATUS_COLOR, type BarDatum } from "./charts";
 import { successRate, tOr, useFormat } from "./format";
 import { SystemHealth } from "./system-health";
+import { AgentQualityCard } from "./agent-quality";
 
 interface AnalyticsData {
   days: number;
@@ -143,6 +144,7 @@ export function AnalyticsDashboard() {
           <ModelsCard data={data} />
           <AgentsCard data={data} />
           <ToolsCard data={data} />
+          <AgentQualityCard />
           <ApiCard data={data} />
         </div>
       )}

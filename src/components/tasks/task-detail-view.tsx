@@ -1,11 +1,12 @@
 "use client";
 
+import { FeedbackBar, type MyFeedback } from "./feedback-bar";
 import { TraceTimeline } from "./trace-timeline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Coins, Cpu, FileText, Hash, ListTree, MessageSquare, MousePointerClick, ShieldCheck, Target, Trophy } from "lucide-react";
 import { ApiError } from "@/lib/client/api";
-import { timeAgo } from "@/lib/client/hooks";
+import { timeAgo, useApi } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
 import { Markdown } from "@/components/markdown";
 import { Badge, Card, CardHeader, EmptyState, ErrorState, Skeleton, StatusBadge } from "@/components/ui";
@@ -29,6 +30,8 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
   const selectedKey = selected ?? autoKey;
   const selectedStep = steps.find((s) => s.key === selectedKey);
   const afterChange = () => kick();
+  const fb = useApi<{ feedback: MyFeedback[] }>(`/api/tasks/${taskId}/feedback`);
+  const myFb = (stepId: string | null) => fb.data?.feedback.find((f) => f.stepId === stepId);
 
   const back = (
     <Link href="/tasks" className="mb-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-fg-3 hover:text-fg">
@@ -125,7 +128,12 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
             <CardHeader title={t("tasks.stepDetails")} />
             <div className="px-5 pb-5">
               {selectedStep ? (
-                <StepDetail step={selectedStep} execs={toolExecutions} artifactSizes={sizes} full />
+                <div className="space-y-4">
+                  <StepDetail step={selectedStep} execs={toolExecutions} artifactSizes={sizes} full />
+                  {selectedStep.status === "completed" && (
+                    <FeedbackBar taskId={taskId} stepId={selectedStep.id} agentName={selectedStep.agent} existing={myFb(selectedStep.id)} onSaved={fb.reload} />
+                  )}
+                </div>
               ) : (
                 <EmptyState icon={<MousePointerClick className="size-5" />} title={t("tasks.selectStep")} />
               )}
@@ -148,6 +156,9 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
           <CardHeader title={<span className="flex items-center gap-2"><Trophy className="size-4 text-fg-3" />{t("tasks.finalResult")}</span>}
             description={task.summary ?? undefined} />
           <div className="space-y-5 px-5 pb-5">
+            {["completed", "failed", "cancelled"].includes(task.status) && (
+              <FeedbackBar taskId={taskId} stepId={null} existing={myFb(null)} onSaved={fb.reload} />
+            )}
             {task.result ? <Markdown text={task.result} /> : (
               <p className="text-sm text-fg-3">{task.status === "completed" ? t("tasks.noOutput") : t("tasks.resultPending")}</p>
             )}

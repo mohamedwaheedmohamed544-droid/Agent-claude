@@ -56,11 +56,11 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 | Requirement | State | Evidence / gap |
 |---|---|---|
 | Memory | ✅ | Classified memory, approval for agent-proposed memories |
-| **Feedback collection (ratings, corrections on outputs)** | ❌ | No way for a user to rate or correct a task result |
+| Feedback collection (ratings, corrections on outputs) | ✅ | Rate a task result or a step; corrections recorded (migration `020`, `src/lib/learning.ts`) |
 | Evaluation | 🟡 | Synthetic model evaluation only (Phase 3) |
-| Learning from corrections into agent settings, with approval | ❌ | Not started |
-| Pattern detection (repeated failures, frequent corrections) | ❌ | Not started |
-| **Central learning consent framework** | ❌ | No consent record, scope or withdrawal |
+| Learning from corrections, with approval | ✅ | A correction becomes a lesson in the agent's private memory, inert until approved in Memory (admins may apply immediately); inherits the step's classification |
+| Pattern detection (repeated failures, frequent corrections) | 🟡 | Simple rules: low success rate, repeated negative ratings, pending lessons, failing tools (Analytics → Agent quality). No statistical learning |
+| Central learning consent framework | ✅ | Owner-only, scoped, withdrawable, history kept; off by default. No central pipeline exists, so nothing is transmitted |
 
 ## §9 Token and resource management
 
@@ -94,7 +94,7 @@ Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning n
 1. ~~**Resource hierarchy** (§9)~~: done. Settings → Budgets; `tests/budgets.test.ts`.
 2. ~~**Organization accounts** (§5)~~: done. Organization page; `tests/organizations.test.ts`, `e2e/organizations.spec.ts`. Limitation: members are added by the email of an existing account (no organization invitation links yet).
 3. ~~**Data export and deletion** (§5, §10)~~: done. Settings → Data & privacy; `tests/data-lifecycle.test.ts`, `e2e/data.spec.ts`. No import of an export yet; account (user) deletion is not covered.
-4. **V1.1 Phase 3, stage 1**: feedback on task results (rating and correction), quality scores per agent, central-learning consent record (off by default, scoped, withdrawable), then pattern detection.
+4. ~~**V1.1 Phase 3, stage 1**~~: done. Task page feedback, Analytics → Agent quality, Settings → Data & privacy → Central learning; `tests/learning.test.ts`, `e2e/learning.spec.ts`. Not yet: quality scores feeding model routing or task assignment.
 5. **Secret rotation**: versioned encryption keys with re-encryption.
 
 Deferred decisions from §15 (billing, brand, provider agreements, connector priority, central learning scope) are not assumed by any item above. Item 4 builds the consent mechanism only; it sends nothing to a central store until the scope is decided.
