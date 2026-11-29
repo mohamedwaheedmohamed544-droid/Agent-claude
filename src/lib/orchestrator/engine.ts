@@ -21,6 +21,8 @@ export type TaskStatus = "draft" | "planned" | "running" | "waiting_approval" | 
 export type StepStatus = "pending" | "running" | "waiting_approval" | "completed" | "failed" | "skipped" | "cancelled";
 
 const LEASE_SECONDS = 120;
+/** Lease renewal interval while a batch runs (well inside LEASE_SECONDS, so one slow renewal does not lose the lease). */
+const HEARTBEAT_MS = Number(process.env.NEXUS_LEASE_HEARTBEAT_MS) || 30_000;
 const DEFAULT_BUDGET_MS = Number(process.env.NEXUS_TASK_BUDGET_MS ?? 240_000);
 
 interface TaskRow {
@@ -32,6 +34,8 @@ interface StepRow {
   condition: string | null; status: StepStatus; output: string | null; output_meta: StepResult["meta"] | Record<string, never>;
   attempts: number; max_attempts: number; next_attempt_at: string | null; checkpoint: Checkpoint | null; deps: string[];
   kind: "agent" | "meeting" | "review"; participants: string[];
+  /** Runner holding this step (task_steps.lease_owner); set when the step is marked running. Step results are written only while it still matches. */
+  owner?: string;
 }
 
 // ───────────────────────── Creation ─────────────────────────
@@ -164,7 +168,7 @@ async function blockHandoff(task: TaskRow, step: StepRow, agent: string, clearan
     content: `${step.title}\n(not delivered)`, purpose: step.title, expectedOutput: step.expected_output, classification: level,
     permission: { allowed: false, clearance, level, reason } });
   await audit({ workspaceId: task.workspace_id, actorType: "system", action: "data.handoff_blocked", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, agent, clearance, level } });
-  await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1", [step.id, { message: reason, recoverable: false }]);
+  await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3", [step.id, { message: reason, recoverable: false }, step.owner]);
 }
 
 async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<void> {
@@ -174,7 +178,7 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     if (step.condition && !step.checkpoint) {
       const c = await evaluateCondition(task, step, deps);
       if (!c.proceed) {
-        await query("UPDATE task_steps SET status='skipped', output=$2, completed_at=now(), updated_at=now() WHERE id=$1", [step.id, `Skipped: ${c.reason}`]);
+        await query("UPDATE task_steps SET status='skipped', output=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3", [step.id, `Skipped: ${c.reason}`, step.owner]);
         return;
       }
     }
@@ -195,8 +199,8 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         classification: incoming,
       });
       await query(
-        `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-        [step.id, output, { sources: [], artifacts: [], toolCalls: [], meetingId, classification: incoming }],
+        `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
+        [step.id, output, { sources: [], artifacts: [], toolCalls: [], meetingId, classification: incoming }, step.owner],
       );
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: "orchestrator", action: "meeting.completed", targetType: "meeting", targetId: meetingId, metadata: { taskId: task.id, participants: step.participants } });
       await announceCompletion(task, step, all, output);
@@ -222,20 +226,20 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     }
     const level = maxLevel(result.meta.classification, incoming);
     await query(
-      `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-      [step.id, result.output, { ...result.meta, classification: level }],
+      `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
+      [step.id, result.output, { ...result.meta, classification: level }, step.owner],
     );
     await query("UPDATE generated_artifacts SET classification=$2 WHERE step_id=$1", [step.id, level]);
     await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.completed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, tools: result.meta.toolCalls.length } });
     await announceCompletion(task, step, all, result.output);
   } catch (e) {
     if (e instanceof ApprovalRequiredError) {
-      await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1", [step.id]);
+      await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
       await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "waiting_approval", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: `Waiting for approval: ${e.toolName}`, payload: { approvalId: e.approvalId, tool: e.toolName } });
       return;
     }
     if (e instanceof EmergencyStopError || (e instanceof AppError && e.code === "emergency_stop")) {
-      await query("UPDATE task_steps SET status='pending', attempts=GREATEST(attempts-1,0), updated_at=now() WHERE id=$1", [step.id]);
+      await query("UPDATE task_steps SET status='pending', attempts=GREATEST(attempts-1,0), updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
       return;
     }
     const message = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 1000);
@@ -243,13 +247,13 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     if (isRecoverable(e) && attempts < step.max_attempts) {
       const delay = Math.min(60, 5 * 2 ** (attempts - 1));
       await query(
-        `UPDATE task_steps SET status='pending', error=$2, next_attempt_at=now() + make_interval(secs => $3), updated_at=now() WHERE id=$1`,
-        [step.id, { message, attempt: attempts, recoverable: true }, delay],
+        `UPDATE task_steps SET status='pending', error=$2, next_attempt_at=now() + make_interval(secs => $3), updated_at=now() WHERE id=$1 AND lease_owner=$4`,
+        [step.id, { message, attempt: attempts, recoverable: true }, delay, step.owner],
       );
     } else {
       await query(
-        "UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1",
-        [step.id, { message, attempt: attempts, recoverable: false }],
+        "UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
+        [step.id, { message, attempt: attempts, recoverable: false }, step.owner],
       );
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.failed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, error: message } });
       const failedAgents = step.kind === "meeting" ? step.participants : [step.agent_slug];
@@ -280,18 +284,18 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
       `INSERT INTO approvals(workspace_id, task_id, step_id, tool_name, risk_level, agent_slug, summary, destination, params, params_hash)
        VALUES ($1,$2,$3,'human_review',3,'orchestrator',$4,NULL,$5,$6) RETURNING id`,
       [task.workspace_id, task.id, step.id, `Review: ${step.title}`.slice(0, 1000), params, approvalHash("human_review", params)]);
-    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1", [step.id]);
+    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
     await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_requested", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: row!.id } });
     await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "waiting_approval", taskId: task.id, stepId: step.id, zone: "executive", summary: `Waiting for review: ${step.title}`, payload: { approvalId: row!.id, tool: "human_review" } });
     return;
   }
   if (a.status === "pending") {
-    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1", [step.id]);
+    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
     return;
   }
   if (a.status === "rejected") {
-    await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1",
-      [step.id, { message: `Rejected in review${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? `: ${a.decision_note}` : ""}`, recoverable: false }]);
+    await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
+      [step.id, { message: `Rejected in review${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? `: ${a.decision_note}` : ""}`, recoverable: false }, step.owner]);
     await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_rejected", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
     return;
   }
@@ -299,8 +303,8 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
   await query("UPDATE approvals SET status='executed', executed_at=now() WHERE id=$1 AND status='approved'", [a.id]);
   const reviewed = deps.map((d) => `### ${d.title}\n${d.output ?? ""}`).join("\n\n");
   const output = truncateToTokens(`Approved${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? ` — ${a.decision_note}` : ""}.\n\n${reviewed}`, 6000);
-  await query(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
-    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id, classification: level }]);
+  await query(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
+    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id, classification: level }, step.owner]);
   await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_approved", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
   await announceCompletion(task, step, all, output);
 }
@@ -426,7 +430,7 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
   if (!task) return "locked";
   try {
     // Steps left 'running' by a dead runner are orphaned — requeue them (checkpoints make this safe).
-    await query("UPDATE task_steps SET status='pending', updated_at=now() WHERE task_id=$1 AND status='running'", [taskId]);
+    await query("UPDATE task_steps SET status='pending', lease_owner=NULL, updated_at=now() WHERE task_id=$1 AND status='running'", [taskId]);
     for (;;) {
       task = await heartbeat(taskId, owner);
       if (!task) return "locked";
@@ -471,10 +475,22 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
       if (task.status !== "running") await setTaskStatus(taskId, "running");
       const batch = ready.slice(0, settings.maxParallelSteps);
       await query(
-        "UPDATE task_steps SET status='running', attempts=attempts+1, started_at=COALESCE(started_at, now()), updated_at=now() WHERE id = ANY($1::uuid[])",
-        [batch.map((s) => s.id)],
+        "UPDATE task_steps SET status='running', lease_owner=$2, attempts=attempts+1, started_at=COALESCE(started_at, now()), updated_at=now() WHERE id = ANY($1::uuid[])",
+        [batch.map((s) => s.id), owner],
       );
-      await Promise.all(batch.map((s) => runStep(task!, s, steps)));
+      for (const s of batch) s.owner = owner;
+      // Renew the lease while steps run: an LLM or tool call can outlast LEASE_SECONDS, and an expired lease would let
+      // another runner take over and run the same steps again.
+      let leaseLost = false;
+      const renew = setInterval(() => {
+        heartbeat(taskId, owner).then((t) => { if (!t) leaseLost = true; }, () => {});
+      }, HEARTBEAT_MS);
+      try {
+        await Promise.all(batch.map((s) => runStep(task!, s, steps)));
+      } finally {
+        clearInterval(renew);
+      }
+      if (leaseLost) return "locked";
     }
   } catch (e) {
     const message = redactSecrets(e instanceof Error ? e.message : String(e));

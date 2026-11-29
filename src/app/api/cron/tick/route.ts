@@ -25,7 +25,9 @@ export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: { code: "unauthorized", message: "Unauthorized" } }, { status: 401 });
   const resumed = await resumeStaleTasks(10);
   const schedulesRun = await runDueSchedules(20).catch(() => []);
-  const expired = await query("UPDATE approvals SET status='expired' WHERE status='pending' AND expires_at < now() RETURNING id");
+  // Pending decisions and approved-but-never-executed actions both lapse at expiry (an executing claim is left to
+  // the executor's recovery, which knows whether repeating is safe).
+  const expired = await query("UPDATE approvals SET status='expired' WHERE status IN ('pending','approved') AND expires_at < now() RETURNING id");
   const integrationsChecked = await checkIntegrationHealth(20).catch(() => []);
   const workspacesDeleted = await purgeDueWorkspaces(5).catch((e) => { console.error("[cron] workspace purge failed", e.message); return []; });
   const retention = await applyRetention().catch((e) => { console.error("[cron] retention failed", e.message); return null; });

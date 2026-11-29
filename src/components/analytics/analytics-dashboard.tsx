@@ -30,7 +30,7 @@ type Period = "7" | "30" | "90";
 type Metric = "tokens" | "costUsd" | "calls";
 
 const TASK_STATUSES = ["completed", "running", "planned", "waiting_approval", "paused", "failed", "cancelled", "draft"];
-const APPROVAL_STATUSES = ["approved", "executed", "pending", "rejected", "expired", "superseded"];
+const APPROVAL_STATUSES = ["approved", "executing", "executed", "failed", "pending", "rejected", "expired", "superseded"];
 
 /** Builds the full list of UTC days in the period so missing days render as zero, not gaps. */
 function fillDays(days: number, rows: AnalyticsData["daily"]) {

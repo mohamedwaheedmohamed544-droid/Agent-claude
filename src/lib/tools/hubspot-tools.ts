@@ -50,6 +50,7 @@ const searchDealsTool = defineTool({
 
 const createContactTool = defineTool({
   name: "hubspot_create_contact",
+  repeatSafe: true,
   description: "Create a contact in HubSpot CRM. Modifies the CRM: requires approval unless the workspace auto-approves level 3. If a contact with the same email exists, the existing contact is returned instead of a duplicate.",
   category: "integration", riskLevel: 3, integration: "hubspot", requiredPermissions: [],
   input: contactProps.refine((p) => p.email || p.firstname || p.lastname, "provide at least an email or a name"),
@@ -60,6 +61,7 @@ const createContactTool = defineTool({
 
 const updateContactTool = defineTool({
   name: "hubspot_update_contact",
+  repeatSafe: true,
   description: "Update fields on an existing HubSpot contact (use hubspot_search_contacts to find its id). Modifies the CRM: requires approval unless the workspace auto-approves level 3.",
   category: "integration", riskLevel: 3, integration: "hubspot", requiredPermissions: [],
   input: z.object({ id: z.string().regex(/^\d{1,20}$/, "HubSpot record ids are numeric"), properties: contactProps })

@@ -187,6 +187,7 @@ const when = (i: { start: string; end: string; timezone?: string }) => `${i.star
  */
 const calendarCreateEvent = defineTool({
   name: "calendar_create_event",
+  repeatSafe: true,
   description: "Create an event on the workspace's connected Google or Outlook calendar WITHOUT inviting anyone (no invitations are sent). To invite people use calendar_invite_attendees.",
   category: "operations",
   riskLevel: 3,
@@ -210,6 +211,7 @@ const calendarCreateEvent = defineTool({
 
 const calendarInviteAttendees = defineTool({
   name: "calendar_invite_attendees",
+  repeatSafe: true,
   description: "Create a meeting on the connected Google or Outlook calendar AND send email invitations to the attendees. External action: ALWAYS requires explicit approval of the exact attendees and details.",
   category: "communication",
   riskLevel: 4,
@@ -252,6 +254,7 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // Drive multipart upload limit
 
 const driveUploadFile = defineTool({
   name: "drive_upload_file",
+  repeatSafe: true,
   description: "Upload a document/spreadsheet generated in this workspace (by artifact_id) to the connected Google Drive. Optionally convert to Google Docs/Sheets format. Requires approval.",
   category: "documents",
   riskLevel: 3,
