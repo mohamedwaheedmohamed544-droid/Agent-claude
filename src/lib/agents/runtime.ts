@@ -60,9 +60,11 @@ export function invalidateRuntime(workspaceId: string, slug?: string) {
 export async function loadSkills(workspaceId: string, keys: string[], client?: Queryable): Promise<SkillRecord[]> {
   if (!keys.length) return [];
   return query<SkillRecord>(
-    `SELECT DISTINCT ON (key) key, name, name_ar AS "nameAr", description, category, instructions, required_tools AS "requiredTools",
-            depends_on AS "dependsOn", (workspace_id IS NULL) AS builtin
-       FROM skills WHERE (workspace_id=$1 OR workspace_id IS NULL) AND key = ANY($2) ORDER BY key, (workspace_id IS NULL)`,
+    `SELECT DISTINCT ON (s.key) s.key, s.name, s.name_ar AS "nameAr", s.description, s.category, s.instructions, s.required_tools AS "requiredTools",
+            s.depends_on AS "dependsOn", (s.workspace_id IS NULL) AS builtin, s.executable, s.published_version AS "publishedVersion",
+            CASE WHEN s.executable THEN jsonb_build_object('inputs', v.definition->'inputs', 'outputs', v.definition->'outputs') END AS io
+       FROM skills s LEFT JOIN skill_versions v ON v.workspace_id IS NOT DISTINCT FROM s.workspace_id AND v.skill_key=s.key AND v.version=s.published_version
+      WHERE (s.workspace_id=$1 OR s.workspace_id IS NULL) AND s.key = ANY($2) ORDER BY s.key, (s.workspace_id IS NULL)`,
     [workspaceId, keys], client,
   );
 }
@@ -79,6 +81,9 @@ export function compileAgent(config: AgentDefinitionInput, skills: SkillRecord[]
     if (perms.restrictedCategories.includes(t.category)) { blocked.push({ name, reason: `Category "${t.category}" is restricted for this agent` }); continue; }
     allowed.push(name);
   }
+  // Agents with a published executable skill get the use_skill tool (permission is re-checked on every run).
+  const executable = skills.filter((s) => s.executable && s.io);
+  if (!opts.isOrchestrator && executable.length && !allowed.includes("use_skill")) allowed.push("use_skill");
   // Every specialist can escalate to a person; asking never needs a higher permission ceiling.
   if (!opts.isOrchestrator && !allowed.includes("ask_human")) allowed.push("ask_human");
   const skillKeys = new Set(skills.map((s) => s.key));
@@ -98,6 +103,8 @@ export function compileAgent(config: AgentDefinitionInput, skills: SkillRecord[]
     r.successCriteria.length && `Success criteria: ${r.successCriteria.join("; ")}.`,
     r.instructions && `Detailed instructions:\n${r.instructions}`,
     skills.length && `Skills you apply:\n${skills.map((s) => `- ${s.name}: ${s.instructions}`).join("\n")}`,
+    executable.length > 0 && `Executable skills — call use_skill with {"skill": key, "input": {...}}; the result is validated:\n${executable.map((s) =>
+      `- ${s.key} (${s.name}). Inputs: ${s.io!.inputs.map((f) => `${f.key} (${f.type}${f.required ? ", required" : ""})`).join(", ")}. Returns: ${s.io!.outputs.map((f) => f.key).join(", ")}.`).join("\n")}`,
     config.relationships.supervisor && opts.agentDirectory && `You report to ${dir([config.relationships.supervisor]) || config.relationships.supervisor}.`,
     config.relationships.collaboratesWith.length > 0 && opts.agentDirectory && `You collaborate with: ${dir(config.relationships.collaboratesWith)}.`,
     `Permission ceiling: you may use tools up to risk level ${perms.maxRiskLevel}; modifying and external actions are gated by user approval.`,

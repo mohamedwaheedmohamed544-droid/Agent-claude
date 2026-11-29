@@ -95,6 +95,7 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     const m = userText.match(/<user_request>([\s\S]*?)<\/user_request>/);
     return done(JSON.stringify(planFor((m?.[1] ?? userText).trim())));
   }
+  if (req.jsonSchema?.name === "skill_output") return done(JSON.stringify(sampleFromJsonSchema(req.jsonSchema.schema)));
   if (req.jsonSchema?.name === "step_condition") return done(JSON.stringify({ proceed: true, reason: "mock: condition satisfied" }));
   if (req.jsonSchema?.name === "agent_draft") {
     const m = userText.match(/<request>([\s\S]*?)<\/request>/);
@@ -142,6 +143,10 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     const step = userText.toLowerCase();
     const call = (name: string, args: Record<string, unknown>): ToolCall => ({ id: `toolu_mock_${++callCounter}`, name, input: args });
     if (step.includes("[fail]")) throw new Error("mock: simulated provider failure");
+    const skillTag = userText.match(/\[skill:([a-z_]+)\]/);
+    if (skillTag && toolNames.has("use_skill")) {
+      return done(null, [call("use_skill", { skill: skillTag[1], input: { text: "Section 3.1: The contractor must provide 24/7 support." } })]);
+    }
     if (step.includes("[ask]") && toolNames.has("ask_human")) {
       return done(null, [call("ask_human", { question: "Which region should the research focus on?", options: ["Riyadh", "Jeddah"] })]);
     }
@@ -181,4 +186,18 @@ export function mockWebSearch(q: string): WebSearchResult {
     answer: `[mock web search — not real data] Results for "${q}".`,
     sources: [{ title: "Mock source (test mode)", url: "https://example.com/mock-source" }],
   };
+}
+
+/** Deterministic value matching a (structured-output) JSON schema, used for executable skills in tests. */
+function sampleFromJsonSchema(schema: Record<string, unknown>, label = "value"): unknown {
+  const t = schema.type;
+  if (Array.isArray(schema.enum)) return schema.enum[0];
+  if (t === "number" || t === "integer") return 72;
+  if (t === "boolean") return true;
+  if (t === "array") return [sampleFromJsonSchema((schema.items ?? {}) as Record<string, unknown>, `${label} 1`), sampleFromJsonSchema((schema.items ?? {}) as Record<string, unknown>, `${label} 2`)];
+  if (t === "object") {
+    const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    return Object.fromEntries(Object.entries(props).map(([k, v]) => [k, sampleFromJsonSchema(v, k)]));
+  }
+  return `[mock] ${label}`;
 }

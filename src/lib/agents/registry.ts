@@ -117,6 +117,8 @@ async function doSyncCatalog(): Promise<void> {
       [t.key, t.name, t.nameAr, t.description, t.category, t.config],
     );
   }
+  const { syncBuiltinSkills } = await import("../skills/store");
+  await syncBuiltinSkills();
   catalogSynced = true;
 }
 
@@ -518,7 +520,7 @@ export async function listSkills(workspaceId: string): Promise<SkillRecord[]> {
   await ensureWorkspaceSeeded(workspaceId);
   return query<SkillRecord>(
     `SELECT DISTINCT ON (s.key) s.key, s.name, s.name_ar AS "nameAr", s.description, s.category, s.instructions, s.required_tools AS "requiredTools",
-            s.depends_on AS "dependsOn", (s.workspace_id IS NULL) AS builtin,
+            s.depends_on AS "dependsOn", (s.workspace_id IS NULL) AS builtin, s.executable, s.published_version AS "publishedVersion",
             (SELECT count(*)::int FROM agent_skills x JOIN agents a ON a.id=x.agent_id WHERE x.skill_key=s.key AND a.workspace_id=$1 AND a.deleted_at IS NULL) AS "agentCount"
        FROM skills s WHERE s.workspace_id=$1 OR s.workspace_id IS NULL ORDER BY s.key, (s.workspace_id IS NULL)`, [workspaceId],
   );

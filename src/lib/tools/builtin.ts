@@ -419,6 +419,27 @@ const httpPostWebhook = defineTool({
 });
 
 /**
+ * Runs one of the agent's published executable skills: inputs and outputs are validated against the skill's
+ * schema and every run is recorded. Permission (assignment, required tools, clearance) is checked per run.
+ */
+const useSkill = defineTool({
+  name: "use_skill",
+  description: "Run one of your executable skills with structured input. The input and the result are validated against the skill's contract; fix the input and retry if validation fails.",
+  category: "operations",
+  riskLevel: 1,
+  input: z.object({ skill: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/), input: z.record(z.string(), z.unknown()) }),
+  output: { status: "succeeded | invalid | failed | blocked", output: "object | null", issues: "Array<{ field, message }>" },
+  requiredPermissions: ["skills:run"],
+  timeoutMs: 120_000,
+  handler: async (i, ctx) => {
+    const { runSkill } = await import("../skills/store");
+    const r = await runSkill({ workspaceId: ctx.workspaceId, key: i.skill, input: i.input, userId: ctx.userId, agentSlug: ctx.agentSlug, taskId: ctx.taskId, stepId: ctx.stepId });
+    if (r.status === "succeeded") return { status: r.status, version: r.version, output: r.output };
+    throw new ToolUserError(`Skill "${i.skill}" ${r.status}: ${r.issues.map((x) => `${x.field} ${x.message}`.trim()).join("; ")}`);
+  },
+});
+
+/**
  * Escalation to a person: the step pauses until someone answers in the approvals inbox, then the agent
  * continues with the answer. Available to every specialist; never needs a higher permission ceiling.
  */
@@ -466,6 +487,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   createDocument, createSpreadsheet, draftEmail, createWorkItem, proposeMemory,
   updateWorkItem,
   httpPostWebhook,
+  useSkill,
   askHuman,
   humanReview,
 ] as ToolDefinition[];

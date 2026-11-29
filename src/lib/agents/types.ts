@@ -122,6 +122,10 @@ export interface SkillRecord {
   dependsOn: string[];                // other skill keys
   builtin: boolean;
   agentCount?: number;
+  /** Executable skills: has a published, tested version with typed inputs/outputs (run via use_skill). */
+  executable?: boolean;
+  publishedVersion?: number | null;
+  io?: { inputs: Array<{ key: string; label: string; type: string; required: boolean }>; outputs: Array<{ key: string; label: string; type: string }> } | null;
 }
 
 export interface TemplateRecord {
