@@ -13,7 +13,8 @@ interface AnalyticsData {
   days: number;
   totals: { promptTokens: number; completionTokens: number; costUsd: number; calls: number; failedCalls: number; avgLatencyMs: number };
   daily: Array<{ day: string; tokens: number; costUsd: number; calls: number }>;
-  models: Array<{ model: string; calls: number; tokens: number; costUsd: number; failures: number }>;
+  models: Array<{ provider: string; model: string; calls: number; tokens: number; costUsd: number; failures: number; fallbacks: number; avgLatencyMs: number; priced: boolean }>;
+  costPerCompletedTask: number | null;
   tasks: Array<{ status: string; n: number }>;
   agents: Array<{ agent: string; steps: number; completed: number; failed: number }>;
   tools: Array<{ tool: string; calls: number; succeeded: number; failed: number; gated: number; avgMs: number }>;
@@ -162,22 +163,27 @@ function ModelsCard({ data }: { data: AnalyticsData }) {
   const f = useFormat();
   return (
     <Card>
-      <CardHeader title={t("analytics.models.title")} description={t("analytics.models.desc")} />
+      <CardHeader title={t("analytics.models.title")} description={t("analytics.models.desc")}
+        actions={data.costPerCompletedTask !== null ? <span className="text-[12.5px] text-fg-3">{t("analytics.models.perTask")} <b className="tabular-nums text-fg">{f.usd(data.costPerCompletedTask)}</b></span> : undefined} />
       {data.models.length === 0 ? <EmptyState icon={<Cpu className="size-5" />} title={t("analytics.models.empty")} /> : (
         <Table>
           <caption className="sr-only">{t("analytics.models.title")}</caption>
           <thead><tr>
-            <Th>{t("analytics.col.model")}</Th><Th className="text-end">{t("analytics.col.calls")}</Th><Th className="text-end">{t("analytics.col.tokens")}</Th>
+            <Th>{t("analytics.col.provider")}</Th><Th>{t("analytics.col.model")}</Th><Th className="text-end">{t("analytics.col.calls")}</Th><Th className="text-end">{t("analytics.col.tokens")}</Th>
             <Th className="text-end">{t("analytics.col.cost")}</Th><Th className="text-end">{t("analytics.col.failures")}</Th>
+            <Th className="text-end">{t("analytics.col.fallbacks")}</Th><Th className="text-end">{t("analytics.col.latency")}</Th>
           </tr></thead>
           <tbody>
             {data.models.map((m) => (
-              <tr key={m.model}>
+              <tr key={`${m.provider}:${m.model}`}>
+                <Td className="text-[13px] text-fg-2">{t(`analytics.provider.${m.provider}`)}</Td>
                 <Td className="font-mono text-[13px] text-fg" ><span dir="ltr">{m.model}</span></Td>
                 <Td className="text-end tabular-nums">{f.num(m.calls)}</Td>
                 <Td className="text-end tabular-nums">{f.compact(m.tokens)}</Td>
-                <Td className="text-end tabular-nums">{f.usd(m.costUsd)}</Td>
+                <Td className="text-end tabular-nums">{m.priced ? f.usd(m.costUsd) : <span className="text-warning" title={t("analytics.models.unpricedHint")}>{t("analytics.models.unpriced")}</span>}</Td>
                 <Td className={cx("text-end tabular-nums", m.failures > 0 && "text-danger")}>{f.num(m.failures)}</Td>
+                <Td className="text-end tabular-nums">{f.num(m.fallbacks)}</Td>
+                <Td className="text-end tabular-nums">{m.avgLatencyMs ? `${f.num(m.avgLatencyMs)} ms` : "—"}</Td>
               </tr>
             ))}
           </tbody>

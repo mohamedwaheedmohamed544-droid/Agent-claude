@@ -18,8 +18,9 @@ export interface AgentResponsibilities {
 }
 
 export interface AgentAIConfig {
-  provider: "anthropic";
-  /** Specific Claude model; null = workspace/tier default. */
+  /** "auto" = the workspace router chooses among approved providers; otherwise the agent is pinned to one provider. */
+  provider: "auto" | "anthropic" | "openai" | "google";
+  /** Specific model (of the pinned provider, or a Claude model when "auto"); null = workspace/tier default. */
   model: string | null;
   tier: ModelTier;
   /** Not supported by current Claude models (ignored at runtime); kept for future providers. */

@@ -188,6 +188,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
     cp.rounds++;
     const res = await chat({
       system: cp.system, messages: cp.messages, tools, tier: agent.tier, modelOverride: agent.modelOverride,
+      provider: agent.provider, classification: cp.classification ?? "internal",
       ctx: { ...callCtx, purpose: "agent_step" },
     });
     lastModel = res.model;
@@ -206,6 +207,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
   cp.messages.push({ role: "user", content: "Tool budget exhausted. Provide your final result now based on what you have." });
   const final = await chat({
     system: cp.system, messages: cp.messages, tier: agent.tier, modelOverride: agent.modelOverride,
+    provider: agent.provider, classification: cp.classification ?? "internal",
     ctx: { ...callCtx, purpose: "agent_step_final" },
   });
   const output = redactSecrets((final.content ?? "").trim());

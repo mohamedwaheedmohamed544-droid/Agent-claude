@@ -32,7 +32,7 @@ export const AgentConfigSchema = z.object({
     main: short(1000), instructions: short(20_000), expertise: list(30, 120), deliverables: list(30), methodology: short(4000), successCriteria: list(30),
   }),
   ai: z.object({
-    provider: z.literal("anthropic"),
+    provider: z.enum(["auto", "anthropic", "openai", "google"]).default("auto"),
     model: z.string().trim().max(100).regex(/^[a-z0-9][a-z0-9.\-]*$/i, "invalid model id").nullable(),
     tier: z.enum(["fast", "standard", "advanced"]),
     temperature: z.number().min(0).max(1).nullable(),

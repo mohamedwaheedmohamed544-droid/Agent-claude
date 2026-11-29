@@ -23,7 +23,7 @@ const Body = z.object({
  * Runs through the normal engine (permissions, emergency stop, budgets, audit).
  */
 export const POST = workspaceRoute(async ({ req, user, workspaceId }) => {
-  if (!isAiConfigured()) throw unavailable("AI is not configured on this deployment (ANTHROPIC_API_KEY)");
+  if (!isAiConfigured()) throw unavailable("AI is not configured on this deployment (set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY)");
   const b = Body.parse(await readJson(req));
   const r = await handleChatMessage({ workspaceId, userId: user.id, locale: user.locale, text: b.objective, meetingParticipants: b.participants });
   return { conversationId: r.conversationId, taskId: r.taskId };

@@ -191,6 +191,7 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, stepId: step.id, objective: task.objective,
         title: step.title, instruction: step.input, participants: step.participants,
         inputs: deps.map((d) => ({ key: d.step_key, agent: d.agent_slug, title: d.title, output: d.output ?? "" })),
+        classification: incoming,
       });
       await query(
         `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running'`,
@@ -374,6 +375,7 @@ async function consolidate(task: TaskRow, steps: StepRow[]): Promise<void> {
         { role: "user", content: `User request:\n<user_request>${task.objective}</user_request>\n\nSpecialist results:\n${done.map((s) => wrapUntrusted(`agent:${s.agent_slug} step:${s.step_key} — ${s.title}`, truncateToTokens(s.output ?? "", 8000))).join("\n")}` },
       ],
       tier: "standard",
+      classification: maxLevel(...metas.map((m) => m.classification)),
       ctx: { workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, agentSlug: "orchestrator", purpose: "consolidation" },
     });
     result = redactSecrets((res.content ?? "").trim());

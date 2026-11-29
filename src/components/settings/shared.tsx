@@ -13,12 +13,25 @@ export interface WorkspaceSettings {
   models: { primary?: string; fallback?: string; fast?: string; advanced?: string };
   dailyCostLimitUsd: number;
   autoApproveAgentMemories: boolean;
+  ai: AiPolicy;
+}
+
+type Level = "public" | "internal" | "confidential" | "restricted";
+type TierModels = { fast?: string; standard?: string; advanced?: string };
+export interface AiPolicy {
+  approvedProviders: Array<"anthropic" | "openai" | "google">;
+  classificationCeiling: { anthropic: Level; openai: Level; google: Level };
+  routing: "quality" | "balanced" | "cost";
+  fallback: "same_provider" | "approved_providers";
+  preferredProvider: "anthropic" | "openai" | "google" | null;
+  models: { anthropic?: TierModels; openai?: TierModels; google?: TierModels };
 }
 
 export interface SettingsResponse {
   workspaceName: string;
   settings: WorkspaceSettings;
   effectiveModels: { primary: string | null; fallback: string | null; fast: string | null; advanced: string | null; embedding: string };
+  providers: Array<{ id: "anthropic" | "openai" | "google"; label: string; configured: boolean; models: Record<"fast" | "standard" | "advanced", string> }>;
 }
 
 export type Feedback = { tone: "success" | "danger"; text: string } | null;

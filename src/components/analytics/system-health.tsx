@@ -10,7 +10,10 @@ import { useFormat } from "./format";
 
 interface Health {
   database: { ok: boolean; latencyMs: number; version: string; vector: string | null; migrations: number; size: string };
-  ai: { mode: "mock" | "anthropic"; checked: boolean; error?: string; models: Array<{ role: string; model: string | null; available: boolean | null }> };
+  ai: {
+    mode: "mock" | "live"; checked: boolean; error?: string; models: Array<{ role: string; model: string | null; available: boolean | null }>;
+    providers?: Array<{ provider: string; label: string; approved: boolean; configured: boolean; reachable: boolean | null; error: string | null; classificationCeiling: string; models: Array<{ tier: string; model: string; available: boolean | null }> }>;
+  };
   queue: { running: number; planned: number; waitingApproval: number; paused: number; stalled: number };
   recentServerErrors: Array<{ route: string; status: number; n: number }>;
   configuration: Record<string, boolean>;
@@ -18,8 +21,8 @@ interface Health {
 }
 
 /** Required for a working deployment vs. optional (feature-specific). Values are never shown — only presence. */
-const REQUIRED = new Set(["ANTHROPIC_API_KEY", "DATABASE_URL", "NEXUS_ENCRYPTION_KEY"]);
-const RECOMMENDED = new Set(["CRON_SECRET", "VOYAGE_API_KEY"]);
+const REQUIRED = new Set(["DATABASE_URL", "NEXUS_ENCRYPTION_KEY"]);
+const RECOMMENDED = new Set(["ANTHROPIC_API_KEY", "CRON_SECRET", "VOYAGE_API_KEY"]);
 
 export function SystemHealth() {
   const { t } = useApp();
@@ -57,6 +60,7 @@ export function SystemHealth() {
         <div className="grid gap-6 lg:grid-cols-2">
           <DatabaseCard db={data.database} />
           <AiCard ai={data.ai} onRecheck={recheck} rechecking={rechecking} recheckError={recheckError} />
+          {data.ai.providers && <ProvidersCard providers={data.ai.providers} />}
           <QueueCard q={data.queue} />
           <ErrorsCard rows={data.recentServerErrors} />
           <ConfigCard cfg={data.configuration} />
@@ -134,6 +138,42 @@ function AiCard({ ai, onRecheck, rechecking, recheckError }: { ai: Health["ai"];
         </tbody>
       </Table>
       <p className="px-5 py-3 text-[12px] text-fg-3">{t("analytics.health.envNote")}</p>
+    </Card>
+  );
+}
+
+/** Each AI provider: approved by the workspace, key present on the server, reachable, and its routed models available. */
+function ProvidersCard({ providers }: { providers: NonNullable<Health["ai"]["providers"]> }) {
+  const { t } = useApp();
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title={<span className="inline-flex items-center gap-2"><Server className="size-4 text-fg-3" aria-hidden />{t("analytics.health.providers")}</span>}
+        description={t("analytics.health.providersDesc")} />
+      <Table>
+        <thead><tr>
+          <Th>{t("analytics.col.provider")}</Th><Th>{t("analytics.health.approved")}</Th><Th>{t("analytics.health.key")}</Th>
+          <Th>{t("analytics.health.reachable")}</Th><Th>{t("analytics.health.ceiling")}</Th><Th>{t("analytics.health.routedModels")}</Th>
+        </tr></thead>
+        <tbody>
+          {providers.map((p) => (
+            <tr key={p.provider} data-testid={`health-provider-${p.provider}`}>
+              <Td className="font-medium text-fg">{p.label}</Td>
+              <Td>{p.approved ? <Badge tone="success">{t("common.yes")}</Badge> : <Badge tone="neutral">{t("common.no")}</Badge>}</Td>
+              <Td>{p.configured ? <Badge tone="success">{t("analytics.health.present")}</Badge> : <Badge tone="neutral">{t("analytics.health.missing")}</Badge>}</Td>
+              <Td className="whitespace-nowrap text-[13px]"><Availability v={p.reachable} />{p.error && <span className="block max-w-[240px] truncate text-[12px] text-danger" dir="ltr" title={p.error}>{p.error}</span>}</Td>
+              <Td className="text-[13px]">{t(`classification.${p.classificationCeiling}`)}</Td>
+              <Td className="text-[12.5px]">
+                {p.models.map((m) => (
+                  <span key={m.tier} className="me-3 inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="text-fg-3">{t(`agents.tier.${m.tier}`)}:</span><span className="font-mono" dir="ltr">{m.model}</span>
+                    {m.available === false && <XCircle className="size-3.5 text-danger" aria-label={t("analytics.health.unavailable")} />}
+                  </span>
+                ))}
+              </Td>
+            </tr>
+          ))}
+        </tbody>
+      </Table>
     </Card>
   );
 }

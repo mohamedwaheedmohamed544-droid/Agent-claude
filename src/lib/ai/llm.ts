@@ -3,8 +3,10 @@ import { query, queryOne } from "../db";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
-import { effortForTier, estimateCostUsd, modelForTier, resolveModels, type ModelTier, type ResolvedModels } from "./models";
+import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
+import { route } from "./router";
+import { adapter, ProviderError, type ProviderId } from "./providers";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
 export type ChatMessage = Anthropic.Beta.BetaMessageParam;
@@ -26,7 +28,13 @@ export interface ChatRequest {
   /** Constrains the reply to JSON matching this schema (Claude structured outputs). */
   jsonSchema?: { name: string; schema: Record<string, unknown> };
   tier?: ModelTier;
+  /** Agent model policy: a specific model (legacy: a Claude model) and/or pinned provider. */
   modelOverride?: string | null;
+  provider?: ProviderId | "auto" | null;
+  /** Highest classification of the data in this call; the router only uses providers allowed to receive it. */
+  classification?: string | null;
+  /** Use only the router's first choice (evaluations: results must be attributable to one model). */
+  noFallback?: boolean;
   maxTokens?: number;
   ctx: CallContext;
 }
@@ -47,6 +55,7 @@ export interface ChatResult {
   model: string;
   usage: { promptTokens: number; completionTokens: number; costUsd: number };
   usedFallback: boolean;
+  provider: ProviderId;
 }
 
 export function isMockMode(): boolean {
@@ -57,8 +66,9 @@ export function isMockMode(): boolean {
   return true;
 }
 
+/** True when at least one model provider has a key (the router decides per workspace which may be used). */
 export function isAiConfigured(): boolean {
-  return isMockMode() || Boolean(process.env.ANTHROPIC_API_KEY);
+  return isMockMode() || Boolean(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY);
 }
 
 export function isEmbeddingConfigured(): boolean {
@@ -75,13 +85,15 @@ export function anthropic(): Anthropic {
 async function recordUsage(
   ctx: CallContext, model: string, promptTokens: number, completionTokens: number,
   latencyMs: number, success: boolean, error?: string, costUsd?: number,
+  route: { provider?: ProviderId; reason?: string | null; fallbackFrom?: string | null } = {},
 ): Promise<number> {
   const cost = costUsd ?? estimateCostUsd(model, promptTokens, completionTokens);
   await query(
-    `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error, provider, route_reason, fallback_from)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [ctx.workspaceId, ctx.userId ?? null, ctx.taskId ?? null, ctx.agentSlug ?? null, model, ctx.purpose,
-      promptTokens, completionTokens, cost, latencyMs, success, error ? redactSecrets(error).slice(0, 500) : null],
+      promptTokens, completionTokens, cost, latencyMs, success, error ? redactSecrets(error).slice(0, 500) : null,
+      route.provider ?? "anthropic", route.reason?.slice(0, 500) ?? null, route.fallbackFrom ?? null],
   ).catch((e) => console.error("[usage] record failed", e.message));
   return cost;
 }
@@ -116,13 +128,6 @@ export function accountError(e: unknown): AppError | null {
   return null;
 }
 
-/** Errors where retrying on the configured fallback model may help (after the SDK's own retries). */
-function isFallbackable(e: unknown): boolean {
-  if (e instanceof Anthropic.NotFoundError || e instanceof Anthropic.RateLimitError || e instanceof Anthropic.InternalServerError) return true;
-  if (e instanceof Anthropic.APIConnectionError) return true;
-  return e instanceof Anthropic.APIError && (e.status === 529 || e.status === 503);
-}
-
 function usageOf(u: Anthropic.Beta.BetaUsage | undefined) {
   const read = u?.cache_read_input_tokens ?? 0;
   const write = u?.cache_creation_input_tokens ?? 0;
@@ -131,19 +136,22 @@ function usageOf(u: Anthropic.Beta.BetaUsage | undefined) {
   return { input, read, write, output: u?.output_tokens ?? 0, searches, promptTokens: input + read + write };
 }
 
-function textOf(content: AssistantContent): string {
-  return content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join("");
-}
-
 /**
- * One Claude Messages call. Adaptive thinking is on by default for current models; depth is set by
- * effort per tier. Refusals are rerouted by the server-side fallback ("default"), and our own
- * ANTHROPIC_FALLBACK_MODEL covers availability errors. Streaming avoids HTTP timeouts on long outputs.
+ * One model call, routed to an approved provider (Blueprint §8). The router orders candidates by policy,
+ * classification, agent policy, health and quality; candidates are tried in order: account errors skip the rest of
+ * that provider, availability errors move to the next candidate, and a fallback never leaves the approved list.
+ * Every attempt is recorded with provider, model, routing reason and fallback origin.
  */
 export async function chat(req: ChatRequest): Promise<ChatResult> {
   const settings = await getWorkspaceSettings(req.ctx.workspaceId);
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   await enforceBudget(req.ctx.workspaceId, settings.dailyCostLimitUsd);
+  const tier = req.tier ?? "standard";
+  const decision = await route({
+    workspaceId: req.ctx.workspaceId, settings, tier, classification: req.classification,
+    agentProvider: req.provider ?? null, agentModel: req.modelOverride ?? null,
+    needsTools: Boolean(req.tools?.length), needsStructured: Boolean(req.jsonSchema),
+  });
 
   if (isMockMode()) {
     const started = Date.now();
@@ -155,71 +163,55 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
       ...(r.content ? [{ type: "text", text: r.content, citations: null }] : []),
       ...r.toolCalls.map((t) => ({ type: "tool_use", id: t.id, name: t.name, input: t.input })),
     ] as unknown as AssistantContent;
-    const cost = await recordUsage(req.ctx, "mock", r.promptTokens, r.completionTokens, Date.now() - started, true);
+    const c0 = decision.candidates[0];
+    const cost = await recordUsage(req.ctx, "mock", r.promptTokens, r.completionTokens, Date.now() - started, true, undefined, undefined,
+      { provider: c0.provider, reason: decision.explanation });
     return {
       content: r.content, toolCalls: r.toolCalls, assistantContent, stopReason: r.toolCalls.length ? "tool_use" : "end_turn",
-      model: "mock", usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, costUsd: cost }, usedFallback: false,
+      model: "mock", usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, costUsd: cost }, usedFallback: false, provider: c0.provider,
     };
   }
 
-  const models = resolveModels(settings);
-  const tier = req.tier ?? "standard";
-  const primary = req.modelOverride || modelForTier(models, tier);
-  if (!primary) throw unavailable("No AI model configured. Set ANTHROPIC_MODEL.");
-  const candidates = [primary, models.fallback].filter((m, i, a): m is string => Boolean(m) && a.indexOf(m) === i);
-
+  if (req.noFallback) decision.candidates = decision.candidates.slice(0, 1);
   let lastErr: unknown;
-  for (let i = 0; i < candidates.length; i++) {
-    const model = candidates[i];
+  let accountErr: AppError | null = null;
+  const blockedProviders = new Set<ProviderId>();
+  let previous: string | null = null;
+  for (let i = 0; i < decision.candidates.length; i++) {
+    const cand = decision.candidates[i];
+    if (blockedProviders.has(cand.provider)) continue;
     const started = Date.now();
+    const reason = i === 0 ? decision.explanation : cand.reason;
     try {
-      const stream = anthropic().beta.messages.stream({
-        model,
-        max_tokens: req.maxTokens ?? 32_000,
-        system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
-        messages: req.messages,
-        ...(req.tools?.length ? { tools: req.tools } : {}),
-        output_config: {
-          effort: effortForTier(tier),
-          ...(req.jsonSchema ? { format: { type: "json_schema" as const, schema: req.jsonSchema.schema } } : {}),
-        },
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
+      const res = await adapter(cand.provider).call({
+        model: cand.model, system: req.system, messages: req.messages, tools: req.tools, jsonSchema: req.jsonSchema,
+        maxTokens: req.maxTokens ?? 32_000, tier,
       });
-      const res = await stream.finalMessage();
-      const u = usageOf(res.usage);
-      const cost = await recordUsage(
-        req.ctx, res.model ?? model, u.promptTokens, u.output, Date.now() - started, res.stop_reason !== "refusal", undefined,
-        estimateCostUsd(res.model ?? model, u.input, u.output, { read: u.read, write: u.write }),
-      );
-      if (res.stop_reason === "refusal") {
-        const details = (res as { stop_details?: { category?: string | null } }).stop_details;
-        throw new AppError(422, "model_refusal", `The model declined this request${details?.category ? ` (${details.category})` : ""}.`);
-      }
-      const toolCalls = res.content
-        .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use")
-        .map((b) => ({ id: b.id, name: b.name, input: b.input }));
+      const promptTokens = res.usage.input + res.usage.cacheRead + res.usage.cacheWrite;
+      const cost = await recordUsage(req.ctx, res.model, promptTokens, res.usage.output, Date.now() - started, !res.refusal, res.refusal ? `declined: ${res.refusal}` : undefined,
+        estimateCostUsd(res.model, res.usage.input, res.usage.output, { read: res.usage.cacheRead, write: res.usage.cacheWrite }),
+        { provider: cand.provider, reason, fallbackFrom: previous });
+      if (res.refusal) throw new AppError(422, "model_refusal", `The model declined this request (${res.refusal}).`);
       return {
-        content: textOf(res.content) || null,
-        toolCalls,
-        assistantContent: res.content,
-        stopReason: res.stop_reason,
-        model: res.model ?? model,
-        usage: { promptTokens: u.promptTokens, completionTokens: u.output, costUsd: cost },
-        usedFallback: i > 0,
+        content: res.content, toolCalls: res.toolCalls, assistantContent: res.assistantContent, stopReason: res.stopReason, model: res.model,
+        usage: { promptTokens, completionTokens: res.usage.output, costUsd: cost }, usedFallback: i > 0, provider: cand.provider,
       };
     } catch (e) {
-      lastErr = accountError(e) ?? e;
-      if (lastErr instanceof AppError) {
-        if (!(e instanceof AppError)) await recordUsage(req.ctx, model, 0, 0, Date.now() - started, false, (lastErr as AppError).message);
-        break;
+      if (e instanceof AppError) throw e; // refusal: do not shop the request around to other models
+      const pe = e instanceof ProviderError ? e : new ProviderError(cand.provider, "retryable", e instanceof Error ? e.message : String(e));
+      await recordUsage(req.ctx, cand.model, 0, 0, Date.now() - started, false, pe.message, 0, { provider: cand.provider, reason, fallbackFrom: previous });
+      lastErr = pe;
+      previous = `${cand.provider}/${cand.model}`;
+      if (pe.kind === "account") {
+        accountErr ??= new AppError(pe.status === 402 || pe.code === "ai_credit_exhausted" ? 402 : 503, pe.code || "ai_account_error", pe.message);
+        blockedProviders.add(cand.provider);
+        continue;
       }
-      await recordUsage(req.ctx, model, 0, 0, Date.now() - started, false, e instanceof Error ? e.message : String(e));
-      if (!isFallbackable(e) || i === candidates.length - 1) break;
-      console.warn(`[llm] model ${model} failed, trying fallback model`);
+      if (pe.kind === "fatal") break;
+      console.warn(`[llm] ${cand.provider}/${cand.model} unavailable, trying the next approved candidate`);
     }
   }
-  if (lastErr instanceof AppError) throw lastErr;
+  if (accountErr) throw accountErr;
   const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
   throw new AppError(502, "ai_provider_error", `AI provider error: ${redactSecrets(msg).slice(0, 300)}`);
 }
@@ -283,8 +275,11 @@ export interface WebSearchResult {
 
 /** Live web search with Claude's `web_search` server tool; returns a cited summary and source list. */
 export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchResult> {
-  if (isMockMode()) return mockWebSearch(q);
   const settings = await getWorkspaceSettings(ctx.workspaceId);
+  if (!settings.ai.approvedProviders.includes("anthropic")) {
+    throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
+  }
+  if (isMockMode()) return mockWebSearch(q);
   await enforceBudget(ctx.workspaceId, settings.dailyCostLimitUsd);
   const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];
@@ -323,7 +318,7 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
       if (res.stop_reason !== "pause_turn") break;
       messages.push({ role: "assistant", content: res.content });
     }
-    await recordUsage(ctx, model, totals.prompt, totals.output, Date.now() - started, true, undefined, totals.cost);
+    await recordUsage(ctx, model, totals.prompt, totals.output, Date.now() - started, true, undefined, totals.cost, { provider: "anthropic", reason: "web search (Claude server tool)" });
     if (!answer.trim() && !sources.length) throw new Error("Web search returned no results");
     return { answer: answer.trim(), sources: sources.slice(0, 20) };
   } catch (e) {

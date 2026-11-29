@@ -100,7 +100,7 @@ export function defaultConfig(partial: Partial<AgentDefinitionInput> & Pick<Agen
       ...(partial.responsibilities ?? {}),
     },
     ai: {
-      provider: "anthropic", model: null, tier: "standard", temperature: null, systemInstructions: "",
+      provider: "auto", model: null, tier: "standard", temperature: null, systemInstructions: "",
       ...(partial.ai ?? {}),
       memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000, ...(partial.ai?.memory ?? {}) },
     },
@@ -159,7 +159,7 @@ export function starterWorkforce(): Array<{ slug: string; config: AgentDefinitio
         description: def.description, descriptionAr: def.descriptionAr, color: prof.color, capabilities: def.capabilities,
         personality: "Professional, precise and evidence-driven.",
         responsibilities: { main: def.description, instructions: def.prompt, expertise: def.capabilities.slice(0, 6), deliverables: [], methodology: "", successCriteria: [] },
-        ai: { provider: "anthropic", model: null, tier: def.tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
+        ai: { provider: "auto", model: null, tier: def.tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
         tools: def.tools,
         permissions: { maxRiskLevel: SEED_RISK[def.slug] ?? 2, alwaysApproveModify: false, restrictedCategories: [], memoryAccess: "own" },
         skills: (SEED_SKILLS[def.slug] ?? []).map((key) => ({ key, mandatory: false })),

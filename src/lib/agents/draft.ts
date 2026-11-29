@@ -86,7 +86,7 @@ Avatar presets:\n${AVATAR_PRESETS.map((a) => `- ${a.key}: ${a.label}`).join("\n"
       main: data.main.slice(0, 1000), instructions: data.instructions.slice(0, 20_000), expertise: data.expertise.slice(0, 30),
       deliverables: data.deliverables.slice(0, 30), methodology: data.methodology.slice(0, 4000), successCriteria: data.successCriteria.slice(0, 30),
     },
-    ai: { provider: "anthropic", model: null, tier: data.tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
+    ai: { provider: "auto", model: null, tier: data.tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
     tools: [...new Set(data.tools)],
     permissions: { maxRiskLevel: data.maxRiskLevel, alwaysApproveModify: true, restrictedCategories: [], memoryAccess: "own" },
     relationships: { supervisor: data.supervisor || "orchestrator", delegatesTo: [], collaboratesWith: [...new Set(data.collaboratesWith)], canJoinMeetings: true, canInitiateCollaboration: true },

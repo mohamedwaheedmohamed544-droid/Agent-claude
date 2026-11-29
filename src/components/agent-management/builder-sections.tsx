@@ -238,14 +238,24 @@ export function AISection({ c, set, err, lk }: SectionProps) {
   const ai = c.ai;
   const setAI = <K extends keyof typeof ai>(k: K, v: (typeof ai)[K]) => set((x) => ({ ...x, ai: { ...x.ai, [k]: v } }));
   const setMem = <K extends keyof typeof ai.memory>(k: K, v: (typeof ai.memory)[K]) => set((x) => ({ ...x, ai: { ...x.ai, memory: { ...x.ai.memory, [k]: v } } }));
-  const models = lk.models?.models ?? [];
+  const provider = ai.provider ?? "auto";
+  const pinned = lk.models?.providers?.find((p) => p.id === provider);
+  // Claude models when the router chooses (legacy behaviour) or Anthropic is pinned; otherwise the provider's tier models.
+  const models = provider === "auto" || provider === "anthropic" ? lk.models?.models ?? [] : (pinned?.models ?? []).map((id) => ({ id, displayName: id }));
   const unknownModel = ai.model && lk.models && !models.some((m) => m.id === ai.model);
   return (
     <div className="space-y-6">
       <Group title={t("agents.builder.ai.model")}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={t("agents.builder.ai.provider")} hint={t("agents.builder.ai.providerHint")}>
-            <Input value="Anthropic" readOnly disabled />
+            <Select value={provider} onChange={(e) => set((x) => ({ ...x, ai: { ...x.ai, provider: e.target.value as typeof provider, model: null } }))}>
+              <option value="auto">{t("agents.builder.ai.providerAuto")}</option>
+              {(lk.models?.providers ?? []).map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.approved && p.id !== provider}>
+                  {p.label}{!p.approved ? ` — ${t("agents.builder.ai.notApproved")}` : !p.configured ? ` — ${t("agents.builder.ai.noKey")}` : ""}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Field label={t("agents.builder.ai.modelLabel")} error={err("ai.model")}
             hint={lk.models ? (lk.models.checked ? t("agents.builder.ai.modelChecked") : t("agents.builder.ai.modelUnchecked")) : undefined}>
@@ -257,6 +267,7 @@ export function AISection({ c, set, err, lk }: SectionProps) {
           </Field>
         </div>
         {unknownModel && <Alert tone="warning">{t("agents.builder.ai.unknownModel", { model: ai.model! })}</Alert>}
+        {pinned && !pinned.approved && <Alert tone="danger">{t("agents.builder.ai.pinnedNotApproved", { name: pinned.label })}</Alert>}
         <div>
           <span className="mb-1.5 block text-[13px] font-medium text-fg-2" id="tier-label">{t("agents.builder.ai.tier")}</span>
           <div role="radiogroup" aria-labelledby="tier-label" className="grid gap-2 sm:grid-cols-3">

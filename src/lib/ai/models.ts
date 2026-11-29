@@ -53,6 +53,11 @@ const DEFAULT_PRICING: Array<[prefix: string, input: number, output: number]> = 
   ["claude-sonnet-4", 3, 15],
   ["claude-haiku-5-5", 0.1, 0.5],
   ["claude-haiku-4-5", 1, 5],
+  // Other providers — list-price estimates; verify and override with NEXUS_MODEL_PRICING.
+  ["gpt-5-mini", 0.25, 2],
+  ["gpt-5", 1.25, 10],
+  ["gemini-2.5-flash", 0.3, 2.5],
+  ["gemini-2.5-pro", 1.25, 10],
 ];
 
 function pricingTable(): Array<[string, number, number]> {
@@ -103,4 +108,9 @@ export function truncateToTokens(text: string, maxTokens: number): string {
     else hi = mid - 1;
   }
   return text.slice(0, lo) + "\n…[truncated]";
+}
+
+/** Whether a price is known for the model (unknown models are recorded at $0 and flagged in analytics). */
+export function hasPricing(model: string): boolean {
+  return pricingTable().some(([p]) => model.startsWith(p));
 }

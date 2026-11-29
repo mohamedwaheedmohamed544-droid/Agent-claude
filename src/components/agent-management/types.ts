@@ -48,7 +48,11 @@ export interface ToolInfo {
   integration: string | null; integrationConnected: boolean | null; enabled?: boolean;
 }
 
-export interface ModelsResponse { models: Array<{ id: string; displayName: string }>; defaultModel: string; checked: boolean }
+export type AgentProvider = "auto" | "anthropic" | "openai" | "google";
+export interface ModelsResponse {
+  models: Array<{ id: string; displayName: string }>; defaultModel: string; checked: boolean;
+  providers?: Array<{ id: Exclude<AgentProvider, "auto">; label: string; approved: boolean; configured: boolean; models: string[] }>;
+}
 
 export interface OfficeSettings {
   layoutMode: "auto" | "compact" | "standard" | "expanded" | "large" | "multi_floor" | "custom";
@@ -83,7 +87,7 @@ export function emptyConfig(departmentKey = ""): AgentDefinitionInput {
     color: "#4f46e5", capabilities: [],
     responsibilities: { main: "", instructions: "", expertise: [], deliverables: [], methodology: "", successCriteria: [] },
     ai: {
-      provider: "anthropic", model: null, tier: "standard", temperature: null, systemInstructions: "",
+      provider: "auto", model: null, tier: "standard", temperature: null, systemInstructions: "",
       memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 32000 },
     },
     tools: [],
@@ -106,7 +110,7 @@ export function normalizeConfig(c: Partial<AgentDefinitionInput> | null | undefi
     ...base, ...c,
     capabilities: Array.isArray(c.capabilities) ? c.capabilities : [],
     responsibilities: { ...base.responsibilities, ...(c.responsibilities ?? {}) },
-    ai: { ...base.ai, ...(c.ai ?? {}), provider: "anthropic", memory: { ...base.ai.memory, ...(c.ai?.memory ?? {}) } },
+    ai: { ...base.ai, ...(c.ai ?? {}), provider: c.ai?.provider ?? "auto", memory: { ...base.ai.memory, ...(c.ai?.memory ?? {}) } },
     tools: Array.isArray(c.tools) ? c.tools : [],
     permissions: { ...base.permissions, ...(c.permissions ?? {}) },
     relationships: { ...base.relationships, ...(c.relationships ?? {}) },

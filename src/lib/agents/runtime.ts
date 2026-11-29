@@ -41,6 +41,7 @@ export interface AgentRuntime {
   permissions: AgentPermissions;
   tier: ModelTier;
   modelOverride: string | null;
+  provider: "auto" | "anthropic" | "openai" | "google";
   builtAt: string;
 }
 
@@ -157,7 +158,7 @@ async function buildRuntime(row: Row): Promise<AgentRuntime> {
     nameAr: config.nameAr, nameEn: config.nameEn, roleTitle: config.roleTitle, description: config.description, descriptionAr: config.descriptionAr || null,
     color: config.color, capabilities: config.capabilities, departmentKey: row.department_key, config, skills,
     systemPrompt: c.systemPrompt, allowedTools: c.allowedTools, blockedTools: c.blockedTools, missingTools: c.missingTools, missingSkills: c.missingSkills,
-    permissions: config.permissions, tier: config.ai.tier, modelOverride: config.ai.model, builtAt: new Date().toISOString(),
+    permissions: config.permissions, tier: config.ai.tier, modelOverride: config.ai.model, provider: config.ai.provider ?? "auto", builtAt: new Date().toISOString(),
   };
 }
 
@@ -167,7 +168,7 @@ function legacyConfig(row: Row): AgentDefinitionInput {
     nameAr: row.name_ar ?? row.name, nameEn: row.name, roleTitle: row.role_title || row.name, roleTitleAr: "", description: row.description,
     descriptionAr: row.description_ar ?? "", personality: "", color: row.color, capabilities: row.capabilities,
     responsibilities: { main: row.description, instructions: row.system_prompt, expertise: [], deliverables: [], methodology: "", successCriteria: [] },
-    ai: { provider: "anthropic", model: row.model_override, tier: row.model_tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
+    ai: { provider: "auto", model: row.model_override, tier: row.model_tier, temperature: null, systemInstructions: "", memory: { useWorkspaceMemory: true, useAgentMemory: true, useKnowledgeBase: true, maxContextTokens: 90_000 } },
     tools: row.allowed_tools,
     permissions: { maxRiskLevel: 4, alwaysApproveModify: false, restrictedCategories: [], memoryAccess: "own" },
     relationships: { supervisor: "orchestrator", delegatesTo: [], collaboratesWith: [], canJoinMeetings: true, canInitiateCollaboration: true },

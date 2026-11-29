@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { queryOne, type Queryable } from "./db";
 
+const tierModels = z.object({ fast: z.string().max(100).optional(), standard: z.string().max(100).optional(), advanced: z.string().max(100).optional() }).optional();
+
 export const WorkspaceSettingsSchema = z.object({
   /** Halts all agent execution and tool calls in the workspace. */
   emergencyStop: z.boolean().default(false),
@@ -23,6 +25,25 @@ export const WorkspaceSettingsSchema = z.object({
   dailyCostLimitUsd: z.number().min(0).default(0),
   /** Agent-proposed memories need user approval unless this is true. */
   autoApproveAgentMemories: z.boolean().default(false),
+  /**
+   * AI provider policy (Blueprint §8.4). Only approved providers are ever called; each provider has a ceiling on
+   * the data classification it may receive; fallbacks never leave the approved list.
+   */
+  ai: z.object({
+    approvedProviders: z.array(z.enum(["anthropic", "openai", "google"])).min(1).default(["anthropic"]),
+    classificationCeiling: z.object({
+      anthropic: z.enum(["public", "internal", "confidential", "restricted"]).default("confidential"),
+      openai: z.enum(["public", "internal", "confidential", "restricted"]).default("internal"),
+      google: z.enum(["public", "internal", "confidential", "restricted"]).default("internal"),
+    }).default({ anthropic: "confidential", openai: "internal", google: "internal" }),
+    /** quality = best evaluated model first; cost = cheapest first; balanced = evaluation score, then cost. */
+    routing: z.enum(["quality", "balanced", "cost"]).default("balanced"),
+    /** same_provider = only the chosen provider's other models; approved_providers = any approved provider. */
+    fallback: z.enum(["same_provider", "approved_providers"]).default("same_provider"),
+    preferredProvider: z.enum(["anthropic", "openai", "google"]).nullable().default(null),
+    /** Per-provider model per tier (overrides the platform defaults). */
+    models: z.object({ anthropic: tierModels, openai: tierModels, google: tierModels }).partial().default({}),
+  }).default({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" }, routing: "balanced", fallback: "same_provider", preferredProvider: null, models: {} }),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 

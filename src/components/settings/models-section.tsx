@@ -7,6 +7,8 @@ import { Alert, Button, Card, CardHeader, Field, Input } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { FeedbackMessage, useFeedback, type SettingsResponse } from "./shared";
+import { ProvidersSection } from "./providers-section";
+import { EvaluationSection } from "./evaluation-section";
 
 const ROLES = ["primary", "fallback", "fast", "advanced"] as const;
 type ModelRole = (typeof ROLES)[number];
@@ -40,8 +42,10 @@ export function ModelsSection({ data, onSaved }: { data: SettingsResponse; onSav
 
   return (
     <div className="space-y-6">
+      <ProvidersSection data={data} onSaved={onSaved} />
+      <EvaluationSection />
       <Card>
-        <CardHeader title={t("settings.models.effective")} description={t("settings.models.effectiveDesc")} />
+        <CardHeader title={`${t("settings.models.effective")} · Anthropic`} description={t("settings.models.effectiveDesc")} />
         <dl className="grid gap-3 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-5">
           {([...ROLES, "embedding"] as const).map((r) => {
             const v = data.effectiveModels[r];
