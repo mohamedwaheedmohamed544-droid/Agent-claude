@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Pencil, Plus, Puzzle, Search, Trash2 } from "lucide-react";
 import { Alert, Badge, Button, Card, EmptyState, ErrorState, Input, LoadingBlock, Select } from "@/components/ui";
@@ -69,6 +70,7 @@ export function SkillsTab() {
                           <p className="truncate text-[12.5px] text-fg-3">{locale === "ar" ? s.name : s.nameAr} · <span className="font-mono" dir="ltr">{s.key}</span></p>
                         </div>
                         <div className="flex shrink-0 gap-1">
+                          {(s as { executable?: boolean }).executable && <Badge tone="success">{t("skill.executable")}</Badge>}
                           <Badge tone={s.builtin ? "neutral" : "accent"}>{s.builtin ? t("agents.templates.builtin") : t("agents.templates.custom")}</Badge>
                           <Badge tone="neutral">{tOr(t, `agents.skillCategory.${s.category}`, s.category)}</Badge>
                         </div>
@@ -79,8 +81,11 @@ export function SkillsTab() {
                         {s.dependsOn.length > 0 && <p>{t("agents.skills.dependsOn")}: {s.dependsOn.map((k) => (byKey.get(k) ? localSkill(byKey.get(k)!, locale) : k)).join("، ")}</p>}
                         <p>{t("agents.skills.usedBy", { n: s.agentCount ?? 0 })}</p>
                       </div>
+                      <div className="mt-3 flex gap-2">
+                        <Link href={`/skills/${s.key}`}><Button size="sm" variant="secondary">{t("skill.open")}</Button></Link>
+                      </div>
                       {admin && !s.builtin && (
-                        <div className="mt-3 flex gap-2">
+                        <div className="mt-2 flex gap-2">
                           <Button size="sm" variant="outline" icon={<Pencil className="size-3.5" />} onClick={() => setDialog({ edit: s })}>{t("action.edit")}</Button>
                           <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} loading={busy === s.key}
                             disabled={(s.agentCount ?? 0) > 0} title={(s.agentCount ?? 0) > 0 ? t("agents.skills.inUse") : undefined}

@@ -112,3 +112,38 @@ test("files carry a classification and agents carry a clearance (controlled data
   await page.getByRole("button", { name: /Tools & permissions/ }).click();
   await expect(page.getByLabel("Data clearance")).toHaveValue("confidential");
 });
+
+test("skill studio: design a contract, test it, publish it — publishing is blocked until tests pass", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signup(page, "Skill Designer");
+  const created = await page.request.post("/api/skills", { data: { key: "proposal_scoring", name: "Proposal scoring", nameAr: "تقييم العروض", description: "Scores proposals", category: "documents", instructions: "Score proposals objectively.", requiredTools: [], dependsOn: [] } });
+  expect(created.status(), await created.text()).toBe(201);
+  await page.goto("/skills/proposal_scoring");
+  await expect(page.getByText("Not published")).toBeVisible();
+
+  await page.getByLabel("input 1 key").fill("proposal");
+  await page.getByLabel("input 1 label").fill("Proposal text");
+  await page.getByLabel("output 1 key").fill("verdict");
+  await page.getByLabel("output 1 label").fill("Verdict");
+  await page.getByLabel("Procedure").fill("Read the proposal and decide whether it is complete enough to submit; explain briefly.");
+  await page.getByRole("button", { name: "Add test case" }).click();
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByText("Draft saved. Run the tests, then publish.")).toBeVisible();
+  await expect(page.getByText("Draft v1")).toBeVisible();
+
+  // Publishing without passing tests is refused by the server.
+  const early = await page.request.post("/api/skills/proposal_scoring/publish", { data: { version: 1 } });
+  expect(early.status()).toBe(400);
+
+  await page.getByRole("button", { name: "Run tests" }).click();
+  await expect(page.getByTestId("skill-test-results")).toContainText("All tests passed on version 1.");
+  await page.getByRole("button", { name: "Publish v1" }).click();
+  await expect(page.getByText("Version 1 is published")).toBeVisible();
+  await expect(page.getByText("Published v1")).toBeVisible();
+  await expect(page.getByTestId("skill-runs")).toContainText("Test: Test 1");
+
+  // Built-in executable skills are visible, testable and read-only.
+  await page.goto("/skills/requirement_extraction");
+  await expect(page.getByText("Published v1")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save draft" })).toHaveCount(0);
+});
