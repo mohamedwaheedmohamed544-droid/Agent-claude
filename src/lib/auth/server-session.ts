@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { WORKSPACE_COOKIE, getMembership, getSessionUser, listMemberships } from "./session";
 import { getWorkspaceSettings } from "../settings";
+import { deletionStatus } from "../data-lifecycle";
 import type { SessionInfo } from "@/components/providers";
 
 /** Server-side session bootstrap for app pages. Redirects to /login when the session is invalid. */
@@ -19,5 +20,6 @@ export async function requirePageSession(): Promise<SessionInfo> {
     workspaces,
     currentWorkspace: current,
     emergencyStop: settings?.emergencyStop ?? false,
+    deletionScheduledFor: current ? ((await deletionStatus(current.workspaceId))?.scheduledFor?.toISOString() ?? null) : null,
   };
 }
