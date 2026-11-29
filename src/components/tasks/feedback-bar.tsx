@@ -21,7 +21,9 @@ export function FeedbackBar({ taskId, stepId, agentName, existing, onSaved }: {
   const [applyNow, setApplyNow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  useEffect(() => { setRating((existing?.rating as 1 | -1 | undefined) ?? null); setCorrection(existing?.correction ?? ""); setMsg(null); }, [existing, stepId]);
+  // Sync from saved feedback when it reloads; clear the confirmation only when switching to another step.
+  useEffect(() => { setRating((existing?.rating as 1 | -1 | undefined) ?? null); setCorrection(existing?.correction ?? ""); }, [existing]);
+  useEffect(() => { setMsg(null); }, [stepId]);
 
   const send = async (r: 1 | -1, withCorrection = false) => {
     setBusy(true); setMsg(null);
