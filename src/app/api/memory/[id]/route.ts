@@ -15,15 +15,15 @@ const Patch = z.object({
 
 export const PATCH = workspaceRoute(async ({ req, workspaceId, user, role, params }) => {
   const p = Patch.parse(await readJson(req));
-  const m = await updateMemory(workspaceId, user.id, params.id, p, { canLower: hasRole(role, "admin") });
+  const m = await updateMemory(workspaceId, user.id, params.id, p, { canLower: hasRole(role, "admin"), isAdmin: hasRole(role, "admin") });
   if (!m) throw notFound("Memory not found");
   const action = p.status === "active" ? "memory.approved" : p.status === "archived" ? "memory.archived" : p.classification ? "memory.classified" : "memory.updated";
   await audit({ workspaceId, userId: user.id, actorType: "user", action, targetType: "memory", targetId: params.id });
   return { memory: m };
 });
 
-export const DELETE = workspaceRoute(async ({ workspaceId, user, params }) => {
-  if (!(await deleteMemory(workspaceId, user.id, params.id))) throw notFound("Memory not found");
+export const DELETE = workspaceRoute(async ({ workspaceId, user, role, params }) => {
+  if (!(await deleteMemory(workspaceId, user.id, params.id, { isAdmin: hasRole(role, "admin") }))) throw notFound("Memory not found");
   await audit({ workspaceId, userId: user.id, actorType: "user", action: "memory.deleted", targetType: "memory", targetId: params.id });
   return { ok: true };
 });

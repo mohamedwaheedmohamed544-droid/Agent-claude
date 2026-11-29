@@ -8,7 +8,7 @@ import { getMembership, listMemberships } from "@/lib/auth/session";
 import { query, queryOne } from "@/lib/db";
 import {
   addOrgMember, attachWorkspace, createOrganization, createOrgWorkspace, deleteOrganization, detachWorkspace,
-  listOrganizations, organizationAudit, organizationOverview, requireOrgRole, updateOrgMember,
+  leaveOrganization, listOrganizations, organizationAudit, organizationOverview, requireOrgRole, updateOrgMember,
 } from "@/lib/organizations";
 import { makeUser } from "./helpers";
 
@@ -119,5 +119,17 @@ describe("Organizations: roles and audit", () => {
     expect(Object.keys(o.workspaces[0]).sort()).toEqual(["agents", "id", "members", "monthSpendUsd", "monthlyLimitUsd", "name", "owner", "tasks30d"]);
     const actions = (await organizationAudit(orgId)).map((e) => e.action);
     expect(actions).toEqual(expect.arrayContaining(["organization.created", "organization.member_added", "organization.workspace_created"]));
+  });
+
+  it("lets any member leave, except the last owner", async () => {
+    const { owner, admin, orgId } = await orgWithAdmin();
+    const member = await makeUser("Leaver");
+    await addOrgMember(orgId, owner.userId, member.email, "member");
+    await leaveOrganization(orgId, member.userId);
+    await expect(requireOrgRole(orgId, member.userId, "member")).rejects.toMatchObject({ status: 404 });
+    await expect(leaveOrganization(orgId, owner.userId)).rejects.toMatchObject({ code: "last_owner" });
+    await updateOrgMember(orgId, owner.userId, admin.userId, { role: "owner" });
+    await leaveOrganization(orgId, owner.userId);
+    expect((await listOrganizations(owner.userId)).find((o) => o.id === orgId)).toBeUndefined();
   });
 });

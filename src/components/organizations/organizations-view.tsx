@@ -33,7 +33,7 @@ export function OrganizationsView() {
   useEffect(() => { if (!selected && orgs.length) setSelected(orgs[0].id); }, [orgs, selected]);
   const ov = useApi<Overview>(selected ? `/api/organizations/${selected}` : null);
   const [notice, setNotice] = useState<Notice>(null);
-  const [dialog, setDialog] = useState<null | "org" | "workspace" | "attach" | "member" | "rename">(null);
+  const [dialog, setDialog] = useState<null | "org" | "workspace" | "attach" | "member" | "rename" | "leave" | "delete">(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<OrgRole>("member");
@@ -60,6 +60,14 @@ export function OrganizationsView() {
     const r = await api<{ organization: { id: string } }>("/api/organizations", { body: { name } });
     setSelected(r.organization.id);
   }, t("org.notice.created"));
+  const leave = () => run(async () => {
+    await api(`/api/organizations/${selected}/leave`, { body: {} });
+    setSelected(null);
+  }, t("org.notice.left"));
+  const removeOrg = () => run(async () => {
+    await api(`/api/organizations/${selected}`, { method: "DELETE" });
+    setSelected(null);
+  }, t("org.notice.deleted"));
   const rename = () => run(() => api(`/api/organizations/${selected}`, { method: "PATCH", body: { name } }), t("org.notice.renamed"));
   const createWs = () => run(() => api(`/api/organizations/${selected}/workspaces`, { body: { name } }), t("org.notice.workspaceCreated"));
   const attach = () => run(() => api(`/api/organizations/${selected}/workspaces`, { body: { workspaceId: attachId } }), t("org.notice.attached"));
@@ -98,6 +106,10 @@ export function OrganizationsView() {
                 <h2 className="text-lg font-semibold tracking-tight text-fg">{ov.data.organization.name}</h2>
                 <Badge tone="neutral">{t(`org.role.${ov.data.role}`)}</Badge>
                 {manage && <Button size="sm" variant="ghost" onClick={() => { setName(ov.data!.organization.name); setDialog("rename"); }}>{t("org.rename")}</Button>}
+                <div className="ms-auto flex flex-wrap gap-2">
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDialog("leave")}>{t("org.leave")}</Button>
+                  {isOwner && <Button size="sm" variant="ghost" className="text-danger" disabled={busy} onClick={() => setDialog("delete")}>{t("org.delete")}</Button>}
+                </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {([["workspaces", ov.data.totals.workspaces], ["agents", ov.data.totals.agents], ["tasks30d", ov.data.totals.tasks30d], ["spend", usd(ov.data.totals.monthSpendUsd)]] as const).map(([k, v]) => (
@@ -184,6 +196,16 @@ export function OrganizationsView() {
         <Field label={dialog === "workspace" ? t("auth.workspaceName") : t("org.name")}>
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
         </Field>
+      </Dialog>
+
+      <Dialog open={dialog === "leave" || dialog === "delete"} onClose={() => setDialog(null)} size="sm" title={dialog === "delete" ? t("org.delete") : t("org.leave")}
+        footer={<><Button variant="ghost" onClick={() => setDialog(null)}>{t("action.cancel")}</Button>
+          <Button variant="danger" loading={busy} disabled={dialog === "delete" && Boolean(ov.data?.workspaces.length)} onClick={dialog === "delete" ? removeOrg : leave}>{dialog === "delete" ? t("org.delete") : t("org.leave")}</Button></>}>
+        <p className="text-[13.5px] text-fg-2">
+          {dialog === "delete"
+            ? (ov.data?.workspaces.length ? t("org.deleteBlocked", { n: ov.data.workspaces.length }) : t("org.deleteBody"))
+            : t("org.leaveBody")}
+        </p>
       </Dialog>
 
       <Dialog open={dialog === "attach"} onClose={() => setDialog(null)} size="sm" title={t("org.attach")}

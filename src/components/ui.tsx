@@ -3,7 +3,7 @@
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import {
-  Activity, AlertTriangle, BarChart3, Bot, Briefcase, FileText, Loader2, Megaphone, PenLine, Search, Workflow, X, Sparkles,
+  Activity, AlertTriangle, BarChart3, CheckCircle2, Info, Bot, Briefcase, FileText, Loader2, Megaphone, PenLine, Search, Workflow, X, Sparkles,
 } from "lucide-react";
 import { useT } from "./providers";
 
@@ -63,12 +63,13 @@ export function Card({ className, children, ...rest }: React.HTMLAttributes<HTML
 
 export function CardHeader({ title, description, actions, className }: { title: React.ReactNode; description?: React.ReactNode; actions?: React.ReactNode; className?: string }) {
   return (
-    <div className={cx("flex items-start justify-between gap-3 px-5 pt-4 pb-3", className)}>
-      <div className="min-w-0">
+    // Actions wrap below the title on narrow screens instead of squeezing it.
+    <div className={cx("flex flex-wrap items-start justify-between gap-3 px-5 pt-4 pb-3", className)}>
+      <div className="min-w-[min(100%,14rem)] flex-1">
         <h3 className="text-[15px] font-semibold text-fg">{title}</h3>
         {description && <p className="mt-0.5 text-[13px] text-fg-3">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -217,7 +218,9 @@ export function EmptyState({ icon, title, description, action }: { icon?: React.
 export function Alert({ tone = "warning", title, children, action }: { tone?: Tone; title?: React.ReactNode; children?: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className={cx("flex items-start gap-3 rounded-xl border px-4 py-3 text-sm", TONE[tone])}>
-      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+      {tone === "success" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />
+        : tone === "info" || tone === "neutral" || tone === "accent" ? <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+        : <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />}
       <div className="min-w-0 flex-1">
         {title && <p className="font-medium">{title}</p>}
         {children && <div className="mt-0.5 opacity-90">{children}</div>}

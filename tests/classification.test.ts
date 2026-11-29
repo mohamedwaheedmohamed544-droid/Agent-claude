@@ -131,6 +131,6 @@ describe("memory classification", () => {
 
     // Lowering a memory's classification needs an admin.
     await expect(updateMemory(u.workspaceId, u.userId, id, { classification: "internal" })).rejects.toMatchObject({ status: 403 });
-    expect((await updateMemory(u.workspaceId, u.userId, id, { classification: "internal" }, { canLower: true }))!.classification).toBe("internal");
+    expect((await updateMemory(u.workspaceId, u.userId, id, { classification: "internal" }, { canLower: true, isAdmin: true }))!.classification).toBe("internal");
   });
 });

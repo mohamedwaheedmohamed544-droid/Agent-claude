@@ -125,6 +125,17 @@ export async function updateOrgMember(orgId: string, actorId: string, userId: st
   }
 }
 
+/** Any member may leave; the last owner must first make someone else an owner (or delete the organization). */
+export async function leaveOrganization(orgId: string, userId: string, ip?: string | null) {
+  const role = await requireOrgRole(orgId, userId, "member");
+  if (role === "owner") {
+    const owners = await queryOne<{ n: number }>("SELECT count(*)::int AS n FROM organization_members WHERE organization_id=$1 AND role='owner'", [orgId]);
+    if (owners!.n <= 1) throw new AppError(409, "last_owner", "You are the only owner. Make someone else an owner first, or delete the organization.");
+  }
+  await query("DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2", [orgId, userId]);
+  await audit({ organizationId: orgId, userId, actorType: "user", action: "organization.member_left", targetType: "user", targetId: userId, ip });
+}
+
 /** Creates a workspace owned by the organization; the creator is its owner. */
 export async function createOrgWorkspace(orgId: string, actorId: string, name: string, ip?: string | null): Promise<string> {
   await requireOrgRole(orgId, actorId, "admin");

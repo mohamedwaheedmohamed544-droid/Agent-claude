@@ -14,8 +14,8 @@ export function useFormat() {
     const n0 = new Intl.NumberFormat(tag, { maximumFractionDigits: 0 });
     const n1 = new Intl.NumberFormat(tag, { maximumFractionDigits: 1 });
     const compact = new Intl.NumberFormat(tag, { notation: "compact", maximumFractionDigits: 1 });
-    const usd = new Intl.NumberFormat(tag, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const usdSmall = new Intl.NumberFormat(tag, { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 });
+    const usd = new Intl.NumberFormat(tag, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const usdSmall = new Intl.NumberFormat(tag, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", minimumFractionDigits: 4, maximumFractionDigits: 4 });
     const dateFmt = new Intl.DateTimeFormat(tag, { dateStyle: "medium", timeStyle: "short" });
     const dayFmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric", timeZone: "UTC" });
     const timeFmt = new Intl.DateTimeFormat(tag, { hour: "2-digit", minute: "2-digit" });

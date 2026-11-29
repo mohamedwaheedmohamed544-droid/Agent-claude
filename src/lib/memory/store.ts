@@ -21,11 +21,13 @@ export interface MemoryItem {
   updatedAt: string;
   /** Data classification; agents only retrieve memory within their clearance. */
   classification: string;
+  /** Who created it (null for agent/system proposals). */
+  createdBy: string | null;
   score?: number;
 }
 
 const COLS = `id, scope, kind, content, source, status, importance, user_id AS "userId", task_id AS "taskId",
-  created_at AS "createdAt", updated_at AS "updatedAt", classification`;
+  created_at AS "createdAt", updated_at AS "updatedAt", classification, created_by AS "createdBy"`;
 
 export interface NewMemory {
   workspaceId: string;
@@ -138,8 +140,9 @@ export async function listMemory(
 export async function updateMemory(
   workspaceId: string, userId: string, id: string,
   patch: { content?: string; status?: "active" | "archived"; importance?: number; kind?: MemoryKind; classification?: string },
-  opts: { canLower?: boolean } = {},
+  opts: { canLower?: boolean; isAdmin?: boolean } = {},
 ): Promise<MemoryItem | null> {
+  await assertCanModify(workspaceId, userId, id, Boolean(opts.isAdmin), patch.status);
   if (patch.classification !== undefined) {
     if (!isLevel(patch.classification)) throw badRequest("Unknown classification");
     const cur = await queryOne<{ classification: string }>("SELECT classification FROM memory_items WHERE id=$2 AND workspace_id=$1", [workspaceId, id]);
@@ -161,7 +164,23 @@ export async function updateMemory(
   );
 }
 
-export async function deleteMemory(workspaceId: string, userId: string, id: string): Promise<boolean> {
+/**
+ * Who may change a memory: admins any memory; members only memories they created and their own personal memories.
+ * Approving an agent-proposed memory (proposed → active) changes what agents know, so it is admin-only.
+ */
+async function assertCanModify(workspaceId: string, userId: string, id: string, isAdmin: boolean, nextStatus?: string) {
+  const cur = await queryOne<{ status: string; scope: string; user_id: string | null; created_by: string | null }>(
+    "SELECT status, scope, user_id, created_by FROM memory_items WHERE id=$2 AND workspace_id=$1", [workspaceId, id]);
+  if (!cur) return; // the scoped UPDATE/DELETE below returns nothing → 404
+  const { AppError } = await import("../errors");
+  if (cur.status === "proposed" && nextStatus === "active" && !isAdmin) throw new AppError(403, "forbidden", "Only an admin can approve a proposed memory");
+  if (isAdmin) return;
+  const own = cur.created_by === userId || (cur.scope === "user" && cur.user_id === userId);
+  if (!own) throw new AppError(403, "forbidden", "You can only change memories you created. Ask an admin to change this one.");
+}
+
+export async function deleteMemory(workspaceId: string, userId: string, id: string, opts: { isAdmin?: boolean } = {}): Promise<boolean> {
+  await assertCanModify(workspaceId, userId, id, Boolean(opts.isAdmin));
   const rows = await query("DELETE FROM memory_items WHERE id=$3 AND workspace_id=$1 AND (scope<>'user' OR user_id=$2) RETURNING id", [workspaceId, userId, id]);
   return rows.length > 0;
 }

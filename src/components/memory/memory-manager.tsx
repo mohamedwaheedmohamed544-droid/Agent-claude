@@ -18,6 +18,7 @@ type Kind = (typeof KINDS)[number];
 interface Memory {
   id: string; scope: Scope; kind: Kind; content: string; source: "user" | "agent" | "system"; status: Status;
   importance: number; userId: string | null; taskId: string | null; createdAt: string; updatedAt: string; classification?: string;
+  createdBy?: string | null;
 }
 const LEVEL_TONE = { public: "neutral", internal: "info", confidential: "warning", restricted: "danger" } as const;
 
@@ -134,8 +135,12 @@ function MemoryRow({ m, canWrite, onChanged, onRemoved, onNotice }: {
   m: Memory; canWrite: boolean; onChanged: (m: Memory) => void; onRemoved: (id: string) => void;
   onNotice: (n: { tone: "success" | "danger"; text: string } | null) => void;
 }) {
-  const { t } = useApp();
+  const { t, can, session } = useApp();
   const f = useFormat();
+  // Mirrors the server rule: admins manage everything; members only what they created (and their personal memories).
+  const isAdmin = can("admin");
+  const mine = m.createdBy === session.user.id || (m.scope === "user" && m.userId === session.user.id);
+  const canModify = canWrite && (isAdmin || mine);
   const [editing, setEditing] = useState(false);
   const [content, setContent] = useState(m.content);
   const [kind, setKind] = useState<Kind>(m.kind);
@@ -229,7 +234,10 @@ function MemoryRow({ m, canWrite, onChanged, onRemoved, onNotice }: {
 
         {err && <div className="mt-3"><Alert tone="danger">{err}</Alert></div>}
 
-        {canWrite && (
+        {canWrite && m.status === "proposed" && !isAdmin && (
+          <p className="mt-3 border-t border-border pt-3 text-[12.5px] text-fg-3">{t("memory.adminApproves")}</p>
+        )}
+        {canModify && (m.status !== "proposed" || isAdmin) && (
           <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-border pt-3">
             {editing ? (
               <>
