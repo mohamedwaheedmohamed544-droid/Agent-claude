@@ -11,6 +11,7 @@ export interface SessionInfo {
   user: { id: string; email: string; name: string; locale: Locale; theme: Theme; isPlatformAdmin: boolean };
   workspaces: Array<{ workspaceId: string; workspaceName: string; role: Role; organizationId?: string | null; organizationName?: string | null; via?: "workspace" | "organization" }>;
   currentWorkspace: { workspaceId: string; workspaceName: string; role: Role } | null;
+  deletionScheduledFor?: string | null;
   emergencyStop: boolean;
 }
 

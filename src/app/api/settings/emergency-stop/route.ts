@@ -2,7 +2,8 @@ import { z } from "zod";
 import { readJson, workspaceRoute, hasRole } from "@/lib/api";
 import { query } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { forbidden } from "@/lib/errors";
+import { AppError, forbidden } from "@/lib/errors";
+import { deletionStatus } from "@/lib/data-lifecycle";
 import { getWorkspaceSettings } from "@/lib/settings";
 
 const Body = z.object({ active: z.boolean() });
@@ -14,6 +15,7 @@ const Body = z.object({ active: z.boolean() });
 export const POST = workspaceRoute(async ({ req, workspaceId, user, role, ip }) => {
   const { active } = Body.parse(await readJson(req));
   if (!active && !hasRole(role, "admin")) throw forbidden("Only an admin can release the emergency stop");
+  if (!active && (await deletionStatus(workspaceId))) throw new AppError(409, "deletion_scheduled", "This workspace is scheduled for deletion. Cancel the deletion to resume work.");
   const s = await getWorkspaceSettings(workspaceId);
   await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [workspaceId, { ...s, emergencyStop: active }]);
   let paused = 0;

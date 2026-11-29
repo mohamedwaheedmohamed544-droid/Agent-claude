@@ -4,6 +4,8 @@ import { query, queryOne } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { WorkspaceSettingsSchema, getWorkspaceSettings } from "@/lib/settings";
 import { resolveModels } from "@/lib/ai/models";
+import { deletionStatus } from "@/lib/data-lifecycle";
+import { AppError } from "@/lib/errors";
 import { registry, providerConfigured } from "@/lib/ai/router";
 import { ADAPTERS, PROVIDERS } from "@/lib/ai/providers";
 
@@ -40,6 +42,9 @@ export const PATCH = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
   const patch = Patch.parse(await readJson(req));
   const { workspaceName, ...rest } = patch;
   const current = await getWorkspaceSettings(workspaceId);
+  if (rest.emergencyStop === false && current.emergencyStop && (await deletionStatus(workspaceId))) {
+    throw new AppError(409, "deletion_scheduled", "This workspace is scheduled for deletion. Cancel the deletion to resume work.");
+  }
   let ai = current.ai;
   if (rest.ai) {
     const a = rest.ai;

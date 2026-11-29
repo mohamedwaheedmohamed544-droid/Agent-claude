@@ -24,7 +24,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 | Tenant isolation | ✅ | Cross-tenant test gate (Phase 0) |
 | Teams inside a workspace | 🟡 | Departments exist (agents, office zones, supervisors) but are not a budget or permission boundary |
 | Privacy and learning settings per workspace | 🟡 | Data classification, provider policy. No learning-consent settings |
-| **Data export and deletion** | ❌ | No workspace export, no workspace deletion flow, no retention policies |
+| Data export and deletion | ✅ | Streamed NDJSON export (owner, secrets excluded, every table classified by test); owner-scheduled deletion with a 7-day grace period that stops work; retention settings (migration `019`, `src/lib/data-lifecycle.ts`) |
 | Audit logs | ✅ | `audit_logs` on all sensitive actions |
 
 ## §6 Orchestration · §11 Human-in-the-loop
@@ -82,7 +82,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 | Isolation, RBAC, OAuth scopes, audit, rate limits, prompt-injection wrapping, approvals | ✅ | |
 | Encryption at rest | 🟡 | Provider-level plus app-level for credentials |
 | **Secret rotation** | ❌ | `NEXUS_ENCRYPTION_KEY` has no versioning |
-| **Retention, export, deletion** | ❌ | |
+| Retention, export, deletion | ✅ | See §5 |
 | Tool sandboxing | 🟡 | No arbitrary code execution tools; SSRF-guarded fetch |
 | Backup and recovery | 🟡 | Relies on Neon point-in-time recovery; not documented or tested |
 | Monitoring and incident response | 🟡 | System health and request logs; no tracing or alerting |
@@ -93,7 +93,7 @@ Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning n
 
 1. ~~**Resource hierarchy** (§9)~~: done. Settings → Budgets; `tests/budgets.test.ts`.
 2. ~~**Organization accounts** (§5)~~: done. Organization page; `tests/organizations.test.ts`, `e2e/organizations.spec.ts`. Limitation: members are added by the email of an existing account (no organization invitation links yet).
-3. **Data export and deletion** (§5, §10): workspace export (JSON plus files), owner-initiated deletion with a grace period, retention settings.
+3. ~~**Data export and deletion** (§5, §10)~~: done. Settings → Data & privacy; `tests/data-lifecycle.test.ts`, `e2e/data.spec.ts`. No import of an export yet; account (user) deletion is not covered.
 4. **V1.1 Phase 3, stage 1**: feedback on task results (rating and correction), quality scores per agent, central-learning consent record (off by default, scoped, withdrawable), then pattern detection.
 5. **Secret rotation**: versioned encryption keys with re-encryption.
 

@@ -107,9 +107,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMobileOpen(true)} approvals={pending?.approvals ?? []} reloadApprovals={reloadPending} />
         {session.emergencyStop && <EmergencyBanner />}
+        {session.deletionScheduledFor && <DeletionBanner at={session.deletionScheduledFor} />}
         <BudgetBanner />
         <main className="min-w-0 flex-1">{children}</main>
       </div>
+    </div>
+  );
+}
+
+/** Every member sees that the workspace is scheduled for deletion; work is stopped until then. */
+function DeletionBanner({ at }: { at: string }) {
+  const { t, locale } = useApp();
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-danger px-4 py-2 text-[13px] text-white sm:px-6">
+      <span className="font-medium">{t("deletion.banner", { date: new Date(at).toLocaleDateString(locale === "ar" ? "ar" : "en", { dateStyle: "long" }) })}</span>
+      <Link href="/settings#data" className="underline underline-offset-2">{t("deletion.manage")}</Link>
     </div>
   );
 }

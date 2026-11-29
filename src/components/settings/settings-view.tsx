@@ -11,10 +11,11 @@ import { AutonomySection } from "./autonomy-section";
 import { ToolsSection } from "./tools-section";
 import { ModelsSection } from "./models-section";
 import { BudgetsSection } from "./budgets-section";
+import { DataSection } from "./data-section";
 import { EmergencySection } from "./emergency-section";
 import { ReadOnlyNote, type SettingsResponse } from "./shared";
 
-const TABS = ["profile", "workspace", "autonomy", "budgets", "tools", "models", "emergency"] as const;
+const TABS = ["profile", "workspace", "autonomy", "budgets", "tools", "models", "data", "emergency"] as const;
 type Tab = (typeof TABS)[number];
 
 function tabFromHash(): Tab | null {
@@ -54,6 +55,7 @@ export function SettingsView() {
       case "tools": return <ToolsSection data={d} onSaved={reload} />;
       case "models": return <ModelsSection data={d} onSaved={reload} />;
       case "budgets": return <BudgetsSection data={d} onSaved={reload} />;
+      case "data": return <DataSection data={d} onSaved={reload} />;
     }
   };
 

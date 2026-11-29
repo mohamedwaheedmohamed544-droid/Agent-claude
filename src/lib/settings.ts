@@ -40,6 +40,15 @@ export const WorkspaceSettingsSchema = z.object({
     /** Keyed by agent slug. */
     agents: z.record(z.string().max(80), limitPair).default({}),
   }).default({ monthlyLimitUsd: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {} }),
+  /**
+   * Retention (Product Master V1.1 §10): days after which data is purged by the cron tick. 0 = keep forever.
+   * Minimums protect history: 30 days for conversations and finished tasks, 365 days for the audit log.
+   */
+  retention: z.object({
+    conversationsDays: z.number().int().refine((n) => n === 0 || (n >= 30 && n <= 3650), "0 or 30–3650 days").default(0),
+    tasksDays: z.number().int().refine((n) => n === 0 || (n >= 30 && n <= 3650), "0 or 30–3650 days").default(0),
+    auditDays: z.number().int().refine((n) => n === 0 || (n >= 365 && n <= 3650), "0 or 365–3650 days").default(0),
+  }).default({ conversationsDays: 0, tasksDays: 0, auditDays: 0 }),
   /** Agent-proposed memories need user approval unless this is true. */
   autoApproveAgentMemories: z.boolean().default(false),
   /**
