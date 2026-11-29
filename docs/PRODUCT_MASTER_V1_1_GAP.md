@@ -68,10 +68,10 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 |---|---|---|
 | Token, input/output, model-level cost tracking | ✅ | `usage_records` with provider and model |
 | Task-level cost attribution | ✅ | Cost per completed task in analytics |
-| Workspace daily limit | ✅ | `dailyCostLimitUsd`, enforced before each call |
-| **Monthly limits** | ❌ | |
-| **Team (department) and agent budgets** | ❌ | |
-| **Usage alerts (thresholds)** | ❌ | Limit is a hard stop with no warning first |
+| Workspace daily limit | ✅ | `dailyCostLimitUsd`, per calendar day in the budget time zone |
+| Monthly limits | ✅ | Workspace, department and agent (migration `017`, `src/lib/budgets.ts`) |
+| Team (department) and agent budgets | ✅ | Daily and/or monthly; an agent is checked against its own, its department's and the workspace budget |
+| Usage alerts (thresholds) | ✅ | Configurable 50–95%; recorded once per budget and period (audit log + `budget_alerts`); admin banner |
 | Fallback policies, smart routing | ✅ | Phase 3 |
 | Forecasting, throttling | ❌ | |
 
@@ -91,7 +91,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 
 Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning needs budgets and consent in place.
 
-1. **Resource hierarchy** (§9): monthly workspace limit, department and agent budgets, threshold alerts (for example 80%) before the hard stop. Small, uses existing `usage_records`.
+1. ~~**Resource hierarchy** (§9)~~: done. Settings → Budgets; `tests/budgets.test.ts`.
 2. **Organization accounts** (§5): `organizations` that own workspaces, organization admins, organization-level usage view. Additive migration; individual accounts stay as they are.
 3. **Data export and deletion** (§5, §10): workspace export (JSON plus files), owner-initiated deletion with a grace period, retention settings.
 4. **V1.1 Phase 3, stage 1**: feedback on task results (rating and correction), quality scores per agent, central-learning consent record (off by default, scoped, withdrawable), then pattern detection.

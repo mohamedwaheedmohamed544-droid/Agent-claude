@@ -12,6 +12,11 @@ export interface WorkspaceSettings {
   maxParallelSteps: number;
   models: { primary?: string; fallback?: string; fast?: string; advanced?: string };
   dailyCostLimitUsd: number;
+  budgets: {
+    monthlyLimitUsd: number; alertAtPct: number; timezone: string;
+    departments: Record<string, { dailyUsd?: number; monthlyUsd?: number }>;
+    agents: Record<string, { dailyUsd?: number; monthlyUsd?: number }>;
+  };
   autoApproveAgentMemories: boolean;
   ai: AiPolicy;
 }

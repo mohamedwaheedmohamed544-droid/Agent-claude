@@ -106,8 +106,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMobileOpen(true)} approvals={pending?.approvals ?? []} reloadApprovals={reloadPending} />
         {session.emergencyStop && <EmergencyBanner />}
+        <BudgetBanner />
         <main className="min-w-0 flex-1">{children}</main>
       </div>
+    </div>
+  );
+}
+
+/** Admins see a banner when any AI budget is near its limit or used up (Product Master V1.1 §9 usage alerts). */
+function BudgetBanner() {
+  const { t, can } = useApp();
+  const admin = can("admin");
+  const { data } = useApi<{ budgets: Array<{ state: "ok" | "warning" | "exceeded" }> }>(admin ? "/api/budgets" : null, { intervalMs: 300_000 });
+  const states = data?.budgets.map((b) => b.state) ?? [];
+  const level = states.includes("exceeded") ? "exceeded" : states.includes("warning") ? "warning" : null;
+  if (!level) return null;
+  return (
+    <div role="status" className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px] sm:px-6", level === "exceeded" ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
+      <span className="font-medium">{t(`budgets.banner.${level}`)}</span>
+      <Link href="/settings#budgets" className="underline underline-offset-2">{t("budgets.banner.review")}</Link>
     </div>
   );
 }

@@ -32,6 +32,7 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the design, task lifecy
 | Executable skills | Skills with typed input/output contracts, a procedure, validation rules, required tools and data clearance; versioned; a version publishes only after its test cases pass; every run recorded with success rate and duration; agents call them with `use_skill` |
 | Workflow triggers | Start a published workflow from any external system via a secret webhook URL; posted values reach agents as untrusted data |
 | Scheduled tasks | Recurring instructions (daily, workdays Sun–Thu, weekly, monthly; any timezone) that run as their creator through the normal engine and approvals. Claimed atomically (never twice), pause themselves if the creator loses permission. Started by the cron tick and by the app's 20-second poll while Nexus is open |
+| Budgets | Workspace, department and agent budgets (daily and monthly, in the workspace's time zone). Admins are alerted at a chosen share (default 80%); work stops with a clear message when a budget is used up. Settings → Budgets |
 | Control | Emergency stop, per-tool enable/disable, agent prompt/tool/model customisation with version history, roles (owner/admin/member/viewer), audit log, usage & cost analytics, system health |
 
 ## Setup

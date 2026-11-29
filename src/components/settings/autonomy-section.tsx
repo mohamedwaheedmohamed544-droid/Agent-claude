@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
-import { Alert, Button, Card, CardHeader, Dialog, Input, Select, Switch } from "@/components/ui";
+import { Alert, Button, Card, CardHeader, Dialog, Select, Switch } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { ApprovalLevels } from "@/components/agents/approval-levels";
@@ -16,9 +16,8 @@ export function AutonomySection({ data, onSaved }: { data: SettingsResponse; onS
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmL3, setConfirmL3] = useState(false);
   const [parallel, setParallel] = useState(String(s.maxParallelSteps));
-  const [limit, setLimit] = useState(String(s.dailyCostLimitUsd));
 
-  useEffect(() => { setParallel(String(s.maxParallelSteps)); setLimit(String(s.dailyCostLimitUsd)); }, [s.maxParallelSteps, s.dailyCostLimitUsd]);
+  useEffect(() => { setParallel(String(s.maxParallelSteps)); }, [s.maxParallelSteps]);
 
   const patch = async (body: Partial<WorkspaceSettings>, key: string) => {
     setBusy(key);
@@ -33,9 +32,7 @@ export function AutonomySection({ data, onSaved }: { data: SettingsResponse; onS
     } finally { setBusy(null); }
   };
 
-  const limitNum = Number(limit);
-  const limitValid = limit.trim() !== "" && Number.isFinite(limitNum) && limitNum >= 0;
-  const limitsDirty = Number(parallel) !== s.maxParallelSteps || (limitValid && limitNum !== s.dailyCostLimitUsd);
+  const limitsDirty = Number(parallel) !== s.maxParallelSteps;
 
   return (
     <div className="space-y-6">
@@ -65,19 +62,12 @@ export function AutonomySection({ data, onSaved }: { data: SettingsResponse; onS
               {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
             </Select>
           </SettingRow>
-          <SettingRow title={t("settings.autonomy.costLimit")} description={t("settings.autonomy.costLimitDesc")}>
-            <div className="relative w-36">
-              <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-sm text-fg-3" aria-hidden>$</span>
-              <Input type="number" inputMode="decimal" min={0} step="0.5" value={limit} onChange={(e) => setLimit(e.target.value)} disabled={!admin}
-                aria-label={t("settings.autonomy.costLimit")} aria-invalid={!limitValid} className="ps-7 tabular-nums" dir="ltr" />
-            </div>
-          </SettingRow>
         </div>
         <div className="flex flex-col gap-3 border-t border-border px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
           <FeedbackMessage fb={fb} onDismiss={() => setFb(null)} />
           {admin && (
-            <Button className="sm:ms-auto" loading={busy === "limits"} disabled={!limitsDirty || !limitValid}
-              onClick={() => void patch({ maxParallelSteps: Number(parallel), dailyCostLimitUsd: limitNum }, "limits")}>{t("action.save")}</Button>
+            <Button className="sm:ms-auto" loading={busy === "limits"} disabled={!limitsDirty}
+              onClick={() => void patch({ maxParallelSteps: Number(parallel) }, "limits")}>{t("action.save")}</Button>
           )}
         </div>
       </Card>

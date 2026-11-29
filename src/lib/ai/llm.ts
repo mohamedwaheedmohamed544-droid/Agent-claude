@@ -1,11 +1,12 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { query, queryOne } from "../db";
+import { query } from "../db";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
+import { enforceBudgets } from "../budgets";
 import { adapter, ProviderError, type ProviderId } from "./providers";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
@@ -98,16 +99,6 @@ async function recordUsage(
   return cost;
 }
 
-async function enforceBudget(workspaceId: string, limitUsd: number) {
-  if (!limitUsd) return;
-  const row = await queryOne<{ spent: string }>(
-    "SELECT COALESCE(SUM(cost_usd),0) AS spent FROM usage_records WHERE workspace_id=$1 AND created_at > now() - interval '1 day'",
-    [workspaceId],
-  );
-  if (Number(row?.spent ?? 0) >= limitUsd) {
-    throw new AppError(402, "budget_exceeded", `Daily AI spend limit of $${limitUsd} reached for this workspace`);
-  }
-}
 
 /**
  * Account-level problems that no retry or fallback model can fix. Mapped to clear, non-retryable
@@ -145,7 +136,7 @@ function usageOf(u: Anthropic.Beta.BetaUsage | undefined) {
 export async function chat(req: ChatRequest): Promise<ChatResult> {
   const settings = await getWorkspaceSettings(req.ctx.workspaceId);
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
-  await enforceBudget(req.ctx.workspaceId, settings.dailyCostLimitUsd);
+  await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
   const tier = req.tier ?? "standard";
   const decision = await route({
     workspaceId: req.ctx.workspaceId, settings, tier, classification: req.classification,
@@ -280,7 +271,7 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
   }
   if (isMockMode()) return mockWebSearch(q);
-  await enforceBudget(ctx.workspaceId, settings.dailyCostLimitUsd);
+  await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
   const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];
   const sources: WebSearchResult["sources"] = [];

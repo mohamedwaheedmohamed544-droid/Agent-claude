@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { queryOne, type Queryable } from "./db";
 
+const limitPair = z.object({ dailyUsd: z.number().min(0).max(1_000_000).optional(), monthlyUsd: z.number().min(0).max(10_000_000).optional() });
+const validTimeZone = (tz: string) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
+
 const tierModels = z.object({ fast: z.string().max(100).optional(), standard: z.string().max(100).optional(), advanced: z.string().max(100).optional() }).optional();
 
 export const WorkspaceSettingsSchema = z.object({
@@ -21,8 +24,22 @@ export const WorkspaceSettingsSchema = z.object({
       advanced: z.string().max(100).optional(),
     })
     .default({}),
-  /** Soft daily spend cap in USD (estimated). 0 = unlimited. */
+  /** Workspace daily spend cap in USD (estimated), per calendar day in budgets.timezone. 0 = unlimited. */
   dailyCostLimitUsd: z.number().min(0).default(0),
+  /**
+   * Resource hierarchy (Product Master V1.1 §9): workspace monthly cap, department and agent budgets (daily and/or
+   * monthly, USD, estimated), and the share of a budget at which admins are alerted before the hard stop.
+   */
+  budgets: z.object({
+    monthlyLimitUsd: z.number().min(0).max(10_000_000).default(0),
+    alertAtPct: z.number().int().min(50).max(99).default(80),
+    /** Calendar days and months are counted in this time zone. */
+    timezone: z.string().max(64).refine(validTimeZone, "unknown time zone").default("Asia/Riyadh"),
+    /** Keyed by department key. */
+    departments: z.record(z.string().max(80), limitPair).default({}),
+    /** Keyed by agent slug. */
+    agents: z.record(z.string().max(80), limitPair).default({}),
+  }).default({ monthlyLimitUsd: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {} }),
   /** Agent-proposed memories need user approval unless this is true. */
   autoApproveAgentMemories: z.boolean().default(false),
   /**
