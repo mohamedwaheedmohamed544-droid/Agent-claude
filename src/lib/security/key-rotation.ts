@@ -8,7 +8,7 @@
  */
 import { query, transaction } from "../db";
 import { audit } from "../audit";
-import { ciphertextKeyId, currentKeyId, decryptSecret, encryptSecret, hasEncryptionKey, previousKeys } from "./crypto";
+import { ciphertextKeyId, currentKeyId, currentKeyIsRaw256, decryptSecret, encryptSecret, hasEncryptionKey, previousKeys } from "./crypto";
 
 export const ENCRYPTED_COLUMNS: Array<{ table: string; column: string; pk: string; workspaceColumn: string }> = [
   { table: "integrations", column: "encrypted_tokens", pk: "id", workspaceColumn: "workspace_id" },
@@ -25,6 +25,8 @@ export interface KeyStatus {
   pending: number;
   /** Encrypted with a key id that is neither current nor previous: unreadable until that key is configured again. */
   unknownKey: number;
+  /** False when the key is a passphrase rather than 32 random bytes (still works, but weaker). */
+  keyIsRandom256?: boolean;
 }
 
 /** `workspaceId` limits the counts to one workspace (default: the whole platform). */
@@ -42,7 +44,7 @@ export async function keyStatus(opts: { workspaceId?: string } = {}): Promise<Ke
   }
   const pending = Object.entries(byKey).filter(([k]) => k !== cur).reduce((s, [, n]) => s + n, 0);
   const unknownKey = Object.entries(byKey).filter(([k]) => k !== cur && k !== "legacy" && !prev.includes(k)).reduce((s, [, n]) => s + n, 0);
-  return { configured: true, currentKeyId: cur, previousKeyIds: prev, byKey, pending, unknownKey };
+  return { configured: true, currentKeyId: cur, previousKeyIds: prev, byKey, pending, unknownKey, keyIsRandom256: currentKeyIsRaw256() };
 }
 
 /**
