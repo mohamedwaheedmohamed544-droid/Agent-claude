@@ -1,11 +1,11 @@
 /** Anthropic Claude adapter (Messages API, streaming, adaptive thinking, structured outputs, prompt caching). */
 import Anthropic from "@anthropic-ai/sdk";
-import { ProviderError, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
+import { ProviderError, providerTimeoutMs, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
 
 let client: Anthropic | null = null;
 export function anthropicClient(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) throw new ProviderError("anthropic", "account", "ANTHROPIC_API_KEY is not configured");
-  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: 10 * 60 * 1000 });
+  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: providerTimeoutMs() });
   return client;
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { cookies } from "next/headers";
 import { ZodError } from "zod";
@@ -46,7 +47,22 @@ function assertSameOrigin(req: NextRequest) {
   }
 }
 
-export function errorResponse(e: unknown): NextResponse {
+/**
+ * Correlation id for one API request: a well-formed inbound x-request-id (e.g. from a proxy) or a new random id.
+ * Returned in the x-request-id response header, stored with the request log, and shown in 500 responses so a user's
+ * report can be matched to the server log line. Carries no user or secret data.
+ */
+export function requestId(req: NextRequest): string {
+  const inbound = req.headers.get("x-request-id");
+  return inbound && /^[A-Za-z0-9._:-]{8,80}$/.test(inbound) ? inbound : randomUUID();
+}
+
+function withRequestId(res: Response, rid: string): Response {
+  try { res.headers.set("x-request-id", rid); } catch { /* immutable headers (e.g. a proxied response) */ }
+  return res;
+}
+
+export function errorResponse(e: unknown, rid?: string): NextResponse {
   if (e instanceof AppError) {
     return NextResponse.json({ error: { code: e.code, message: e.message, details: e.details } }, { status: e.status });
   }
@@ -60,8 +76,8 @@ export function errorResponse(e: unknown): NextResponse {
     return NextResponse.json({ error: { code: "bad_request", message: "Malformed JSON body" } }, { status: 400 });
   }
   const msg = e instanceof Error ? e.message : String(e);
-  console.error("[api] unhandled error:", redactSecrets(msg));
-  return NextResponse.json({ error: { code: "internal_error", message: "Something went wrong. The error has been logged." } }, { status: 500 });
+  console.error(JSON.stringify({ level: "error", msg: "api.unhandled_error", requestId: rid ?? null, error: redactSecrets(msg).slice(0, 2000) }));
+  return NextResponse.json({ error: { code: "internal_error", message: "Something went wrong. The error has been logged.", requestId: rid } }, { status: 500 });
 }
 
 function toResponse(result: unknown): Response {
@@ -69,11 +85,11 @@ function toResponse(result: unknown): Response {
   return NextResponse.json(result ?? { ok: true });
 }
 
-function logRequest(req: NextRequest, status: number, started: number, userId?: string, workspaceId?: string) {
+function logRequest(req: NextRequest, rid: string, status: number, started: number, userId?: string, workspaceId?: string) {
   const route = new URL(req.url).pathname.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id");
   query(
-    "INSERT INTO api_request_logs(workspace_id, user_id, method, route, status, duration_ms) VALUES ($1,$2,$3,$4,$5,$6)",
-    [workspaceId ?? null, userId ?? null, req.method, route.slice(0, 200), status, Date.now() - started],
+    "INSERT INTO api_request_logs(workspace_id, user_id, method, route, status, duration_ms, request_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    [workspaceId ?? null, userId ?? null, req.method, route.slice(0, 200), status, Date.now() - started, rid],
   ).catch(() => {});
 }
 
@@ -106,6 +122,7 @@ async function applyRate(rate: RateOpts | undefined, key: string, path: string) 
 export function publicRoute(handler: Handler<PublicContext>, opts: { rate?: RateOpts; csrf?: boolean } = {}) {
   return async (req: NextRequest, args: RouteArgs) => {
     const started = Date.now();
+    const rid = requestId(req);
     let status = 200;
     try {
       if (opts.csrf !== false) assertSameOrigin(req);
@@ -113,13 +130,13 @@ export function publicRoute(handler: Handler<PublicContext>, opts: { rate?: Rate
       await applyRate(opts.rate, `ip:${ip}`, new URL(req.url).pathname);
       const res = toResponse(await handler({ req, ip, params: (await args?.params) ?? {} }));
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } catch (e) {
-      const res = errorResponse(e);
+      const res = errorResponse(e, rid);
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } finally {
-      logRequest(req, status, started);
+      logRequest(req, rid, status, started);
     }
   };
 }
@@ -128,6 +145,7 @@ export function publicRoute(handler: Handler<PublicContext>, opts: { rate?: Rate
 export function userRoute(handler: Handler<UserContext>, opts: { rate?: RateOpts } = {}) {
   return async (req: NextRequest, args: RouteArgs) => {
     const started = Date.now();
+    const rid = requestId(req);
     let status = 200;
     let userId: string | undefined;
     try {
@@ -137,13 +155,13 @@ export function userRoute(handler: Handler<UserContext>, opts: { rate?: RateOpts
       await applyRate(opts.rate, `u:${user.id}`, new URL(req.url).pathname);
       const res = toResponse(await handler({ req, ip: clientIp(req), user, params: (await args?.params) ?? {} }));
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } catch (e) {
-      const res = errorResponse(e);
+      const res = errorResponse(e, rid);
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } finally {
-      logRequest(req, status, started, userId);
+      logRequest(req, rid, status, started, userId);
     }
   };
 }
@@ -155,6 +173,7 @@ export function userRoute(handler: Handler<UserContext>, opts: { rate?: RateOpts
 export function workspaceRoute(handler: Handler<WorkspaceContext>, opts: { minRole?: Role; rate?: RateOpts } = {}) {
   return async (req: NextRequest, args: RouteArgs) => {
     const started = Date.now();
+    const rid = requestId(req);
     let status = 200;
     let userId: string | undefined;
     let wsId: string | undefined;
@@ -169,13 +188,13 @@ export function workspaceRoute(handler: Handler<WorkspaceContext>, opts: { minRo
       await applyRate(opts.rate ?? { limit: 240, windowSec: 60, bucket: "ws-default" }, `u:${user.id}`, new URL(req.url).pathname);
       const res = toResponse(await handler({ req, ip: clientIp(req), user, workspaceId, role, params: (await args?.params) ?? {} }));
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } catch (e) {
-      const res = errorResponse(e);
+      const res = errorResponse(e, rid);
       status = res.status;
-      return res;
+      return withRequestId(res, rid);
     } finally {
-      logRequest(req, status, started, userId, wsId);
+      logRequest(req, rid, status, started, userId, wsId);
     }
   };
 }

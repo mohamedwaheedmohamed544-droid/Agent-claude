@@ -6,6 +6,7 @@ import { resolveModels } from "@/lib/ai/models";
 import { getWorkspaceSettings } from "@/lib/settings";
 import { providerHealth } from "@/lib/ai/provider-health";
 import { keyStatus } from "@/lib/security/key-rotation";
+import { reliabilityMetrics } from "@/lib/observability";
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +31,14 @@ export const GET = workspaceRoute(async ({ req, workspaceId, user }) => {
     `SELECT route, status, count(*)::int AS n FROM api_request_logs WHERE created_at > now() - interval '24 hours' AND status >= 500
       AND workspace_id=$1 GROUP BY route, status ORDER BY n DESC LIMIT 10`, [workspaceId],
   );
+  const reliability = await reliabilityMetrics(workspaceId);
   const env = (k: string) => Boolean(process.env[k]);
   return {
     database: { ok: true, latencyMs: dbLatency, ...db },
     ai: { mode: isMockMode() ? "mock" : "live", ...models, providers, policy: settings.ai },
     queue,
     recentServerErrors: errors,
+    reliability,
     configuration: {
       ANTHROPIC_API_KEY: env("ANTHROPIC_API_KEY"), ANTHROPIC_MODEL: env("ANTHROPIC_MODEL"), ANTHROPIC_FALLBACK_MODEL: env("ANTHROPIC_FALLBACK_MODEL"), VOYAGE_API_KEY: env("VOYAGE_API_KEY"),
       OPENAI_API_KEY: env("OPENAI_API_KEY"), GEMINI_API_KEY: env("GEMINI_API_KEY"), NEXUS_ENCRYPTION_KEYS_PREVIOUS: env("NEXUS_ENCRYPTION_KEYS_PREVIOUS"),

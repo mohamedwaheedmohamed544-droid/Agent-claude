@@ -10,6 +10,7 @@ import { enforceBudgets } from "../budgets";
 import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cachePut } from "../optimizer/cache";
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
+import { providerTimeoutMs } from "./providers/types";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
 export type ChatMessage = Anthropic.Beta.BetaMessageParam;
@@ -87,7 +88,7 @@ export function isEmbeddingConfigured(): boolean {
 let client: Anthropic | null = null;
 export function anthropic(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) throw unavailable("ANTHROPIC_API_KEY is not configured");
-  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: 10 * 60 * 1000 });
+  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: providerTimeoutMs() });
   return client;
 }
 

@@ -15,7 +15,7 @@ import { query, queryOne } from "@/lib/db";
 import { parseSettings } from "@/lib/settings";
 import { makeUser } from "./helpers";
 
-type Reply = { status?: number; body: unknown };
+type Reply = { status?: number; body: unknown; raw?: string; delayMs?: number };
 type Captured = { path: string; headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
 const captured: Captured[] = [];
 const queues: Record<"openai" | "google", Reply[]> = { openai: [], google: [] };
@@ -51,8 +51,11 @@ beforeAll(async () => {
         return;
       }
       const next: Reply = queues[which].shift() ?? asReply(which === "openai" ? oaiText("ok") : gemText("ok"));
-      res.writeHead(next.status ?? 200, { "content-type": "application/json" });
-      res.end(JSON.stringify(next.body));
+      setTimeout(() => {
+        if (res.destroyed) return;
+        res.writeHead(next.status ?? 200, { "content-type": "application/json" });
+        res.end(next.raw ?? JSON.stringify(next.body));
+      }, next.delayMs ?? 0);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -198,6 +201,72 @@ describe("Gemini adapter (local fake API)", () => {
     await setAi(u.workspaceId, { approvedProviders: ["google"] });
     queues.google.push({ status: 400, body: { error: { message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } } });
     await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).rejects.toMatchObject({ code: "ai_auth_error" });
+  });
+});
+
+describe("Provider failure contract", () => {
+  const twoProviders = { approvedProviders: ["openai", "google"], fallback: "approved_providers", preferredProvider: "openai", models: { openai: { fast: "gpt-5-mini", standard: "gpt-5-mini", advanced: "gpt-5-mini" } } };
+
+  it("ends a hung call at the time limit and falls back to another approved provider", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, twoProviders);
+    process.env.NEXUS_LLM_TIMEOUT_MS = "1000";
+    try {
+      queues.openai.push({ ...oaiText("too late"), delayMs: 3000 });
+      queues.google.push(gemText("answered in time"));
+      const started = Date.now();
+      const res = await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) });
+      expect(res).toMatchObject({ provider: "google", content: "answered in time", usedFallback: true });
+      expect(Date.now() - started).toBeLessThan(2900);
+      const failed = await queryOne<{ error: string }>("SELECT error FROM usage_records WHERE workspace_id=$1 AND success=false", [u.workspaceId]);
+      expect(failed!.error).toMatch(/OpenAI request failed/);
+    } finally {
+      delete process.env.NEXUS_LLM_TIMEOUT_MS;
+    }
+  });
+
+  it("treats a rate limit (429 without quota exhaustion) as retryable and falls back", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, twoProviders);
+    queues.openai.push({ status: 429, body: { error: { message: "Rate limit reached for requests", code: "rate_limit_exceeded" } } });
+    queues.google.push(gemText("from gemini"));
+    expect(await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).toMatchObject({ provider: "google", usedFallback: true });
+  });
+
+  it("treats a non-JSON success body as a provider fault, not a crash", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, twoProviders);
+    queues.openai.push({ body: null, raw: "<html>502 Bad Gateway</html>" });
+    queues.google.push(gemText("from gemini"));
+    expect(await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).toMatchObject({ provider: "google", content: "from gemini" });
+  });
+
+  it("never runs a tool call whose arguments are malformed", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, { approvedProviders: ["openai"] });
+    queues.openai.push({ body: { model: "gpt-5-mini", choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [{ id: "c1", function: { name: "send_email", arguments: "{\"to\": \"a@b.c\", " } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } } });
+    queues.openai.push({ status: 500, body: { error: { message: "boom" } } });
+    await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], tools: [{ name: "send_email", description: "d", input_schema: { type: "object", properties: {} } }], ctx: ctx(u.workspaceId) }))
+      .rejects.toMatchObject({ code: "ai_provider_error" });
+  });
+
+  it("rejects malformed structured output with a clear error", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, { approvedProviders: ["openai"] });
+    queues.openai.push(oaiText("{not json"));
+    await expect(chatJson({ system: "s", messages: [{ role: "user", content: "x" }], jsonSchema: { name: "x", schema: { type: "object", properties: {}, additionalProperties: false } }, ctx: ctx(u.workspaceId) }))
+      .rejects.toMatchObject({ code: "invalid_model_output" });
+  });
+
+  it("never puts the API key in a recorded or returned error", async () => {
+    const u = await makeUser();
+    await setAi(u.workspaceId, { approvedProviders: ["openai"] });
+    queues.openai.push({ status: 500, body: { error: { message: "upstream echoed Authorization: Bearer sk-test-not-real-1234567890" } } });
+    const e = await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) }).catch((x) => x);
+    expect(String(e.message)).not.toContain("sk-test-not-real");
+    const rows = await query<{ error: string }>("SELECT error FROM usage_records WHERE workspace_id=$1 AND success=false", [u.workspaceId]);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r.error).not.toContain("sk-test-not-real");
   });
 });
 

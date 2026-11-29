@@ -3,7 +3,7 @@
  * tool_result; thinking blocks are provider-specific and dropped), function tools and JSON-schema output.
  * Verified against a local fake of the API in tests; real-account behaviour is verified by the health check.
  */
-import { ProviderError, readError, textBlocks, type ChatMessage, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
+import { ProviderError, providerTimeoutMs, readError, readJson, textBlocks, type ChatMessage, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
 
 const base = () => (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 const key = () => process.env.OPENAI_API_KEY ?? "";
@@ -79,22 +79,23 @@ export const openaiAdapter: ProviderAdapter = {
     try {
       res = await fetch(`${base()}/chat/completions`, {
         method: "POST", headers: { authorization: `Bearer ${key()}`, "content-type": "application/json" },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(10 * 60 * 1000),
+        body: JSON.stringify(body), signal: AbortSignal.timeout(providerTimeoutMs()),
       });
     } catch (e) {
       throw new ProviderError("openai", "retryable", `OpenAI request failed: ${(e as Error).message}`);
     }
     if (!res.ok) { const e = await readError(res); throw classify(res.status, e.message, e.code); }
-    const j = await res.json() as {
+    const j = await readJson<{
       model?: string;
       choices: Array<{ finish_reason: string; message: { content: string | null; refusal?: string | null; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
-    };
+    }>("openai", res);
     const c = j.choices?.[0];
     if (!c) throw new ProviderError("openai", "retryable", "OpenAI returned no choices");
     const toolCalls = (c.message.tool_calls ?? []).map((t) => {
       let input: unknown = {};
-      try { input = JSON.parse(t.function.arguments || "{}"); } catch { input = {}; }
+      // Malformed arguments are a provider fault: never run a tool with guessed (empty) input.
+      try { input = JSON.parse(t.function.arguments || "{}"); } catch { throw new ProviderError("openai", "retryable", `OpenAI returned malformed arguments for tool ${t.function.name}`, 200, "invalid_tool_arguments"); }
       return { id: t.id, name: t.function.name, input };
     });
     const text = c.message.content ?? null;

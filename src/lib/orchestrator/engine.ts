@@ -430,7 +430,10 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
   if (!task) return "locked";
   try {
     // Steps left 'running' by a dead runner are orphaned — requeue them (checkpoints make this safe).
-    await query("UPDATE task_steps SET status='pending', lease_owner=NULL, updated_at=now() WHERE task_id=$1 AND status='running'", [taskId]);
+    const orphaned = await query<{ id: string }>("UPDATE task_steps SET status='pending', lease_owner=NULL, updated_at=now() WHERE task_id=$1 AND status='running' RETURNING id", [taskId]);
+    if (orphaned.length) {
+      await audit({ workspaceId: task.workspace_id, actorType: "system", action: "task.recovered", targetType: "task", targetId: taskId, metadata: { requeuedSteps: orphaned.length } });
+    }
     for (;;) {
       task = await heartbeat(taskId, owner);
       if (!task) return "locked";

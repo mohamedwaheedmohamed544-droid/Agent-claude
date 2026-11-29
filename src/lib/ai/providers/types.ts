@@ -61,6 +61,26 @@ export function textBlocks(content: ChatMessage["content"]): string {
   return (content ?? []).filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n");
 }
 
+/**
+ * Per-attempt time limit for a model call. It must stay below the serverless function limit (300 s on Vercel), so a
+ * slow provider ends as a recorded, retryable error that can fall back to another approved provider, instead of the
+ * platform killing the function mid-call. Override with NEXUS_LLM_TIMEOUT_MS.
+ */
+export function providerTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const v = Number(env.NEXUS_LLM_TIMEOUT_MS);
+  return Number.isFinite(v) && v >= 1000 ? Math.min(v, 10 * 60 * 1000) : 240_000;
+}
+
+/** Parses a provider's success body; a truncated or non-JSON body is a retryable provider fault, not a crash. */
+export async function readJson<T>(provider: ProviderId, res: Response): Promise<T> {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new ProviderError(provider, "retryable", `${provider} returned a response that is not valid JSON`, res.status, "invalid_response");
+  }
+}
+
 export async function readError(res: Response): Promise<{ message: string; code?: string; raw: string }> {
   const raw = await res.text().catch(() => "");
   try {
