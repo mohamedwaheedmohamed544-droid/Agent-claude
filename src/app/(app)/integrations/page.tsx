@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CircleCheck, Plug, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { Page } from "@/components/page";
-import { Alert, Badge, Button, Dialog, ErrorState, LoadingBlock, PageHeader, cx } from "@/components/ui";
+import { Alert, Badge, Button, Dialog, ErrorState, Field, Input, LoadingBlock, PageHeader, cx } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api, ApiError } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -12,18 +12,18 @@ import { IntegrationCard, type CardKey } from "@/components/integrations/integra
 import type { IntegrationInfo, TestResult } from "@/components/integrations/types";
 
 type Group = "communication" | "calendar" | "storage" | "ai" | "automation";
-type OAuthProvider = "google" | "microsoft";
+type OAuthProvider = "google" | "microsoft" | "hubspot";
 
 const LAYOUT: Array<{ group: Group; cards: Array<{ key: CardKey; provider?: string; service?: string }> }> = [
   { group: "communication", cards: [{ key: "gmail", provider: "google", service: "gmail" }, { key: "outlook", provider: "microsoft", service: "outlook" }] },
   { group: "calendar", cards: [{ key: "google_calendar", provider: "google", service: "google_calendar" }, { key: "outlook_calendar", provider: "microsoft", service: "outlook_calendar" }] },
   { group: "storage", cards: [{ key: "google_drive", provider: "google", service: "google_drive" }] },
   { group: "ai", cards: [{ key: "anthropic", provider: "anthropic" }, { key: "web_search", provider: "web_search" }, { key: "neon", provider: "neon" }] },
-  { group: "automation", cards: [{ key: "webhook", provider: "webhook" }, { key: "crm" }] },
+  { group: "automation", cards: [{ key: "hubspot", provider: "hubspot" }, { key: "webhook", provider: "webhook" }] },
 ];
 
-const PROVIDER_NAME: Record<OAuthProvider, string> = { google: "Google Workspace", microsoft: "Microsoft 365" };
-const SERVICES_OF: Record<OAuthProvider, CardKey[]> = { google: ["gmail", "google_calendar", "google_drive"], microsoft: ["outlook", "outlook_calendar"] };
+const PROVIDER_NAME: Record<OAuthProvider, string> = { google: "Google Workspace", microsoft: "Microsoft 365", hubspot: "HubSpot" };
+const SERVICES_OF: Record<OAuthProvider, CardKey[]> = { google: ["gmail", "google_calendar", "google_drive"], microsoft: ["outlook", "outlook_calendar"], hubspot: ["hubspot"] };
 
 type Notice = { tone: "success" | "danger"; title: string; body?: string };
 
@@ -36,6 +36,10 @@ export default function IntegrationsPage() {
   const [tests, setTests] = useState<Partial<Record<OAuthProvider, TestResult>>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirm, setConfirm] = useState<OAuthProvider | null>(null);
+  // API-key connectors: the token is typed into a password field, sent once and never shown again.
+  const [tokenFor, setTokenFor] = useState<"hubspot" | null>(null);
+  const [token, setToken] = useState("");
+  const [tokenError, setTokenError] = useState<string | null>(null);
 
   // Result of the OAuth redirect: ?connected=<provider> or ?error=<code>. Shown once, then removed from the URL.
   useEffect(() => {
@@ -56,6 +60,7 @@ export default function IntegrationsPage() {
   const byProvider = useMemo(() => new Map((data?.integrations ?? []).map((i) => [i.provider, i])), [data]);
 
   const connect = useCallback(async (provider: OAuthProvider) => {
+    if (provider === "hubspot") { setToken(""); setTokenError(null); setTokenFor("hubspot"); return; }
     setBusy((b) => ({ ...b, [provider]: "connect" }));
     try {
       const { authorizeUrl } = await api<{ authorizeUrl: string }>(`/api/integrations/${provider}/connect`, { method: "POST", body: {} });
@@ -65,6 +70,23 @@ export default function IntegrationsPage() {
       setBusy((b) => ({ ...b, [provider]: undefined }));
     }
   }, [t]);
+
+  const submitToken = useCallback(async () => {
+    if (!tokenFor) return;
+    setBusy((b) => ({ ...b, [tokenFor]: "connect" }));
+    setTokenError(null);
+    try {
+      await api(`/api/integrations/${tokenFor}/connect`, { method: "POST", body: { token } });
+      setNotice({ tone: "success", title: t("integrations.notice.connected", { name: PROVIDER_NAME[tokenFor] }) });
+      setTokenFor(null);
+      setToken("");
+      await reload();
+    } catch (e) {
+      setTokenError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy((b) => ({ ...b, [tokenFor]: undefined }));
+    }
+  }, [tokenFor, token, reload, t]);
 
   const test = useCallback(async (provider: OAuthProvider) => {
     setBusy((b) => ({ ...b, [provider]: "test" }));
@@ -96,7 +118,7 @@ export default function IntegrationsPage() {
   const list = data?.integrations ?? [];
   const connectedCount = list.filter((i) => i.status === "connected").length;
   const attention = list.filter((i) => i.status === "error").length;
-  const setupable = list.filter((i) => i.kind === "oauth" && i.status === "disconnected").length;
+  const setupable = list.filter((i) => (i.kind === "oauth" || i.kind === "api_key") && i.status === "disconnected").length;
   const encryptionMissing = list.some((i) => i.kind === "oauth" && i.configured && i.details?.encryptionReady === false);
 
   return (
@@ -146,7 +168,7 @@ export default function IntegrationsPage() {
                 {cards.map(({ key, provider, service }) => {
                   const entry = provider ? byProvider.get(provider) : undefined;
                   const svc = service ? entry?.services?.find((s) => s.key === service) : undefined;
-                  const oauth = provider === "google" || provider === "microsoft" ? (provider as OAuthProvider) : null;
+                  const oauth = provider === "google" || provider === "microsoft" || provider === "hubspot" ? (provider as OAuthProvider) : null;
                   return (
                     <IntegrationCard
                       key={key}
@@ -173,6 +195,29 @@ export default function IntegrationsPage() {
           </p>
         </div>
       )}
+
+      <Dialog
+        open={tokenFor !== null}
+        onClose={() => setTokenFor(null)}
+        size="sm"
+        title={tokenFor ? t("integrations.token.title", { name: PROVIDER_NAME[tokenFor] }) : ""}
+        footer={tokenFor && (
+          <>
+            <Button variant="outline" onClick={() => setTokenFor(null)} disabled={busy[tokenFor] === "connect"}>{t("action.cancel")}</Button>
+            <Button onClick={submitToken} loading={busy[tokenFor] === "connect"} disabled={token.trim().length < 20}>{t("integrations.token.verify")}</Button>
+          </>
+        )}
+      >
+        {tokenFor && (
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void submitToken(); }}>
+            <p className="text-[13px] text-fg-2 [overflow-wrap:anywhere]">{t(`integrations.${tokenFor}.howto`)}</p>
+            <Field label={t("integrations.token.label")} error={tokenError ?? undefined}>
+              <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} dir="ltr" className="font-mono" maxLength={500} autoFocus />
+            </Field>
+            <p className="text-[12px] text-fg-3">{t("integrations.token.note")}</p>
+          </form>
+        )}
+      </Dialog>
 
       <Dialog
         open={confirm !== null}

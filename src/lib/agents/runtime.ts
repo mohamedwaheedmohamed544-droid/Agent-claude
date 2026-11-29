@@ -1,3 +1,4 @@
+import { integrationAllowed } from "../tools/policy";
 import { query, queryOne, type Queryable } from "../db";
 import { allTools, getTool } from "../tools/registry";
 import { SAFETY_POLICY } from "./definitions";
@@ -80,6 +81,7 @@ export function compileAgent(config: AgentDefinitionInput, skills: SkillRecord[]
     if (!t) { blocked.push({ name, reason: "Unknown tool" }); continue; }
     if (t.riskLevel > perms.maxRiskLevel) { blocked.push({ name, reason: `Risk level ${t.riskLevel} exceeds the agent's ceiling (${perms.maxRiskLevel})` }); continue; }
     if (perms.restrictedCategories.includes(t.category)) { blocked.push({ name, reason: `Category "${t.category}" is restricted for this agent` }); continue; }
+    if (!integrationAllowed(t.integration, perms.integrations)) { blocked.push({ name, reason: `Needs the ${t.integration} integration, which this agent may not use` }); continue; }
     allowed.push(name);
   }
   // Agents with a published executable skill get the use_skill tool (permission is re-checked on every run).

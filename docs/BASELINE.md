@@ -37,7 +37,7 @@ map to Blueprint product systems:
 | `src/lib/office/*`, `src/components/office/*` | Agent messages, real meetings, presence, SSE stream, adaptive multi-floor 3D office | §7.2, §7.5, §10 |
 | `src/lib/knowledge/*`, `src/lib/memory/*` | Ingestion, chunking, hybrid search, scoped memory | §9.2 (isolated memory/vectors) |
 | `src/lib/integrations/*` | Google & Microsoft 365 OAuth, AES-256-GCM token storage | §6.4 (native, partial) |
-| `src/lib/ai/*` | Anthropic Claude only; usage + cost records per call | §8 (single provider) |
+| `src/lib/ai/*` | Provider adapters (Anthropic, OpenAI, Gemini), router, evaluation; usage records with provider and routing reason | §8 (Phase 3) |
 | `src/lib/audit.ts`, `usage_records`, `api_request_logs` | Audit trail, token/cost metering, request logs | §6.5, §12 |
 
 Hosting: Vercel (serverless), Neon PostgreSQL, migrations applied by `vercel-build` (transactional,
@@ -92,20 +92,20 @@ Legend: ✅ exists · 🟡 partial · ❌ missing
 | Blueprint area | Status | Notes |
 |---|---|---|
 | §5 Intelligent onboarding, Company Operating Profile, Workforce Blueprint, approval, generation | ✅ | Built in Phase 1 — see `docs/ONBOARDING.md`. Proposals use a deterministic rules engine (no AI call needed). |
-| §6.1 Workforce Studio | 🟡 | Builder, versions, lifecycle, departments, supervisors exist. Suspension = deactivate. Per-agent model *provider* policy is missing. |
+| §6.1 Workforce Studio | 🟡 | Builder, versions, lifecycle, departments, supervisors exist. Suspension = deactivate. Phase 3: per-agent provider policy and integration access. |
 | §6.2 Workflow Studio | ✅ | Phase 2: versioned workflows (agent / meeting / human-review steps, dependencies, conditions, retries, inputs), templates, live validation, flow preview, run history, schedules. See `docs/PHASE2.md`. |
 | §6.3 Skills system | ✅ | Phase 2: executable skills with typed I/O contracts, procedure, validation rules, required tools and clearance, versions, test-before-publish, execution history and metrics; 3 built-in executable skills. |
 | §6.4 Integrations hub | 🟡 | Google & Microsoft native OAuth plus generic webhook. Missing: universal API connectors, Make/n8n/Zapier, per-agent integration access policies, health monitoring. |
 | §6.5 Business Control Center | 🟡 | Dashboard, approvals, analytics (usage/cost), system health and audit exist; agent utilisation and security events are not surfaced. |
 | §7 Collaboration protocol | ✅ | Phase 2: every delegation and hand-off records purpose, expected output, data classification and the permission check; per-task trace; human escalation (ask_human). |
-| §8 Multi-provider AI | ❌ | Anthropic only, called directly from `llm.ts`. No adapter layer, router, provider allow-list or evaluation datasets. Fallback is same-provider only, so no cross-provider data leakage can occur today. |
-| §9.3 Data classification | 🟡 | Phase 2: files, deliverables and memory classified; agent clearance enforced in tools, RAG/memory context and hand-offs; outputs and memories inherit. Not yet: provider routing by classification (Phase 3). |
+| §8 Multi-provider AI | ✅ | Phase 3: adapters for Anthropic, OpenAI and Gemini; workspace provider allow-list with per-provider classification ceiling; router (quality / balanced / cost, health, agent pinning); fallbacks restricted to approved providers (tested); evaluation dataset feeding routing. Real OpenAI/Gemini accounts not yet exercised. See `docs/PHASE3.md`. |
+| §9.3 Data classification | 🟡 | Phase 2: files, deliverables and memory classified; agent clearance enforced in tools, RAG/memory context and hand-offs; outputs and memories inherit. Phase 3: model calls route only to providers allowed to receive the data's classification. |
 | §9.4 Encryption & secrets | 🟡 | In transit: TLS (Vercel/Neon). At rest: provider-level (Neon) only, plus app-level encryption for OAuth tokens. Missing: key rotation for `NEXUS_ENCRYPTION_KEY` (no key versioning). |
 | §9.5 Identity | 🟡 | Missing: email verification, password reset, MFA, invitations with acceptance, session list/revocation, SSO. |
 | §9.8 Retention, export, deletion | ❌ | Only `api_request_logs` (30 days) and expired sessions are pruned. No workspace export, workspace deletion flow, or retention settings. |
-| §9.9 AI data protection | 🟡 | Usage is recorded per model call. Missing: provider field, data minimisation or redaction *before* sending prompts, classification-aware provider restrictions. |
+| §9.9 AI data protection | 🟡 | Every model call records provider, model, routing reason and fallback origin; classification-aware provider restrictions (Phase 3). Missing: data minimisation or redaction *before* sending prompts. |
 | §11 Platform administration | ❌ | `is_platform_admin` is set for the first account but grants nothing. This is the safe default: there is no cross-tenant admin access. |
-| §12 Metering | 🟡 | Tokens, cost, latency, success per call, task, agent and workspace. Missing: provider, tool execution cost, storage, workflow counts. |
+| §12 Metering | 🟡 | Tokens, cost, latency, success per call, provider, model, task, agent and workspace; cost per completed task. Missing: tool execution cost, storage, workflow counts. |
 
 ---
 
@@ -128,7 +128,7 @@ member/viewer of the same tenant · (A4) malicious content: a web page, document
 | T5 | Account takeover | A1 | scrypt, login rate limits, constant-cost failure | No MFA; no password reset (locked-out users cannot recover) | **P1**: password reset + MFA (Phase 4) |
 | T6 | Account enumeration | A1, A2 | Login returns a generic error | Signup (409 "exists") and add-member (404 "no account") reveal registration | P2: neutral responses + invitation flow |
 | T7 | Unconsented workspace membership | A2 | Admin-only add | Any admin can add any registered email without acceptance; the target then sees that workspace | **P1**: invitation with acceptance |
-| T8 | Sending restricted data to an unapproved AI provider | A5 | Single provider, same-provider fallback | Becomes real once multiple providers exist | **P0 design rule** for Phase 3: fallback chains restricted to the workspace allow-list; covered by test |
+| T8 | Sending restricted data to an unapproved AI provider | A5 | Router only selects approved providers allowed to receive the data's classification; fallbacks never leave the allow-list; agent pins checked against the policy | Provider terms/retention must still be reviewed by the customer | ✅ Phase 3, covered by `tests/multi-provider.test.ts` |
 | T9 | AI spend abuse / denial of wallet | A3, A4 | Daily budget, rate limits, step caps | Budget is per workspace only | P3 |
 | T10 | Webhook spoofing (inbound) | A1 | No inbound webhooks exist yet | Required when the Integrations Hub arrives | P2 (with §6.4) |
 | T11 | Supply chain | — | Lockfile, pinned skills lock | No automated dependency audit in CI | P2 |
@@ -175,7 +175,7 @@ Rules:
 | P1 | Invitations with acceptance; neutral responses to stop account enumeration | 4 | ✅ Invitations done (migration 009): nobody joins without accepting, invite responses are identical for known/unknown emails, links are hashed, single-use, 7-day. Sign-up still answers 409 for an existing email |
 | P1 | Password reset + email verification (needs a transactional email provider: **business decision**) | 4 | Blocked on provider choice |
 | P1 | MFA (TOTP) | 4 | Planned |
-| P1 | Data classification columns + executor enforcement | 2–3 | ✅ Files, deliverables, hand-offs (Phase 2); memory + provider routing remain for Phase 3 |
+| P1 | Data classification columns + executor enforcement | 2–3 | ✅ Files, deliverables, hand-offs, memory (Phase 2); provider routing (Phase 3) |
 | P1 | Provider abstraction + allow-list-bounded routing | 3 | Planned |
 | P2 | Encryption-key versioning and rotation | 4 | Planned |
 | P2 | Session list and revocation UI | 4 | Planned |

@@ -4,6 +4,7 @@ import { query } from "@/lib/db";
 import { resumeStaleTasks } from "@/lib/orchestrator/engine";
 import { pruneRateLimits } from "@/lib/security/rate-limit";
 import { runDueSchedules } from "@/lib/schedules/store";
+import { checkIntegrationHealth } from "@/lib/integrations/health";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -16,15 +17,16 @@ function authorized(req: NextRequest): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** Vercel Cron: resumes stalled tasks, expires approvals, prunes rate-limit and session rows. */
+/** Vercel Cron: resumes stalled tasks, runs schedules, re-checks integration health, expires approvals, prunes old rows. */
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: { code: "unauthorized", message: "Unauthorized" } }, { status: 401 });
   const resumed = await resumeStaleTasks(10);
   const schedulesRun = await runDueSchedules(20).catch(() => []);
   const expired = await query("UPDATE approvals SET status='expired' WHERE status='pending' AND expires_at < now() RETURNING id");
+  const integrationsChecked = await checkIntegrationHealth(20).catch(() => []);
   await pruneRateLimits();
   await query("DELETE FROM sessions WHERE expires_at < now()");
   await query("DELETE FROM oauth_states WHERE expires_at < now()");
   await query("DELETE FROM api_request_logs WHERE created_at < now() - interval '30 days'");
-  return NextResponse.json({ resumed: resumed.length, approvalsExpired: expired.length, schedulesRun: schedulesRun.length });
+  return NextResponse.json({ resumed: resumed.length, approvalsExpired: expired.length, schedulesRun: schedulesRun.length, integrationsChecked: integrationsChecked.length });
 }

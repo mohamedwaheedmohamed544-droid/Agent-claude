@@ -46,6 +46,8 @@ export interface AgentPermissions {
   memoryAccess: "own" | "shared";
   /** Highest data classification the agent may receive (default Confidential; Restricted needs an explicit grant). */
   dataClearance?: "internal" | "confidential" | "restricted";
+  /** Integrations this agent may use (e.g. ["google", "hubspot"]); null/absent = any connected integration. */
+  integrations?: string[] | null;
 }
 
 export interface AgentRelationships {

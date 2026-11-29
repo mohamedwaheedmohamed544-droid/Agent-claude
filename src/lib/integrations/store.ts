@@ -31,12 +31,14 @@ export interface IntegrationRow {
   token_expires_at: Date | null;
   connected_by: string | null;
   last_error: string | null;
+  kind: "oauth" | "api_key";
+  last_checked_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
 
 /** Public, token-free view of an integration row. */
-const PUBLIC_COLUMNS = "id, workspace_id, provider, status, account_label, scopes, token_expires_at, connected_by, last_error, created_at, updated_at";
+const PUBLIC_COLUMNS = "id, workspace_id, provider, status, account_label, scopes, token_expires_at, connected_by, last_error, kind, last_checked_at, created_at, updated_at";
 
 export async function getIntegration(workspaceId: string, provider: string, client?: Queryable): Promise<IntegrationRow | null> {
   return queryOne<IntegrationRow>(`SELECT ${PUBLIC_COLUMNS} FROM integrations WHERE workspace_id=$1 AND provider=$2`, [workspaceId, provider], client);

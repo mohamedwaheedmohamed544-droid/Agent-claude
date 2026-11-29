@@ -3,6 +3,7 @@ import { isAiConfigured, isMockMode, verifyModelAccess } from "../ai/llm";
 import { hasEncryptionKey } from "../security/crypto";
 import { getTool } from "../tools/registry";
 import { listIntegrationRows } from "./store";
+import { apiKeyProviderName } from "./apikey";
 import { OAUTH_PROVIDERS, isProviderConfigured, missingEnv, providerConfig, redirectUri, type OAuthProviderId } from "./providers";
 
 /**
@@ -21,7 +22,7 @@ export interface ServiceInfo {
 
 export interface IntegrationInfo {
   provider: string;
-  kind: "oauth" | "builtin";
+  kind: "oauth" | "api_key" | "builtin";
   name: string;
   description: string;
   configured: boolean;
@@ -85,7 +86,7 @@ async function oauthEntries(workspaceId: string, origin?: string): Promise<Integ
         optionalEnv: cfg.optionalEnv,
         redirectUri: redirectUri(p, origin),
       },
-      details: { requestedScopes: cfg.scopes, encryptionReady: hasEncryptionKey(), revocable: Boolean(cfg.revokeUrl) },
+      details: { requestedScopes: cfg.scopes, encryptionReady: hasEncryptionKey(), revocable: Boolean(cfg.revokeUrl), lastCheckedAt: row?.last_checked_at?.toISOString() ?? null },
     };
   });
 }
@@ -156,7 +157,22 @@ function webhookEntry(): IntegrationInfo {
   };
 }
 
+/** API-key connectors: an admin pastes a private app token; it is verified, encrypted and never shown again. */
+async function apiKeyEntries(workspaceId: string): Promise<IntegrationInfo[]> {
+  const row = (await listIntegrationRows(workspaceId)).find((r) => r.provider === "hubspot");
+  return [{
+    provider: "hubspot", kind: "api_key", name: apiKeyProviderName("hubspot"),
+    description: "Search contacts and deals, and create or update contacts in HubSpot CRM with a private app token.",
+    configured: hasEncryptionKey(), status: row ? row.status : hasEncryptionKey() ? "disconnected" : "not_configured",
+    accountLabel: row?.account_label ?? null, scopes: [], connectedAt: row && row.status !== "disconnected" ? row.created_at.toISOString() : null,
+    lastError: row?.last_error ?? null, capabilities: ["crm.search", "crm.create", "crm.update"],
+    tools: toolRefs(["hubspot_search_contacts", "hubspot_search_deals", "hubspot_create_contact", "hubspot_update_contact"]),
+    setup: { envVars: ["NEXUS_ENCRYPTION_KEY"], missingEnv: hasEncryptionKey() ? [] : ["NEXUS_ENCRYPTION_KEY"], optionalEnv: [] },
+    details: { encryptionReady: hasEncryptionKey(), lastCheckedAt: row?.last_checked_at?.toISOString() ?? null, requiredScopes: ["crm.objects.contacts.read", "crm.objects.contacts.write", "crm.objects.deals.read"] },
+  }];
+}
+
 export async function listIntegrationCatalog(workspaceId: string, origin?: string): Promise<IntegrationInfo[]> {
-  const [oauth, ai, db] = await Promise.all([oauthEntries(workspaceId, origin), aiEntries(), databaseEntry()]);
-  return [...oauth, ...ai, db, webhookEntry()];
+  const [oauth, apiKey, ai, db] = await Promise.all([oauthEntries(workspaceId, origin), apiKeyEntries(workspaceId), aiEntries(), databaseEntry()]);
+  return [...oauth, ...apiKey, ...ai, db, webhookEntry()];
 }

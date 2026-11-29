@@ -9,13 +9,13 @@ import type { IntegrationInfo, IntegrationStatus, TestResult, ToolRef } from "./
 
 export type CardKey =
   | "gmail" | "outlook" | "google_calendar" | "outlook_calendar" | "google_drive"
-  | "anthropic" | "web_search" | "neon" | "webhook" | "crm";
+  | "anthropic" | "web_search" | "neon" | "webhook" | "hubspot";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 
 const ICONS: Record<CardKey, React.ComponentType<{ className?: string }>> = {
   gmail: Mail, outlook: Mail, google_calendar: Calendar, outlook_calendar: Calendar, google_drive: HardDrive,
-  anthropic: Sparkles, web_search: Globe, neon: Database, webhook: Webhook, crm: Users,
+  anthropic: Sparkles, web_search: Globe, neon: Database, webhook: Webhook, hubspot: Users,
 };
 
 const ICON_TONE: Record<CardKey, string> = {
@@ -23,7 +23,7 @@ const ICON_TONE: Record<CardKey, string> = {
   google_calendar: "bg-info-soft text-info", outlook_calendar: "bg-info-soft text-info",
   google_drive: "bg-success-soft text-success",
   anthropic: "bg-accent-soft text-accent-text", web_search: "bg-info-soft text-info", neon: "bg-success-soft text-success",
-  webhook: "bg-warning-soft text-warning", crm: "bg-surface-2 text-fg-2",
+  webhook: "bg-warning-soft text-warning", hubspot: "bg-warning-soft text-warning",
 };
 
 const STATUS_TONE: Record<IntegrationStatus, Tone> = {
@@ -218,10 +218,13 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
   const { t, locale } = useApp();
   const Icon = ICONS[cardKey];
   const isOAuth = entry?.kind === "oauth";
-  const status: IntegrationStatus | null = cardKey === "crm" ? null : entry?.status ?? null;
+  // Connectable = an admin can connect/test/disconnect it (OAuth consent or an API-key token).
+  const connectable = isOAuth || entry?.kind === "api_key";
+  const status: IntegrationStatus | null = entry?.status ?? null;
+  const lastChecked = typeof entry?.details?.lastCheckedAt === "string" ? entry.details.lastCheckedAt : null;
   const scopes = isOAuth ? (entry?.scopes ?? []).filter(SCOPE_FILTER[cardKey] ?? (() => true)) : [];
   const encryptionReady = entry?.details?.encryptionReady !== false;
-  const canConnect = isOAuth && entry!.configured && encryptionReady;
+  const canConnect = connectable && entry!.configured && encryptionReady;
   const connected = status === "connected";
 
   return (
@@ -231,16 +234,16 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-[15px] font-semibold text-fg">{t(`integrations.service.${cardKey}`)}</h3>
           <p className="truncate text-[12.5px] text-fg-3">
-            {isOAuth ? t(`integrations.via.${entry!.provider}`) : cardKey === "crm" ? t("integrations.crm.badge") : t("integrations.alwaysOn")}
+            {isOAuth ? t(`integrations.via.${entry!.provider}`) : entry?.kind === "api_key" ? t("integrations.via.api_key") : t("integrations.alwaysOn")}
           </p>
         </div>
-        {status ? <StatusPill status={status} /> : <Badge tone="info">{t("integrations.crm.badge")}</Badge>}
+        {status && <StatusPill status={status} />}
       </header>
 
       <div className="flex-1 space-y-4 px-5 pb-4 pt-3">
         <p className="text-[13px] leading-relaxed text-fg-2">{t(`integrations.service.${cardKey}.desc`)}</p>
 
-        {isOAuth && (entry!.accountLabel || entry!.connectedAt) && (
+        {connectable && (entry!.accountLabel || entry!.connectedAt) && (
           <dl className="grid gap-2 rounded-xl bg-surface-2 px-3 py-2.5 text-[12.5px] sm:grid-cols-2">
             {entry!.accountLabel && (
               <div className="min-w-0">
@@ -254,6 +257,12 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
                 <dd className="font-medium text-fg">{new Date(entry!.connectedAt).toLocaleDateString(locale === "ar" ? "ar" : "en", { dateStyle: "medium" })}</dd>
               </div>
             )}
+            {lastChecked && (
+              <div>
+                <dt className="text-fg-3">{t("integrations.lastChecked")}</dt>
+                <dd className="font-medium text-fg">{new Date(lastChecked).toLocaleString(locale === "ar" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" })}</dd>
+              </div>
+            )}
           </dl>
         )}
 
@@ -264,7 +273,7 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
           </div>
         )}
 
-        {cardKey === "crm" && <p className="rounded-xl bg-surface-2 px-3 py-2.5 text-[12.5px] leading-relaxed text-fg-2">{t("integrations.crm.howto")}</p>}
+        {entry?.kind === "api_key" && !connected && <p className="break-words rounded-xl bg-surface-2 px-3 py-2.5 text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{t(`integrations.${cardKey}.howto`)}</p>}
 
         <Capabilities caps={capabilities ?? entry?.capabilities ?? []} />
         <ToolList tools={tools ?? entry?.tools ?? []} />
@@ -282,7 +291,7 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
         )}
 
         {isOAuth && !entry!.configured && <SetupPanel entry={entry!} />}
-        {entry && !isOAuth && entry.status === "not_configured" && <SetupPanel entry={entry} />}
+        {entry && !connectable && entry.status === "not_configured" && <SetupPanel entry={entry} />}
 
         {testResult && (
           <p className={cx("flex items-start gap-2 rounded-xl px-3 py-2 text-[12.5px]", testResult.ok ? "bg-success-soft text-success" : "bg-danger-soft text-danger")} role="status">
@@ -298,7 +307,7 @@ export function IntegrationCard({ cardKey, entry, tools, capabilities, isAdmin, 
         )}
       </div>
 
-      {isOAuth && entry!.configured && (
+      {connectable && entry!.configured && (
         <footer className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3">
           {isAdmin ? (
             <>

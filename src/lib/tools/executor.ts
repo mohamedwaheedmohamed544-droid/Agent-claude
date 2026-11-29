@@ -1,3 +1,4 @@
+import { integrationAllowed } from "./policy";
 import { DEFAULT_CLEARANCE } from "../security/classification";
 import { ZodError } from "zod";
 import { query, queryOne, transaction } from "../db";
@@ -61,6 +62,8 @@ export interface AgentToolPolicy {
   restrictedCategories?: string[];
   memoryAccess?: "own" | "shared";
   dataClearance?: "internal" | "confidential" | "restricted";
+  /** Integrations the agent may use; null/absent = any connected integration. */
+  integrations?: string[] | null;
 }
 
 export async function executeTool(
@@ -70,7 +73,8 @@ export async function executeTool(
   if (!tool) return { status: "blocked", error: `Unknown tool "${name}"` };
   const denial = tool.internal ? "internal_tool" : !allowedTools.includes(name) ? "not_allowed_for_agent"
     : policy.maxRiskLevel !== undefined && tool.riskLevel > policy.maxRiskLevel ? "above_agent_risk_ceiling"
-    : policy.restrictedCategories?.includes(tool.category) && !tool.alwaysAsk ? "restricted_category" : null;
+    : policy.restrictedCategories?.includes(tool.category) && !tool.alwaysAsk ? "restricted_category"
+    : !integrationAllowed(tool.integration, policy.integrations) ? "integration_not_allowed_for_agent" : null;
   if (denial) {
     await audit({ workspaceId: ctx.workspaceId, actorType: "agent", actor: ctx.agentSlug, action: "tool.blocked", targetType: "tool", targetId: name, metadata: { reason: denial, taskId: ctx.taskId } });
     return { status: "blocked", error: `Tool "${name}" is not permitted for this agent (${denial.replace(/_/g, " ")})` };

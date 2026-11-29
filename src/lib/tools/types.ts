@@ -22,6 +22,8 @@ export interface ToolContext {
   memoryAccess?: "own" | "shared";
   /** Highest data classification the calling agent may receive. */
   dataClearance?: "internal" | "confidential" | "restricted";
+  /** Integrations the calling agent may use; null/absent = any connected integration. */
+  allowedIntegrations?: string[] | null;
   /** The approval that authorised this call (approval-gated tools only). */
   approvalId?: string | null;
 }

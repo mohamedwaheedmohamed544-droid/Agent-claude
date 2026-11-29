@@ -232,6 +232,7 @@ export function ResponsibilitiesSection({ c, set, err }: SectionProps) {
 // ───────────── 3. AI configuration ─────────────
 
 const TIERS: ModelTier[] = ["fast", "standard", "advanced"];
+const INTEGRATION_KEYS = ["google", "microsoft", "hubspot"] as const;
 
 export function AISection({ c, set, err, lk }: SectionProps) {
   const { t } = useApp();
@@ -454,7 +455,8 @@ export function ToolsSection({ c, set, err, lk }: SectionProps) {
   /** Changing permissions removes tools that are no longer allowed, and tells the admin which ones. */
   const setPerm = (patch: Partial<AgentPermissions>) => {
     const perm = { ...c.permissions, ...patch };
-    const allowed = (n: string) => { const tool = toolMap.get(n); return !tool || (tool.riskLevel <= perm.maxRiskLevel && !perm.restrictedCategories.includes(tool.category)); };
+    const intOk = (i: string | null) => !i || !perm.integrations || i.split("|").some((x) => perm.integrations!.includes(x));
+    const allowed = (n: string) => { const tool = toolMap.get(n); return !tool || (tool.riskLevel <= perm.maxRiskLevel && !perm.restrictedCategories.includes(tool.category) && intOk(tool.integration)); };
     setRemoved(c.tools.filter((n) => !allowed(n)));
     set((x) => ({ ...x, permissions: perm, tools: x.tools.filter(allowed) }));
   };
@@ -510,6 +512,26 @@ export function ToolsSection({ c, set, err, lk }: SectionProps) {
             })}
           </div>
           <p className="mt-1 text-xs text-fg-3">{t("agents.builder.perm.restrictedHint")}</p>
+        </div>
+        <div>
+          <span className="mb-1.5 block text-[13px] font-medium text-fg-2" id="integrations-label">{t("agents.builder.perm.integrations")}</span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="integrations-label">
+            <button type="button" aria-pressed={!p.integrations} onClick={() => setPerm({ integrations: null })}
+              className={cx("rounded-full border px-2.5 py-1 text-[12.5px] transition-colors", !p.integrations ? "border-accent bg-accent-soft text-accent-text" : "border-border text-fg-2 hover:bg-surface-2")}>
+              {t("agents.builder.perm.integrationsAll")}
+            </button>
+            {INTEGRATION_KEYS.map((k) => {
+              const on = Boolean(p.integrations?.includes(k));
+              return (
+                <button key={k} type="button" aria-pressed={on}
+                  onClick={() => setPerm({ integrations: on ? (p.integrations ?? []).filter((x) => x !== k) : [...(p.integrations ?? []), k] })}
+                  className={cx("rounded-full border px-2.5 py-1 text-[12.5px] transition-colors", on ? "border-accent bg-accent-soft text-accent-text" : "border-border text-fg-2 hover:bg-surface-2")}>
+                  {t(`agents.builder.perm.integration.${k}`)}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1 text-xs text-fg-3">{p.integrations && !p.integrations.length ? t("agents.builder.perm.integrationsNone") : t("agents.builder.perm.integrationsHint")}</p>
         </div>
       </Group>
 

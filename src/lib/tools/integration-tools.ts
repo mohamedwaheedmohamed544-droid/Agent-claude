@@ -31,8 +31,9 @@ const isoDateTime = z.string().trim().min(10).max(40)
   .describe("ISO 8601 date-time, e.g. 2026-03-01T10:00:00+03:00 (or local time plus `timezone`)");
 
 /** Deterministic choice: explicit provider if connected; otherwise Google, then Microsoft. */
-async function pickProvider(workspaceId: string, requested: OAuthProviderId | undefined, candidates: OAuthProviderId[]): Promise<OAuthProviderId> {
-  const connected = await connectedProviders(workspaceId, candidates);
+async function pickProvider(workspaceId: string, requested: OAuthProviderId | undefined, candidates: OAuthProviderId[], allowed?: string[] | null): Promise<OAuthProviderId> {
+  // An agent limited to specific integrations only ever uses those accounts (e.g. Outlook but not Gmail).
+  const connected = await connectedProviders(workspaceId, allowed ? candidates.filter((c) => allowed.includes(c)) : candidates);
   if (requested) {
     if (!connected.includes(requested)) {
       throw new ToolUserError(`The ${requested === "google" ? "Google" : "Microsoft 365"} integration is not connected. ${connected.length ? `Connected: ${connected.join(", ")}.` : "Ask an admin to connect it under Integrations."}`);
@@ -73,7 +74,7 @@ const sendEmail = defineTool({
     };
   },
   handler: async (i, ctx) => {
-    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"]);
+    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"], ctx.allowedIntegrations);
     const payload = { to: i.to, cc: i.cc, bcc: i.bcc, subject: i.subject, body: markdownToPlainText(i.body), idempotencyKey: ctx.idempotencyKey };
     const sent = provider === "google" ? await gmailSend(ctx.workspaceId, payload) : await outlookSend(ctx.workspaceId, payload);
     return {
@@ -97,7 +98,7 @@ const emailSearch = defineTool({
   output: { provider: "string", messages: "Array<{ id, threadId, from, to, subject, date, snippet }>", notice: "string" },
   requiredPermissions: ["email:read"],
   handler: async (i, ctx) => {
-    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"]);
+    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"], ctx.allowedIntegrations);
     const max = i.max ?? 10;
     const q = i.query || undefined;
     const messages = provider === "google" ? await gmailSearch(ctx.workspaceId, q, max) : await outlookSearch(ctx.workspaceId, q, max);
@@ -133,7 +134,7 @@ const calendarListEvents = defineTool({
     }
     if (to <= from) throw new ToolUserError("`to` must be after `from`");
     if (to.getTime() - from.getTime() > 366 * 86400_000) throw new ToolUserError("The window can be at most one year");
-    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"]);
+    const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"], ctx.allowedIntegrations);
     const max = i.max ?? 25;
     const events = provider === "google" ? await googleListEvents(ctx.workspaceId, from, to, max) : await outlookListEvents(ctx.workspaceId, from, to, max);
     return { provider, from: from.toISOString(), to: to.toISOString(), notice: UNTRUSTED_NOTICE, count: events.length, events };
@@ -166,10 +167,10 @@ function resolveTimes(i: { start: string; end: string; timezone?: string }): { s
 
 async function createEvent(
   i: { title: string; start: string; end: string; timezone?: string; description?: string; location?: string; provider?: OAuthProviderId },
-  attendees: string[], ctx: { workspaceId: string; idempotencyKey?: string },
+  attendees: string[], ctx: { workspaceId: string; idempotencyKey?: string; allowedIntegrations?: string[] | null },
 ): Promise<{ provider: OAuthProviderId; event: CalendarEvent }> {
   const { start, end } = resolveTimes(i);
-  const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"]);
+  const provider = await pickProvider(ctx.workspaceId, i.provider, ["google", "microsoft"], ctx.allowedIntegrations);
   const input = { title: i.title, start, end, timeZone: i.timezone, attendees, description: i.description, location: i.location, idempotencyKey: ctx.idempotencyKey };
   const event = provider === "google" ? await googleCreateEvent(ctx.workspaceId, input) : await outlookCreateEvent(ctx.workspaceId, input);
   return { provider, event };

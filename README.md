@@ -21,7 +21,8 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the design, task lifecy
 | Knowledge | Upload PDF, DOCX, XLSX, PPTX, CSV, TXT, MD, JSON → validated, parsed, chunked → keyword search, plus semantic search (pgvector) when Voyage embeddings are configured; file manager and knowledge bases |
 | Memory | User / workspace / task memory with semantic retrieval; agent-proposed memories require approval; secrets are rejected |
 | Deliverables | Word (.docx, RTL-aware) and Excel (.xlsx) generation, email drafts, reports |
-| Integrations | Gmail & Outlook (search, send), Google & Outlook Calendar, Google Drive (search, upload) via OAuth; webhooks; Claude web search |
+| Integrations | Gmail & Outlook (search, send), Google & Outlook Calendar, Google Drive (search, upload) via OAuth; HubSpot CRM (contacts and deals) via private app token; webhooks; Claude web search. Per-agent integration access and automatic connection health checks |
+| Multi-provider AI | Anthropic Claude, OpenAI and Google Gemini behind one router. Each workspace approves providers and sets the highest data level each may receive; calls route by data classification, agent policy, evaluated quality or cost; fallbacks never leave the approved list; every call records provider, model, routing reason, fallback and cost. Built-in model evaluation. See [docs/PHASE3.md](docs/PHASE3.md) |
 | Virtual Office | Live 3D office (React Three Fiber) where each agent is an Arabic-named character — راشد (orchestrator), باحث, رائد, بيان, قلم, بصيرة, تميم, أثر — driven only by real backend events: delegation walks, working/reading/typing at desks, real agent-to-agent messages as speech bubbles, real meetings (2 rounds of agent contributions + chair's decisions and action items) in the glass meeting room. Live via Server-Sent Events; agent panels with assign/meeting/pause actions through the normal approval and permission system; dashboard, department, list and task views; WebGL fallback |
 | Agent Management | Database-driven workforce — create, edit (versioned), duplicate, activate/deactivate, archive/restore, delete agents from the UI; Agent Builder (identity, avatar, responsibilities, Claude model, skills, tools, permission ceiling, relationships, office placement); Skills Registry, 12 templates, import/export, departments; "Ask راشد" natural-language design with preview + confirmation. A Runtime Factory compiles each agent from its stored config; the orchestrator discovers active agents per request |
 | Adaptive office | Office generated from data: compact → standard → expanded → large → multi-floor (auto or manual), workstations allocated per department, agents walk in/out live as the workforce changes |
@@ -48,7 +49,7 @@ Open http://localhost:3000 and create an account (the first account becomes plat
 
 All variables are documented in [`.env.example`](.env.example). Required: `DATABASE_URL`, `ANTHROPIC_API_KEY`.
 Strongly recommended: `NEXUS_ENCRYPTION_KEY` (needed to connect integrations), `CRON_SECRET`, `NEXUS_APP_URL`. Optional: `VOYAGE_API_KEY` for semantic search,
-`ANTHROPIC_MODEL` (default `claude-opus-5-5`) and `ANTHROPIC_FALLBACK_MODEL`.
+`ANTHROPIC_MODEL` (default `claude-opus-5-5`) and `ANTHROPIC_FALLBACK_MODEL`, and `OPENAI_API_KEY` / `GEMINI_API_KEY` to offer those providers (each workspace must approve them in Settings → AI models).
 **Analytics → System health** checks every configured model against your Anthropic account's model list.
 
 ### Deploying to Vercel
@@ -102,7 +103,8 @@ production unless explicitly overridden, and every mock answer is labelled `[moc
   the whole platform end-to-end with the mock model; run the app with your key and check **Analytics → System health**.
 * Semantic (vector) search requires a Voyage AI key; without it, search is keyword-based.
 * OAuth connectors are tested against mocked provider APIs; they need real client credentials to be exercised live.
-* No native CRM connector yet — CRM updates go through the approval-gated webhook tool or spreadsheet exports.
+* OpenAI, Gemini and HubSpot are tested against local fakes of their APIs only; no real accounts were available. Check them with System health and the model evaluation before relying on them.
+* HubSpot is the only native CRM connector; others go through the approval-gated webhook tool.
 * No OCR: scanned (image-only) PDFs are rejected with an explanation.
 * Authentication is email + password; SSO, MFA, email verification and password reset are not implemented yet.
 * Long documents are processed inside the upload request (≤ 300 s); very large files should be split.

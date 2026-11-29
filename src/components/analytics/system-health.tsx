@@ -146,7 +146,7 @@ function AiCard({ ai, onRecheck, rechecking, recheckError }: { ai: Health["ai"];
 function ProvidersCard({ providers }: { providers: NonNullable<Health["ai"]["providers"]> }) {
   const { t } = useApp();
   return (
-    <Card className="lg:col-span-2">
+    <Card className="min-w-0 lg:col-span-2">
       <CardHeader title={<span className="inline-flex items-center gap-2"><Server className="size-4 text-fg-3" aria-hidden />{t("analytics.health.providers")}</span>}
         description={t("analytics.health.providersDesc")} />
       <Table>

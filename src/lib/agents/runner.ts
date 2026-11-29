@@ -134,7 +134,8 @@ function harvest(cp: Checkpoint, name: string, output: unknown) {
 export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoint: Checkpoint | null): Promise<StepResult> {
   const cp: Checkpoint = checkpoint?.v === 2 ? checkpoint : await buildInitialCheckpoint(agent, s);
   const tools = toolSpecs(agent.allowedTools);
-  const toolCtx = { workspaceId: s.workspaceId, userId: s.userId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, conversationId: s.conversationId };
+  const toolCtx = { workspaceId: s.workspaceId, userId: s.userId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, conversationId: s.conversationId,
+    allowedIntegrations: agent.permissions.integrations ?? null };
   const callCtx = { workspaceId: s.workspaceId, userId: s.userId, taskId: s.taskId, agentSlug: agent.slug };
   let lastModel: string | undefined;
 
@@ -153,7 +154,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
         const outcome = await executeTool(call.name, call.input ?? {}, toolCtx, agent.allowedTools, {
           alwaysApproveModify: agent.permissions.alwaysApproveModify, maxRiskLevel: agent.permissions.maxRiskLevel,
           restrictedCategories: agent.permissions.restrictedCategories, memoryAccess: agent.permissions.memoryAccess,
-          dataClearance: agent.permissions.dataClearance ?? DEFAULT_CLEARANCE,
+          dataClearance: agent.permissions.dataClearance ?? DEFAULT_CLEARANCE, integrations: agent.permissions.integrations ?? null,
         });
         if (outcome.status === "ok") harvest(cp, call.name, outcome.output);
         cp.toolCalls.push({ name: call.name, status: outcome.status });

@@ -13,7 +13,7 @@ export type IntegrationStatus = "connected" | "disconnected" | "error" | "pendin
 
 export interface IntegrationInfo {
   provider: string;
-  kind: "oauth" | "builtin";
+  kind: "oauth" | "api_key" | "builtin";
   name: string;
   description: string;
   configured: boolean;

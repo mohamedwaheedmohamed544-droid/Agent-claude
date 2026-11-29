@@ -162,7 +162,7 @@ function ModelsCard({ data }: { data: AnalyticsData }) {
   const { t } = useApp();
   const f = useFormat();
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardHeader title={t("analytics.models.title")} description={t("analytics.models.desc")}
         actions={data.costPerCompletedTask !== null ? <span className="text-[12.5px] text-fg-3">{t("analytics.models.perTask")} <b className="tabular-nums text-fg">{f.usd(data.costPerCompletedTask)}</b></span> : undefined} />
       {data.models.length === 0 ? <EmptyState icon={<Cpu className="size-5" />} title={t("analytics.models.empty")} /> : (

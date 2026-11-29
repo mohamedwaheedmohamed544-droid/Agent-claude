@@ -3,9 +3,10 @@ import { query } from "../db";
 import type { ToolSpec } from "../ai/llm";
 import { BUILTIN_TOOLS } from "./builtin";
 import { INTEGRATION_TOOLS } from "./integration-tools";
+import { HUBSPOT_TOOLS } from "./hubspot-tools";
 import type { ToolDefinition } from "./types";
 
-const ALL: ToolDefinition[] = [...BUILTIN_TOOLS, ...INTEGRATION_TOOLS];
+const ALL: ToolDefinition[] = [...BUILTIN_TOOLS, ...INTEGRATION_TOOLS, ...HUBSPOT_TOOLS];
 const BY_NAME = new Map(ALL.map((t) => [t.name, t]));
 
 export function allTools(): ToolDefinition[] {

@@ -1,3 +1,4 @@
+import { integrationAllowed } from "../tools/policy";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { query, queryOne, transaction, type Queryable } from "../db";
@@ -49,6 +50,8 @@ export const AgentConfigSchema = z.object({
     restrictedCategories: z.array(z.string().max(40)).max(20),
     memoryAccess: z.enum(["own", "shared"]),
     dataClearance: z.enum(["internal", "confidential", "restricted"]).optional(),
+    /** Integrations this agent may use (e.g. ["google","hubspot"]); null/absent = any connected integration. */
+    integrations: z.array(z.string().trim().min(1).max(40)).max(20).nullable().optional(),
   }),
   relationships: z.object({
     supervisor: z.string().max(80).nullable(),
@@ -331,6 +334,7 @@ export async function validateAgentConfig(workspaceId: string, raw: unknown, slu
     if (!tool || tool.internal) errors.push({ field: "tools", message: `Unknown tool "${t}"` });
     else if (tool.riskLevel > cfg.permissions.maxRiskLevel) warnings.push({ field: "tools", message: `"${t}" (risk ${tool.riskLevel}) is above the risk ceiling and will be blocked` });
     else if (cfg.permissions.restrictedCategories.includes(tool.category)) warnings.push({ field: "tools", message: `"${t}" is in restricted category "${tool.category}" and will be blocked` });
+    else if (!integrationAllowed(tool.integration, cfg.permissions.integrations)) warnings.push({ field: "tools", message: `"${t}" needs the ${tool.integration} integration, which this agent is not allowed to use, and will be blocked` });
   }
   const skillRecs = await loadSkills(workspaceId, cfg.skills.map((s) => s.key));
   for (const s of cfg.skills) if (!skillRecs.some((r) => r.key === s.key)) errors.push({ field: "skills", message: `Unknown skill "${s.key}"` });
