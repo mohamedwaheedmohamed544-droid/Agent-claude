@@ -88,7 +88,7 @@ All results below were executed in this environment and their output was read. E
 | `eslint src tests` | ✅ exit 0 |
 | Unit/integration (Vitest, real PostgreSQL 16 + pgvector, mock LLM) | ✅ **288 / 288** passed, 34 files (baseline before hardening: 245) |
 | `next build` | ✅ exit 0 |
-| Playwright e2e (production build, real DB) | see §4.1 |
+| Playwright e2e (production build, real DB) | ✅ **42 / 42** passed, exit 0 |
 | Signup race (25 concurrent, fresh DB) | ✅ 1 admin; ❌ without the fix: 5 admins |
 | Lease takeover | ✅ stale result discarded; ❌ without the guard: overwritten |
 | CSP in a real browser | ✅ no violations, hydration OK |
@@ -96,7 +96,7 @@ All results below were executed in this environment and their output was read. E
 
 ### 4.1 Playwright
 
-E2E_RESULT_PLACEHOLDER
+✅ **42 / 42 passed** (7.6 min, exit 0) against the production build: 39 earlier specs, including the `tenancy` release gate, plus 3 new `hardening` specs (sign-up cannot grant admin; password change revokes other sessions; CSP nonce and correlation id).
 
 **Not executed / requires live credentials:**
 - Real Anthropic, OpenAI and Gemini accounts. Adapters are tested against local fakes of each API; these fakes prove translation and error handling, not that a given account works.
