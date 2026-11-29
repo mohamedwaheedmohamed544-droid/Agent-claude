@@ -1,0 +1,100 @@
+# Product Master V1.1: Gap Analysis Against the Current Code
+
+Date: 29 November 2026. Baseline: commit `e3c9ae0` (Blueprint phases 0–3 complete).
+
+V1.1 renumbers the roadmap. Mapping to work already delivered:
+
+| V1.1 phase | Delivered by | Status |
+|---|---|---|
+| Phase 1: Platform Foundation | Blueprint phases 0–1 | Mostly done; gaps below (organization accounts, budget hierarchy) |
+| Phase 2: Operational Platform | Blueprint phases 2–3 | Mostly done; gaps below (data export/deletion, integration limits) |
+| Phase 3: Intelligence & Learning | Partly Blueprint phase 3 (evaluation, routing) | Main remaining work |
+| Phase 4: Scale & Reliability | Not started | Agent versioning exists already |
+
+Legend: ✅ present · 🟡 partial · ❌ missing.
+
+## §3 Product structure / §5 Multi-tenant
+
+| Requirement | State | Evidence / gap |
+|---|---|---|
+| Individual account + workspace | ✅ | `users`, `workspaces`, `workspace_members`; signup creates a workspace |
+| Several workspaces per user | ✅ | `GET/POST /api/workspaces`, workspace switcher |
+| **Organization account owning several workspaces** | ❌ | No `organizations` table; each workspace has a single `owner_id`. No organization-level admins, members or settings |
+| RBAC per workspace | ✅ | owner / admin / member / viewer, enforced in `workspaceRoute` |
+| Tenant isolation | ✅ | Cross-tenant test gate (Phase 0) |
+| Teams inside a workspace | 🟡 | Departments exist (agents, office zones, supervisors) but are not a budget or permission boundary |
+| Privacy and learning settings per workspace | 🟡 | Data classification, provider policy. No learning-consent settings |
+| **Data export and deletion** | ❌ | No workspace export, no workspace deletion flow, no retention policies |
+| Audit logs | ✅ | `audit_logs` on all sensitive actions |
+
+## §6 Orchestration · §11 Human-in-the-loop
+
+| Requirement | State | Evidence / gap |
+|---|---|---|
+| Task understanding, module choice, sequencing, context passing, aggregation | ✅ | Planner, engine, consolidation |
+| Failure handling, retry, escalation | ✅ | Retries with backoff, `ask_human`, crash-safe resume |
+| Model selection | ✅ | Router (Phase 3) |
+| Output evaluation inside runs | ❌ | Outputs are not scored; evaluation only runs on a synthetic dataset |
+| Observe / Prepare / Approve / Execute / Monitor | ✅ | Risk levels 1–4, hash-bound approvals, trace view |
+
+## §7 Native integrations
+
+| Layer | State | Evidence / gap |
+|---|---|---|
+| Connector catalog | ✅ | Integrations page |
+| Authentication (OAuth + API keys) | ✅ | Google, Microsoft (OAuth, PKCE); HubSpot (API key) |
+| Credential vault (encrypted) | 🟡 | AES-256-GCM at rest; **no key versioning or rotation** |
+| Gateway, permission mapping per agent | ✅ | Executor choke point, per-agent integration allow-list |
+| Events and webhooks | 🟡 | Inbound workflow triggers. No provider push events (for example new email) |
+| Health monitoring | ✅ | 6-hourly checks |
+| Audit trail | ✅ | `tool_executions`, `audit_logs` |
+| **Usage limits per integration** | ❌ | Only global API rate limits |
+| Categories: project management, data and reporting | ❌ | Internal work items only; no Jira/Asana/Sheets connectors |
+
+## §8 Learning
+
+| Requirement | State | Evidence / gap |
+|---|---|---|
+| Memory | ✅ | Classified memory, approval for agent-proposed memories |
+| **Feedback collection (ratings, corrections on outputs)** | ❌ | No way for a user to rate or correct a task result |
+| Evaluation | 🟡 | Synthetic model evaluation only (Phase 3) |
+| Learning from corrections into agent settings, with approval | ❌ | Not started |
+| Pattern detection (repeated failures, frequent corrections) | ❌ | Not started |
+| **Central learning consent framework** | ❌ | No consent record, scope or withdrawal |
+
+## §9 Token and resource management
+
+| Requirement | State | Evidence / gap |
+|---|---|---|
+| Token, input/output, model-level cost tracking | ✅ | `usage_records` with provider and model |
+| Task-level cost attribution | ✅ | Cost per completed task in analytics |
+| Workspace daily limit | ✅ | `dailyCostLimitUsd`, enforced before each call |
+| **Monthly limits** | ❌ | |
+| **Team (department) and agent budgets** | ❌ | |
+| **Usage alerts (thresholds)** | ❌ | Limit is a hard stop with no warning first |
+| Fallback policies, smart routing | ✅ | Phase 3 |
+| Forecasting, throttling | ❌ | |
+
+## §10 Security
+
+| Control | State | Gap |
+|---|---|---|
+| Isolation, RBAC, OAuth scopes, audit, rate limits, prompt-injection wrapping, approvals | ✅ | |
+| Encryption at rest | 🟡 | Provider-level plus app-level for credentials |
+| **Secret rotation** | ❌ | `NEXUS_ENCRYPTION_KEY` has no versioning |
+| **Retention, export, deletion** | ❌ | |
+| Tool sandboxing | 🟡 | No arbitrary code execution tools; SSRF-guarded fetch |
+| Backup and recovery | 🟡 | Relies on Neon point-in-time recovery; not documented or tested |
+| Monitoring and incident response | 🟡 | System health and request logs; no tracing or alerting |
+
+## Recommended order
+
+Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning needs budgets and consent in place.
+
+1. **Resource hierarchy** (§9): monthly workspace limit, department and agent budgets, threshold alerts (for example 80%) before the hard stop. Small, uses existing `usage_records`.
+2. **Organization accounts** (§5): `organizations` that own workspaces, organization admins, organization-level usage view. Additive migration; individual accounts stay as they are.
+3. **Data export and deletion** (§5, §10): workspace export (JSON plus files), owner-initiated deletion with a grace period, retention settings.
+4. **V1.1 Phase 3, stage 1**: feedback on task results (rating and correction), quality scores per agent, central-learning consent record (off by default, scoped, withdrawable), then pattern detection.
+5. **Secret rotation**: versioned encryption keys with re-encryption.
+
+Deferred decisions from §15 (billing, brand, provider agreements, connector priority, central learning scope) are not assumed by any item above. Item 4 builds the consent mechanism only; it sends nothing to a central store until the scope is decided.
