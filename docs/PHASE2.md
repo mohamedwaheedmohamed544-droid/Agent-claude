@@ -66,9 +66,53 @@ The task page shows this as the **Collaboration trace**.
 Migrations `010_workflows.sql` and `011_data_classification_protocol.sql` are additive. Their rollback SQL is in each
 file's header.
 
-## Deferred to the next increment
+## Executable skills (§6.3)
 
-* **Skill execution framework (§6.3):** skills with input/output schemas, execution logic, validation, versioning,
-  test-before-publish and quality metrics. Skills today are instruction text plus required tools.
-* Classification of memory items, and classification-aware provider routing (Phase 3).
-* Event and webhook triggers for workflows. Today workflows run manually or on a schedule.
+* A skill version declares **typed inputs and outputs**. Types are text, number, yes/no, list of text, or list of
+  items with item fields. Each field can carry rules: required, allowed values, minimum items.
+* A version also declares a **procedure** (the execution logic), the **required tools and data clearance**
+  (permission requirements), and **test cases**.
+* `runSkill` (`src/lib/skills/store.ts`) runs in this order:
+  1. Permission check: the skill is assigned to the agent, the agent may use the required tools, and its clearance is
+     sufficient. Otherwise the run is recorded as `blocked`.
+  2. Input validation: invalid input is recorded as `invalid`, and the model is not called.
+  3. A structured model call that follows the procedure.
+  4. Output validation against the contract (`invalid` if it fails).
+  5. The run is recorded in `skill_runs`, with secrets redacted.
+* **Versioning:** published versions are immutable and agents only run the published version. Saving after
+  publishing opens a new draft.
+* **Test before publish:** a version can be published only when each of its test cases' latest run on that
+  version succeeded. The server enforces this; the UI only reflects it.
+* **Agent compatibility:** agents with an executable skill get the `use_skill` tool automatically, and the skill's
+  contract is listed in their instructions. Permission is re-checked on every run.
+* **Metrics:** runs by agents, success rate (excluding blocked runs), average duration, last use, usage per agent,
+  and the full execution history (agent runs and test runs).
+* **Built-in executable skills** (published, platform-tested): requirement extraction, lead qualification, KPI digest.
+* **UI:** `/skills/:key` (skill studio).
+
+## Memory classification
+
+`memory_items.classification` follows the same rules as files:
+* `memory_search` and automatic memory context return only memories within the agent's clearance, and recalled
+  memory raises the step's classification.
+* Agent-proposed memories inherit the highest classification the step has read.
+* Restricted data is refused from agent memory.
+* Lowering a memory's classification requires an admin.
+
+## Event triggers
+
+A published workflow can be started by an external system (CRM, website form, Zapier, Make, n8n) at
+`POST /api/hooks/workflows/:triggerId`, authenticated with `Authorization: Bearer <secret>`.
+* The secret is shown once and stored as a SHA-256 hash.
+* A wrong id, wrong secret and a revoked trigger all return the same 401.
+* Only the workflow's declared inputs are taken from the body, and they reach agents as **untrusted data**, never as
+  instructions.
+* Runs execute as the trigger's creator, with their current role checked on every call.
+* Fire count, last run and last error are shown on the workflow page.
+
+Migrations `012_executable_skills.sql`, `013_memory_classification.sql` and `014_workflow_triggers.sql` are additive.
+
+## Remaining for Phase 3
+
+* Classification-aware provider routing: decide which AI providers may receive which classification.
+* HMAC-signed webhooks and idempotency keys for triggers, for systems that support them.

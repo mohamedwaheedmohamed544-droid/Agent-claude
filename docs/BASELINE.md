@@ -94,12 +94,12 @@ Legend: ✅ exists · 🟡 partial · ❌ missing
 | §5 Intelligent onboarding, Company Operating Profile, Workforce Blueprint, approval, generation | ✅ | Built in Phase 1 — see `docs/ONBOARDING.md`. Proposals use a deterministic rules engine (no AI call needed). |
 | §6.1 Workforce Studio | 🟡 | Builder, versions, lifecycle, departments, supervisors exist. Suspension = deactivate. Per-agent model *provider* policy is missing. |
 | §6.2 Workflow Studio | ✅ | Phase 2: versioned workflows (agent / meeting / human-review steps, dependencies, conditions, retries, inputs), templates, live validation, flow preview, run history, schedules. See `docs/PHASE2.md`. |
-| §6.3 Skills system | 🟡 | Skills are instruction text + required tools + dependencies. Missing: I/O schemas, execution logic, validation, versioning, test-before-publish, metrics. |
+| §6.3 Skills system | ✅ | Phase 2: executable skills with typed I/O contracts, procedure, validation rules, required tools and clearance, versions, test-before-publish, execution history and metrics; 3 built-in executable skills. |
 | §6.4 Integrations hub | 🟡 | Google & Microsoft native OAuth plus generic webhook. Missing: universal API connectors, Make/n8n/Zapier, per-agent integration access policies, health monitoring. |
 | §6.5 Business Control Center | 🟡 | Dashboard, approvals, analytics (usage/cost), system health and audit exist; agent utilisation and security events are not surfaced. |
 | §7 Collaboration protocol | ✅ | Phase 2: every delegation and hand-off records purpose, expected output, data classification and the permission check; per-task trace; human escalation (ask_human). |
 | §8 Multi-provider AI | ❌ | Anthropic only, called directly from `llm.ts`. No adapter layer, router, provider allow-list or evaluation datasets. Fallback is same-provider only, so no cross-provider data leakage can occur today. |
-| §9.3 Data classification | 🟡 | Phase 2: files and deliverables classified; agent clearance enforced in tools, RAG context and hand-offs; outputs inherit. Not yet: memory items, provider routing by classification (Phase 3). |
+| §9.3 Data classification | 🟡 | Phase 2: files, deliverables and memory classified; agent clearance enforced in tools, RAG/memory context and hand-offs; outputs and memories inherit. Not yet: provider routing by classification (Phase 3). |
 | §9.4 Encryption & secrets | 🟡 | In transit: TLS (Vercel/Neon). At rest: provider-level (Neon) only, plus app-level encryption for OAuth tokens. Missing: key rotation for `NEXUS_ENCRYPTION_KEY` (no key versioning). |
 | §9.5 Identity | 🟡 | Missing: email verification, password reset, MFA, invitations with acceptance, session list/revocation, SSO. |
 | §9.8 Retention, export, deletion | ❌ | Only `api_request_logs` (30 days) and expired sessions are pruned. No workspace export, workspace deletion flow, or retention settings. |

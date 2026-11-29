@@ -1,6 +1,12 @@
 /** i18n strings for the Workflow Studio. */
 export const workflows = {
   en: {
+    "wf.triggers": "Triggers",
+    "wf.triggersHint": "Start this workflow when another system posts to a secret URL (CRM, website form, Zapier, Make, n8n).",
+    "wf.triggersNeedPublish": "Triggers start the published version — publish the workflow first.",
+    "wf.addTrigger": "Create webhook",
+    "wf.triggerCreated": "Copy the secret now — it is shown only once.",
+    "wf.triggerStats": "{n} runs",
     "nav.workflows": "Workflows",
     "wf.title": "Workflow Studio",
     "wf.subtitle": "Design repeatable work for your digital team: who does what, in which order, and where a person approves.",
@@ -71,6 +77,12 @@ export const workflows = {
     "wf.back": "All workflows",
   },
   ar: {
+    "wf.triggers": "المشغّلات",
+    "wf.triggersHint": "شغّل هذا المسار عندما يرسل نظام آخر طلبًا إلى رابط سري (CRM، نموذج الموقع، Zapier، Make، n8n).",
+    "wf.triggersNeedPublish": "المشغّلات تشغّل النسخة المنشورة — انشر المسار أولًا.",
+    "wf.addTrigger": "إنشاء Webhook",
+    "wf.triggerCreated": "انسخ المفتاح السري الآن — لن يظهر مرة أخرى.",
+    "wf.triggerStats": "{n} تشغيلات",
     "nav.workflows": "مسارات العمل",
     "wf.title": "استوديو مسارات العمل",
     "wf.subtitle": "صمّم أعمالًا متكررة لفريقك الرقمي: من يفعل ماذا، وبأي ترتيب، وأين يعتمد شخص.",

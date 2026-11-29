@@ -11,6 +11,7 @@ import { audit } from "../audit";
 import { ROLE_RANK, type Role } from "../auth/session";
 import { getWorkspaceSettings } from "../settings";
 import { canonicalJson } from "../security/crypto";
+import { wrapUntrusted } from "../security/untrusted";
 import { ensureWorkspaceSeeded, listAgentRecords } from "../agents/registry";
 import { createTaskFromPlan, kickTask } from "../orchestrator/engine";
 import type { Plan } from "../orchestrator/planner";
@@ -167,7 +168,11 @@ export async function setWorkflowStatus(p: { workspaceId: string; userId: string
  * Runs the current version. Published workflows can be run by any member; drafts only by admins (test runs).
  * The run is a normal task created by `userId`, so that person (or an admin) decides its approvals and reviews.
  */
-export async function runWorkflow(p: { workspaceId: string; userId: string; role: Role; id: string; inputs: unknown; trigger?: "manual" | "schedule"; ip?: string }): Promise<{ taskId: string }> {
+export async function runWorkflow(p: {
+  workspaceId: string; userId: string; role: Role; id: string; inputs: unknown; trigger?: "manual" | "schedule" | "webhook"; ip?: string;
+  /** Values from an external system: passed to agents as untrusted data, never as instructions. */
+  untrustedInputs?: boolean;
+}): Promise<{ taskId: string }> {
   if (!isMember(p.role)) throw forbidden("Viewers cannot run workflows");
   const wf = await getWorkflow(p.workspaceId, p.id);
   if (wf.status === "archived") throw conflict("This workflow is archived");
@@ -180,11 +185,11 @@ export async function runWorkflow(p: { workspaceId: string; userId: string; role
   for (const inp of v.definition.inputs) {
     const val = (raw[inp.key] ?? "").trim();
     if (inp.required && !val) throw badRequest(`"${inp.label}" is required`);
-    values[inp.key] = val;
+    values[inp.key] = val && p.untrustedInputs ? wrapUntrusted(`input:${inp.key}`, val) : val;
   }
   const plan: Plan = {
     mode: v.definition.steps.length > 1 ? "multi" : "single",
-    title: `${wf.name}${Object.values(values).filter(Boolean).length ? ` — ${Object.values(values).filter(Boolean).join(", ")}` : ""}`.slice(0, 200),
+    title: `${wf.name}${Object.values(raw).filter(Boolean).length ? ` — ${v.definition.inputs.map((i) => (raw[i.key] ?? "").trim()).filter(Boolean).join(", ")}` : ""}`.slice(0, 200),
     reply: null,
     steps: v.definition.steps.map((s) => ({
       key: s.key, kind: s.kind, agent: s.kind === "agent" ? s.agent! : "orchestrator", participants: s.kind === "meeting" ? s.participants : [],

@@ -7,6 +7,7 @@ import { api } from "@/lib/client/api";
 import { useApi, timeAgo } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
 import { Alert, Badge, Button, Card, CardHeader, Dialog, ErrorState, Field, Input, LoadingBlock, Select, StatusBadge, Textarea, cx } from "@/components/ui";
+import { TriggersCard } from "./triggers-card";
 import { layers, type WorkflowDefinition, type WorkflowRecord, type WorkflowStep } from "@/lib/workflows/schema";
 
 interface AgentLite { slug: string; nameAr: string; nameEn: string; roleTitle: string; isOrchestrator: boolean; relationships: { canJoinMeetings: boolean } }
@@ -212,6 +213,7 @@ export function WorkflowEditor({ id }: { id: string }) {
         </section>
 
         <aside className="space-y-5">
+          {admin && <TriggersCard workflowId={wf.id} published={wf.status === "published"} inputs={wf.definition.inputs} />}
           <Card>
             <CardHeader title={t("wf.inputs")} description={t("wf.inputsHint")} />
             <div className="space-y-2 px-5 pb-5">

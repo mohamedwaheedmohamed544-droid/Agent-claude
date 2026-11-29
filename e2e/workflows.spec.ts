@@ -147,3 +147,33 @@ test("skill studio: design a contract, test it, publish it — publishing is blo
   await expect(page.getByText("Published v1")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save draft" })).toHaveCount(0);
 });
+
+test("webhook trigger: an external system starts a published workflow with a secret; wrong secrets are refused", async ({ page, playwright, baseURL }) => {
+  test.setTimeout(120_000);
+  await signup(page, "Hook Owner");
+  const wf = await (await page.request.post("/api/workflows", { data: { name: "Lead intake", definition: {
+    inputs: [{ key: "company", label: "Company", required: true }],
+    steps: [{ key: "research", agent: "research", title: "Research {{input.company}}", instruction: "Research {{input.company}} and summarise" }],
+  } } })).json();
+  await page.request.post(`/api/workflows/${wf.workflow.id}/status`, { data: { status: "published" } });
+  await page.goto(`/workflows/${wf.workflow.id}`);
+  const card = page.getByTestId("wf-triggers");
+  await card.getByRole("button", { name: "Create webhook" }).click();
+  const secretBox = page.getByTestId("wf-trigger-secret");
+  await expect(secretBox).toContainText("shown only once");
+  const url = await secretBox.getByLabel("Webhook URL").inputValue();
+  const secret = await secretBox.getByLabel("Webhook secret").inputValue();
+
+  // A different client with no session — like a CRM or a form backend.
+  const external = await playwright.request.newContext({ baseURL });
+  expect((await external.post(url, { headers: { authorization: "Bearer nxh_wrong" }, data: { company: "ACME" } })).status()).toBe(401);
+  const ok = await external.post(url, { headers: { authorization: `Bearer ${secret}` }, data: { inputs: { company: "Najd Logistics" } } });
+  expect(ok.status(), await ok.text()).toBe(202);
+  const { taskId } = await ok.json();
+  await external.dispose();
+  const done = await waitForTask(page.request, taskId, ["completed", "failed"], 60_000);
+  expect(done.task.status).toBe("completed");
+  expect(done.task.title).toContain("Najd Logistics");
+  await page.reload();
+  await expect(page.getByTestId("wf-triggers")).toContainText("1 runs");
+});
