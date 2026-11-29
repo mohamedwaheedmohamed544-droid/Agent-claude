@@ -6,6 +6,7 @@ import { pruneRateLimits } from "@/lib/security/rate-limit";
 import { runDueSchedules } from "@/lib/schedules/store";
 import { checkIntegrationHealth } from "@/lib/integrations/health";
 import { applyRetention, purgeDueWorkspaces } from "@/lib/data-lifecycle";
+import { pruneCache } from "@/lib/optimizer/cache";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -27,6 +28,7 @@ export async function GET(req: NextRequest) {
   const integrationsChecked = await checkIntegrationHealth(20).catch(() => []);
   const workspacesDeleted = await purgeDueWorkspaces(5).catch((e) => { console.error("[cron] workspace purge failed", e.message); return []; });
   const retention = await applyRetention().catch((e) => { console.error("[cron] retention failed", e.message); return null; });
+  await pruneCache().catch(() => {});
   await pruneRateLimits();
   await query("DELETE FROM sessions WHERE expires_at < now()");
   await query("DELETE FROM oauth_states WHERE expires_at < now()");

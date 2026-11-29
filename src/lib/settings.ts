@@ -49,6 +49,11 @@ export const WorkspaceSettingsSchema = z.object({
     tasksDays: z.number().int().refine((n) => n === 0 || (n >= 30 && n <= 3650), "0 or 30–3650 days").default(0),
     auditDays: z.number().int().refine((n) => n === 0 || (n >= 365 && n <= 3650), "0 or 365–3650 days").default(0),
   }).default({ conversationsDays: 0, tasksDays: 0, auditDays: 0 }),
+  /**
+   * Self-optimizing runtime: "auto" learns from outcomes and acts (cheaper tier when proven, escalation on failure,
+   * reuse of identical decisions, context compaction); "observe" records outcomes only; "off" disables it.
+   */
+  optimizer: z.object({ mode: z.enum(["auto", "observe", "off"]).default("auto") }).default({ mode: "auto" }),
   /** Agent-proposed memories need user approval unless this is true. */
   autoApproveAgentMemories: z.boolean().default(false),
   /**

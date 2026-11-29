@@ -2,12 +2,16 @@ import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import type Anthropic from "@anthropic-ai/sdk";
 import { query } from "../db";
 import { chat, type ChatMessage } from "../ai/llm";
-import { truncateToTokens } from "../ai/models";
+import { truncateToTokens, type ModelTier } from "../ai/models";
+import { getWorkspaceSettings } from "../settings";
+import { AppError } from "../errors";
+import { chooseTier, logEvent, recordOutcome } from "../optimizer/policy";
+import { compactHistory } from "../optimizer/compaction";
 import { searchKnowledge } from "../knowledge/search";
 import { searchMemory } from "../memory/store";
 import { wrapUntrusted } from "../security/untrusted";
 import { redactSecrets } from "../security/crypto";
-import { executeTool, ApprovalRequiredError } from "../tools/executor";
+import { executeTool, ApprovalRequiredError, EmergencyStopError } from "../tools/executor";
 import { toolSpecs } from "../tools/registry";
 import type { AgentConfig } from "./store";
 import { emitEvent } from "../office/events";
@@ -48,11 +52,21 @@ export interface Checkpoint {
   toolCalls: Array<{ name: string; status: string }>;
   /** Highest classification of workspace data this step has read so far. */
   classification?: string;
+  /** Self-optimizing runtime: tier chosen for the current attempt and what it has cost so far. */
+  tier?: ModelTier;
+  explored?: boolean;
+  attemptCostUsd?: number;
+  attemptTokens?: number;
+  /** Set when the previous attempt failed on quality, so the retry escalates. */
+  lastAttemptFailed?: boolean;
+  /** Tokens removed from the history by compaction, and tokens not resent because of it (cumulative). */
+  compactedTokens?: number;
+  compactionSavedTokens?: number;
 }
 
 export interface StepResult {
   output: string;
-  meta: { sources: Source[]; artifacts: ArtifactRef[]; toolCalls: Checkpoint["toolCalls"]; model?: string; classification?: string };
+  meta: { sources: Source[]; artifacts: ArtifactRef[]; toolCalls: Checkpoint["toolCalls"]; model?: string; classification?: string; tier?: ModelTier };
 }
 
 async function saveCheckpoint(stepId: string, cp: Checkpoint) {
@@ -133,6 +147,49 @@ function harvest(cp: Checkpoint, name: string, output: unknown) {
  */
 export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoint: Checkpoint | null): Promise<StepResult> {
   const cp: Checkpoint = checkpoint?.v === 2 ? checkpoint : await buildInitialCheckpoint(agent, s);
+  const settings = await getWorkspaceSettings(s.workspaceId);
+  const optimizing = settings.optimizer.mode !== "off";
+  // Choose the tier once per attempt (a resume after an approval keeps it); a retry after a quality failure escalates.
+  const retry = Boolean(cp.lastAttemptFailed);
+  if (!cp.tier || retry) {
+    const d = await chooseTier({ workspaceId: s.workspaceId, settings, agentSlug: agent.slug, configured: agent.tier, pinnedModel: Boolean(agent.modelOverride),
+      stepId: s.stepId, retryAfterFailure: retry, previousTier: cp.tier ?? null });
+    Object.assign(cp, { tier: d.tier, explored: d.explored, lastAttemptFailed: false, attemptCostUsd: 0, attemptTokens: 0 });
+    await saveCheckpoint(s.stepId, cp);
+  }
+  const outcome = (success: boolean) => recordOutcome({ workspaceId: s.workspaceId, stepId: s.stepId, agentSlug: agent.slug, tier: cp.tier!, configured: agent.tier,
+    success, costUsd: cp.attemptCostUsd ?? 0, tokens: cp.attemptTokens ?? 0, explored: Boolean(cp.explored) });
+  try {
+    const result = await executeStep(agent, s, cp, optimizing);
+    await outcome(true);
+    if ((cp.compactionSavedTokens ?? 0) > 0) {
+      await logEvent(s.workspaceId, "compaction", { agentSlug: agent.slug, purpose: "agent_step", tokensSaved: cp.compactionSavedTokens, detail: { stepId: s.stepId, removedTokens: cp.compactedTokens } });
+    }
+    return { ...result, meta: { ...result.meta, tier: cp.tier } };
+  } catch (e) {
+    // Only quality failures teach the policy; approvals, stops, budgets and provider outages say nothing about the tier.
+    const quality = !(e instanceof ApprovalRequiredError) && !(e instanceof EmergencyStopError) && (!(e instanceof AppError) || e.code === "invalid_model_output");
+    if (quality) {
+      await outcome(false);
+      cp.lastAttemptFailed = true;
+      await saveCheckpoint(s.stepId, cp);
+    }
+    throw e;
+  }
+}
+
+async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, optimizing: boolean): Promise<StepResult> {
+  /** Trims old tool results once the history is large; counts tokens not resent on this call. */
+  const compact = () => {
+    if (!optimizing) return;
+    const removed = compactHistory(cp.messages);
+    if (removed) cp.compactedTokens = (cp.compactedTokens ?? 0) + removed;
+    cp.compactionSavedTokens = (cp.compactionSavedTokens ?? 0) + (cp.compactedTokens ?? 0);
+  };
+  const spent = (r: { usage: { promptTokens: number; completionTokens: number; costUsd: number } }) => {
+    cp.attemptCostUsd = (cp.attemptCostUsd ?? 0) + r.usage.costUsd;
+    cp.attemptTokens = (cp.attemptTokens ?? 0) + r.usage.promptTokens + r.usage.completionTokens;
+  };
   const tools = toolSpecs(agent.allowedTools);
   const toolCtx = { workspaceId: s.workspaceId, userId: s.userId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, conversationId: s.conversationId,
     allowedIntegrations: agent.permissions.integrations ?? null };
@@ -187,12 +244,14 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
 
   while (cp.rounds < MAX_ROUNDS) {
     cp.rounds++;
+    compact();
     const res = await chat({
-      system: cp.system, messages: cp.messages, tools, tier: agent.tier, modelOverride: agent.modelOverride,
+      system: cp.system, messages: cp.messages, tools, tier: cp.tier ?? agent.tier, modelOverride: agent.modelOverride,
       provider: agent.provider, classification: cp.classification ?? "internal",
       ctx: { ...callCtx, purpose: "agent_step" },
     });
     lastModel = res.model;
+    spent(res);
     cp.messages.push({ role: "assistant", content: res.assistantContent as unknown as Anthropic.Beta.BetaContentBlockParam[] });
     await saveCheckpoint(s.stepId, cp);
     if (res.toolCalls.length) {
@@ -206,11 +265,13 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
 
   // Round limit reached: ask for the final answer without tools (appended, never rewritten).
   cp.messages.push({ role: "user", content: "Tool budget exhausted. Provide your final result now based on what you have." });
+  compact();
   const final = await chat({
-    system: cp.system, messages: cp.messages, tier: agent.tier, modelOverride: agent.modelOverride,
+    system: cp.system, messages: cp.messages, tier: cp.tier ?? agent.tier, modelOverride: agent.modelOverride,
     provider: agent.provider, classification: cp.classification ?? "internal",
     ctx: { ...callCtx, purpose: "agent_step_final" },
   });
+  spent(final);
   const output = redactSecrets((final.content ?? "").trim());
   if (!output) throw new Error("Agent returned an empty result");
   return { output, meta: { sources: cp.sources, artifacts: cp.artifacts, toolCalls: cp.toolCalls, model: final.model, classification: cp.classification ?? "internal" } };

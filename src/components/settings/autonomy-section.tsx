@@ -57,6 +57,12 @@ export function AutonomySection({ data, onSaved }: { data: SettingsResponse; onS
             <Switch checked={s.autoApproveAgentMemories} disabled={!admin || busy === "mem"} label={t("settings.autonomy.memories")}
               onChange={(v) => void patch({ autoApproveAgentMemories: v }, "mem")} />
           </SettingRow>
+          <SettingRow title={t("optimizer.setting")} description={t("optimizer.settingDesc")}>
+            <Select value={s.optimizer?.mode ?? "auto"} disabled={!admin || busy === "opt"} aria-label={t("optimizer.setting")} className="w-44"
+              onChange={(e) => void patch({ optimizer: { mode: e.target.value as "auto" | "observe" | "off" } }, "opt")}>
+              {(["auto", "observe", "off"] as const).map((m) => <option key={m} value={m}>{t(`optimizer.mode.${m}`)}</option>)}
+            </Select>
+          </SettingRow>
           <SettingRow title={t("settings.autonomy.parallel")} description={t("settings.autonomy.parallelDesc")}>
             <Select value={parallel} onChange={(e) => setParallel(e.target.value)} disabled={!admin} aria-label={t("settings.autonomy.parallel")} className="w-28">
               {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}

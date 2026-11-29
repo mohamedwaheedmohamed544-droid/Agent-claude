@@ -26,7 +26,7 @@ export const EXPORTED: Record<string, { omit?: string[]; base64?: string[] }> = 
   agents: {}, approvals: {}, audit_logs: {}, budget_alerts: {}, company_profiles: {}, conversations: {}, departments: {},
   generated_artifacts: { base64: ["content_bytes"] },
   integrations: { omit: ["encrypted_tokens"] },
-  learning_consents: {}, output_feedback: {},
+  learning_consents: {}, output_feedback: {}, optimizer_observations: {}, optimizer_events: {},
   knowledge_bases: {},
   knowledge_files: { base64: ["content"] },
   meeting_messages: {}, meetings: {},
@@ -46,6 +46,7 @@ export const NOT_EXPORTED: Record<string, string> = {
   document_chunks: "derived from knowledge_files (re-created by processing)",
   embeddings: "derived vectors (re-created by processing)",
   agent_presence: "transient live state of the virtual office",
+  llm_cache: "derived, expiring cache of internal model decisions",
   workspace_members: "exported separately as `members` (name, email, role)",
 };
 

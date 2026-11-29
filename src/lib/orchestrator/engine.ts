@@ -146,6 +146,7 @@ async function evaluateCondition(task: TaskRow, step: StepRow, deps: StepRow[]):
       schema: { type: "object", additionalProperties: false, required: ["proceed", "reason"], properties: { proceed: { type: "boolean" }, reason: { type: "string" } } },
     },
     tier: "fast",
+    cache: true,
     ctx: { workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, agentSlug: "orchestrator", purpose: "condition" },
   });
   return data;

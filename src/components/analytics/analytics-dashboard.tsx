@@ -9,6 +9,7 @@ import { BarChart, BreakdownBar, Meter, OutcomeBar, STATUS_COLOR, type BarDatum 
 import { successRate, tOr, useFormat } from "./format";
 import { SystemHealth } from "./system-health";
 import { AgentQualityCard } from "./agent-quality";
+import { OptimizerCard } from "./optimizer-card";
 
 interface AnalyticsData {
   days: number;
@@ -145,6 +146,7 @@ export function AnalyticsDashboard() {
           <AgentsCard data={data} />
           <ToolsCard data={data} />
           <AgentQualityCard />
+          <OptimizerCard />
           <ApiCard data={data} />
         </div>
       )}

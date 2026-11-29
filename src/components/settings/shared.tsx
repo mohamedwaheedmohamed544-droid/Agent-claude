@@ -20,6 +20,7 @@ export interface WorkspaceSettings {
   autoApproveAgentMemories: boolean;
   ai: AiPolicy;
   retention: { conversationsDays: number; tasksDays: number; auditDays: number };
+  optimizer: { mode: "auto" | "observe" | "off" };
 }
 
 type Level = "public" | "internal" | "confidential" | "restricted";

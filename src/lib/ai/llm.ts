@@ -7,6 +7,8 @@ import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } f
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
 import { enforceBudgets } from "../budgets";
+import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cachePut } from "../optimizer/cache";
+import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
@@ -36,6 +38,8 @@ export interface ChatRequest {
   classification?: string | null;
   /** Use only the router's first choice (evaluations: results must be attributable to one model). */
   noFallback?: boolean;
+  /** Allow reuse of a cached answer for deterministic internal decisions (see optimizer/cache CACHEABLE). */
+  cache?: boolean;
   maxTokens?: number;
   ctx: CallContext;
 }
@@ -57,6 +61,10 @@ export interface ChatResult {
   usage: { promptTokens: number; completionTokens: number; costUsd: number };
   usedFallback: boolean;
   provider: ProviderId;
+  /** Served from the runtime cache (no model call). */
+  cached?: boolean;
+  /** Present when the answer is cacheable, so a caller that finds it invalid can drop it. */
+  cacheKey?: string;
 }
 
 export function isMockMode(): boolean {
@@ -133,7 +141,38 @@ function usageOf(u: Anthropic.Beta.BetaUsage | undefined) {
  * that provider, availability errors move to the next candidate, and a fallback never leaves the approved list.
  * Every attempt is recorded with provider, model, routing reason and fallback origin.
  */
+/**
+ * Model call with runtime reuse: deterministic internal decisions (planning, step conditions) whose inputs are
+ * identical are served from the workspace's cache instead of calling a model again. Everything else goes straight
+ * to the routed model call.
+ */
 export async function chat(req: ChatRequest): Promise<ChatResult> {
+  const ttl = req.cache && !req.tools?.length ? CACHEABLE[req.ctx.purpose] : undefined;
+  if (!ttl) return callModel(req);
+  const settings = await getWorkspaceSettings(req.ctx.workspaceId);
+  if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  if (settings.optimizer.mode === "off") return callModel(req);
+  const tier = req.tier ?? "standard";
+  const key = cacheKey({ purpose: req.ctx.purpose, tier, system: req.system, messages: req.messages, jsonSchema: req.jsonSchema });
+  const hit = await cacheGet(req.ctx.workspaceId, key);
+  if (hit) {
+    await recordUsage(req.ctx, `cache:${hit.model}`, 0, 0, 0, true, undefined, 0, { provider: hit.provider as ProviderId, reason: "reused an identical earlier decision (runtime cache)" });
+    await logEvent(req.ctx.workspaceId, "cache_hit", { agentSlug: req.ctx.agentSlug, purpose: req.ctx.purpose, tokensSaved: hit.promptTokens + hit.completionTokens, usdSaved: hit.costUsd });
+    return {
+      content: hit.content, toolCalls: [], stopReason: "end_turn", model: hit.model, provider: hit.provider as ProviderId,
+      assistantContent: (hit.content ? [{ type: "text", text: hit.content, citations: null }] : []) as unknown as AssistantContent,
+      usage: { promptTokens: 0, completionTokens: 0, costUsd: 0 }, usedFallback: false, cached: true, cacheKey: key,
+    };
+  }
+  const res = await callModel(req);
+  if (res.stopReason !== "refusal" && res.content) {
+    await cachePut(req.ctx.workspaceId, key, req.ctx.purpose, { content: res.content, model: res.model, provider: res.provider,
+      promptTokens: res.usage.promptTokens, completionTokens: res.usage.completionTokens, costUsd: res.usage.costUsd, classification: req.classification });
+  }
+  return { ...res, cacheKey: key };
+}
+
+async function callModel(req: ChatRequest): Promise<ChatResult> {
   const settings = await getWorkspaceSettings(req.ctx.workspaceId);
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
@@ -213,6 +252,7 @@ export async function chatJson<T>(req: ChatRequest & { jsonSchema: NonNullable<C
   try {
     return { data: JSON.parse(result.content ?? "") as T, result };
   } catch {
+    if (result.cacheKey) await cacheDrop(req.ctx.workspaceId, result.cacheKey);
     throw new AppError(502, "invalid_model_output", "The model returned malformed structured output");
   }
 }

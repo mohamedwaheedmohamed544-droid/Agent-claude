@@ -1,4 +1,5 @@
 import { chatJson, type ChatMessage } from "../ai/llm";
+import { cacheDrop } from "../optimizer/cache";
 import { buildOrchestratorPrompt, type RosterEntry } from "../agents/definitions";
 import { wrapUntrusted } from "../security/untrusted";
 
@@ -130,16 +131,18 @@ export async function planRequest(input: PlanInput): Promise<Plan> {
 
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { data } = await chatJson<Plan>({
+    const { data, result } = await chatJson<Plan>({
       system: buildOrchestratorPrompt(input.roster),
       messages: lastErr ? [...messages, { role: "user", content: `Your previous plan was invalid: ${lastErr.message}. Return a corrected plan.` }] : messages,
       jsonSchema: { name: "task_plan", schema: planSchema(input.roster.map((r) => r.slug)) as unknown as Record<string, unknown> },
       tier: "standard",
+      cache: attempt === 0, // identical requests with the same roster reuse the plan; a corrected plan is never cached
       ctx: { workspaceId: input.workspaceId, userId: input.userId, agentSlug: "orchestrator", purpose: "planning" },
     });
     try {
       return validatePlan(data, input.roster.map((r) => r.slug), input.roster.filter((r) => r.canJoinMeetings).map((r) => r.slug));
     } catch (e) {
+      if (result.cacheKey) await cacheDrop(input.workspaceId, result.cacheKey);
       lastErr = e as Error;
     }
   }
