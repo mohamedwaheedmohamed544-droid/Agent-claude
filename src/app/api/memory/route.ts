@@ -21,12 +21,13 @@ const Create = z.object({
   scope: z.enum(["user", "workspace"]),
   kind: z.enum(["preference", "fact", "decision", "context", "workflow", "note"]).optional(),
   importance: z.number().min(0).max(1).optional(),
+  classification: z.enum(["public", "internal", "confidential", "restricted"]).optional(),
 });
 
 export const POST = workspaceRoute(async ({ req, workspaceId, user, role }) => {
   const b = Create.parse(await readJson(req));
   if (b.scope === "workspace" && !hasRole(role, "member")) throw forbidden();
-  const m = await addMemory({ workspaceId, scope: b.scope, kind: b.kind, content: b.content, source: "user", userId: user.id, importance: b.importance, createdBy: user.id });
+  const m = await addMemory({ workspaceId, scope: b.scope, kind: b.kind, content: b.content, source: "user", userId: user.id, importance: b.importance, createdBy: user.id, classification: b.classification });
   await audit({ workspaceId, userId: user.id, actorType: "user", action: "memory.created", targetType: "memory", targetId: m.id, metadata: { scope: b.scope } });
   return { memory: m };
 });

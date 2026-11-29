@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readJson, workspaceRoute } from "@/lib/api";
+import { hasRole, readJson, workspaceRoute } from "@/lib/api";
 import { audit } from "@/lib/audit";
 import { notFound } from "@/lib/errors";
 import { deleteMemory, updateMemory } from "@/lib/memory/store";
@@ -10,13 +10,14 @@ const Patch = z.object({
   status: z.enum(["active", "archived"]).optional(),
   importance: z.number().min(0).max(1).optional(),
   kind: z.enum(["preference", "fact", "decision", "context", "workflow", "note"]).optional(),
+  classification: z.enum(["public", "internal", "confidential", "restricted"]).optional(),
 });
 
-export const PATCH = workspaceRoute(async ({ req, workspaceId, user, params }) => {
+export const PATCH = workspaceRoute(async ({ req, workspaceId, user, role, params }) => {
   const p = Patch.parse(await readJson(req));
-  const m = await updateMemory(workspaceId, user.id, params.id, p);
+  const m = await updateMemory(workspaceId, user.id, params.id, p, { canLower: hasRole(role, "admin") });
   if (!m) throw notFound("Memory not found");
-  const action = p.status === "active" ? "memory.approved" : p.status === "archived" ? "memory.archived" : "memory.updated";
+  const action = p.status === "active" ? "memory.approved" : p.status === "archived" ? "memory.archived" : p.classification ? "memory.classified" : "memory.updated";
   await audit({ workspaceId, userId: user.id, actorType: "user", action, targetType: "memory", targetId: params.id });
   return { memory: m };
 });

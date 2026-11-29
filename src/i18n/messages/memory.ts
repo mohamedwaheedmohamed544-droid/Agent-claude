@@ -1,6 +1,7 @@
 /** i18n strings for the "memory" area. Keys are prefixed with "memory.". Keep en and ar in sync. */
 export const memory = {
   en: {
+    "memory.classification": "Classification",
     "memory.subtitle": "What Nexus remembers about you and your workspace — preferences, facts, decisions and workflows that shape every agent's work.",
     "memory.add": "Add memory",
     "memory.explain.retrieval": "Relevant memories are retrieved by meaning (semantic search) and added to an agent's context when they help with the current request. Higher importance ranks a memory higher.",
@@ -62,6 +63,7 @@ export const memory = {
     "memory.rejectedByServer": "The memory was not saved",
   } as Record<string, string>,
   ar: {
+    "memory.classification": "التصنيف",
     "memory.subtitle": "ما يتذكره نيكسس عنك وعن مساحة عملك — التفضيلات والحقائق والقرارات وطرق العمل التي توجّه عمل كل وكيل.",
     "memory.add": "إضافة ذاكرة",
     "memory.explain.retrieval": "تُسترجَع الذكريات ذات الصلة بحسب المعنى (بحث دلالي) وتُضاف إلى سياق الوكيل عندما تفيد في الطلب الحالي. وكلما ارتفعت الأهمية تقدّم ترتيب الذاكرة.",

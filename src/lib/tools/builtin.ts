@@ -3,13 +3,13 @@ import ExcelJS from "exceljs";
 import { query, queryOne } from "../db";
 import { webSearch } from "../ai/llm";
 import { searchKnowledge } from "../knowledge/search";
-import { addMemory, searchMemory } from "../memory/store";
+import { addMemory, searchMemory, stepLevel } from "../memory/store";
 import { markdownToDocx, rowsToXlsx, saveArtifact } from "../artifacts";
 import { htmlToText, safeFetch } from "../security/net";
 import { parseCsv } from "../knowledge/parsers";
 import { getWorkspaceSettings } from "../settings";
 import { defineTool, ToolUserError, type ToolContext, type ToolDefinition } from "./types";
-import { DEFAULT_CLEARANCE, allowedLevels, permits } from "../security/classification";
+import { DEFAULT_CLEARANCE, allowedLevels, maxLevel, permits } from "../security/classification";
 import { audit } from "../audit";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "must be a UUID");
@@ -43,10 +43,10 @@ const memorySearch = defineTool({
   output: { memories: "Array<{ kind, scope, content }>" },
   requiredPermissions: ["memory:read"],
   handler: async (i, ctx) => {
-    const items = await searchMemory(ctx.workspaceId, ctx.userId, i.query, {
+    const items = await searchMemory(ctx.workspaceId, ctx.userId, i.query, { clearance: ctx.dataClearance ?? DEFAULT_CLEARANCE,
       limit: i.limit ?? 5, taskId: ctx.taskId, agentSlug: ctx.agentSlug, includeOtherAgents: ctx.memoryAccess === "shared",
     });
-    return { memories: items.map((m) => ({ kind: m.kind, scope: m.scope, content: m.content })) };
+    return { memories: items.map((m) => ({ kind: m.kind, scope: m.scope, classification: m.classification, content: m.content })), classification: maxLevel(...items.map((m) => m.classification)) };
   },
 });
 
@@ -347,6 +347,7 @@ const proposeMemory = defineTool({
     content: z.string().min(5).max(1000),
     kind: z.enum(["preference", "fact", "decision", "context", "workflow"]),
     scope: z.enum(["user", "workspace", "agent"]).describe("agent = your own private memory"),
+    classification: z.enum(["internal", "confidential"]).optional().describe("Raise to confidential for sensitive business information"),
   }),
   output: { id: "uuid", status: "proposed|active" },
   requiredPermissions: ["memory:write"],
@@ -355,6 +356,8 @@ const proposeMemory = defineTool({
     const m = await addMemory({
       workspaceId: ctx.workspaceId, scope: i.scope, kind: i.kind, content: i.content, source: "agent",
       status: settings.autoApproveAgentMemories || i.scope === "agent" ? "active" : "proposed", userId: ctx.userId, importance: 0.5, agentSlug: ctx.agentSlug,
+      // A memory derived from what the step read can never be classified lower than that data.
+      classification: maxLevel(i.classification, await stepLevel(ctx.stepId)),
     });
     return { id: m.id, status: m.status };
   },

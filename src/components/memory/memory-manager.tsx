@@ -17,8 +17,9 @@ type Kind = (typeof KINDS)[number];
 
 interface Memory {
   id: string; scope: Scope; kind: Kind; content: string; source: "user" | "agent" | "system"; status: Status;
-  importance: number; userId: string | null; taskId: string | null; createdAt: string; updatedAt: string;
+  importance: number; userId: string | null; taskId: string | null; createdAt: string; updatedAt: string; classification?: string;
 }
+const LEVEL_TONE = { public: "neutral", internal: "info", confidential: "warning", restricted: "danger" } as const;
 
 const MAX = 4000;
 
@@ -189,6 +190,11 @@ function MemoryRow({ m, canWrite, onChanged, onRemoved, onNotice }: {
           <Badge>{t(`memory.kind.${m.kind}`)}</Badge>
           <Badge tone={sourceTone}>{t(`memory.source.${m.source}`)}</Badge>
           {m.status === "proposed" && <Badge tone="warning" dot>{t("status.proposed")}</Badge>}
+          <Select aria-label={t("memory.classification")} value={m.classification ?? "internal"} disabled={busy !== null}
+            className={cx("h-7 w-32 text-[12px]", m.classification === "restricted" ? "text-danger" : m.classification === "confidential" ? "text-warning" : "text-info")}
+            onChange={(e) => void patch({ classification: e.target.value }, "classify", t("memory.updated"))}>
+            {(Object.keys(LEVEL_TONE) as Array<keyof typeof LEVEL_TONE>).map((l) => <option key={l} value={l}>{t(`classification.${l}`)}</option>)}
+          </Select>
           <span className="ms-auto text-[12px] text-fg-3" title={f.date(m.updatedAt)}>{t("memory.updatedAgo", { time: timeAgo(m.updatedAt, t) })}</span>
         </div>
 

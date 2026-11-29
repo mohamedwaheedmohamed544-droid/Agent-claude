@@ -102,3 +102,35 @@ describe("classification flows through collaboration", () => {
     expect(delegation).toEqual({ purpose: "Write the brief", data_classification: "confidential", permission: { allowed: true, clearance: "confidential", level: "confidential" } });
   });
 });
+
+describe("memory classification", () => {
+  it("agents only recall memory within clearance; restricted data never enters agent memory; proposals inherit the step's level", async () => {
+    const { addMemory, updateMemory } = await import("@/lib/memory/store");
+    const { handleChatMessage } = await import("@/lib/orchestrator/chat");
+    const u = await makeUser("Mem Class");
+    await addMemory({ workspaceId: u.workspaceId, scope: "workspace", kind: "fact", content: "Zanzibarcorp margin target is 31 percent", source: "user", classification: "confidential", createdBy: u.userId });
+    await addMemory({ workspaceId: u.workspaceId, scope: "workspace", kind: "fact", content: "Zanzibarcorp prefers Arabic reports", source: "user", createdBy: u.userId });
+    await expect(addMemory({ workspaceId: u.workspaceId, scope: "workspace", content: "Founder national ID 1234567890", source: "agent", classification: "restricted" }))
+      .rejects.toThrow(/never stored in agent memory/);
+
+    const ctx = ctxFor(u.workspaceId, u.userId);
+    const asInternal = await executeTool("memory_search", { query: "Zanzibarcorp" }, ctx, ["memory_search"], { dataClearance: "internal" });
+    const contents = (out(asInternal) as { memories: Array<{ content: string }> }).memories.map((m) => m.content);
+    expect(contents).toEqual(["Zanzibarcorp prefers Arabic reports"]);
+    const asDefault = await executeTool("memory_search", { query: "Zanzibarcorp" }, ctx, ["memory_search"], {});
+    expect((out(asDefault) as { classification: string }).classification).toBe("confidential");
+
+    // A memory proposed by a step that has read confidential data is stored as confidential.
+    const r = await handleChatMessage({ workspaceId: u.workspaceId, userId: u.userId, locale: "en", text: "Analyse our KPI data trends" });
+    const step = await queryOne<{ id: string }>("SELECT id FROM task_steps WHERE task_id=$1", [r.taskId]);
+    await query(`UPDATE task_steps SET checkpoint='{"classification":"confidential"}'::jsonb WHERE id=$1`, [step!.id]);
+    const proposed = await executeTool("propose_memory", { content: "Margins are under pressure this quarter", kind: "fact", scope: "workspace" },
+      { ...ctx, taskId: r.taskId!, stepId: step!.id }, ["propose_memory"], {});
+    const id = (out(proposed) as { id: string }).id;
+    expect((await queryOne<{ classification: string }>("SELECT classification FROM memory_items WHERE id=$1", [id]))!.classification).toBe("confidential");
+
+    // Lowering a memory's classification needs an admin.
+    await expect(updateMemory(u.workspaceId, u.userId, id, { classification: "internal" })).rejects.toMatchObject({ status: 403 });
+    expect((await updateMemory(u.workspaceId, u.userId, id, { classification: "internal" }, { canLower: true }))!.classification).toBe("internal");
+  });
+});

@@ -2,6 +2,7 @@ import { query, queryOne, toVector } from "../db";
 import { embed } from "../ai/llm";
 import { badRequest } from "../errors";
 import { containsSecret } from "../security/crypto";
+import { allowedLevels, isLevel, maxLevel, rank } from "../security/classification";
 
 export type MemoryScope = "user" | "workspace" | "task" | "agent";
 export type MemoryKind = "preference" | "fact" | "decision" | "context" | "workflow" | "note";
@@ -18,11 +19,13 @@ export interface MemoryItem {
   taskId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Data classification; agents only retrieve memory within their clearance. */
+  classification: string;
   score?: number;
 }
 
 const COLS = `id, scope, kind, content, source, status, importance, user_id AS "userId", task_id AS "taskId",
-  created_at AS "createdAt", updated_at AS "updatedAt"`;
+  created_at AS "createdAt", updated_at AS "updatedAt", classification`;
 
 export interface NewMemory {
   workspaceId: string;
@@ -36,6 +39,7 @@ export interface NewMemory {
   taskId?: string | null;
   agentSlug?: string | null;
   createdBy?: string | null;
+  classification?: string | null;
 }
 
 /** Memory never stores secrets: content that looks like a credential is rejected. */
@@ -47,6 +51,8 @@ export async function addMemory(m: NewMemory): Promise<MemoryItem> {
   if (m.scope === "user" && !m.userId) throw badRequest("User-scoped memory requires a user");
   if (m.scope === "task" && !m.taskId) throw badRequest("Task-scoped memory requires a task");
   if (m.scope === "agent" && !m.agentSlug) throw badRequest("Agent-scoped memory requires an agent");
+  const classification = isLevel(m.classification) ? m.classification : "internal";
+  if (m.source === "agent" && classification === "restricted") throw badRequest("Restricted data is never stored in agent memory");
 
   let vector: string | null = null;
   let model: string | null = null;
@@ -58,10 +64,10 @@ export async function addMemory(m: NewMemory): Promise<MemoryItem> {
     console.warn("[memory] embedding unavailable, storing without vector:", (e as Error).message);
   }
   const row = await queryOne<MemoryItem>(
-    `INSERT INTO memory_items(workspace_id, user_id, task_id, scope, kind, content, source, status, importance, embedding, embedding_model, created_by, agent_slug)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::vector,$11,$12,$13) RETURNING ${COLS}`,
+    `INSERT INTO memory_items(workspace_id, user_id, task_id, scope, kind, content, source, status, importance, embedding, embedding_model, created_by, agent_slug, classification)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::vector,$11,$12,$13,$14) RETURNING ${COLS}`,
     [m.workspaceId, m.scope === "user" ? m.userId : null, m.taskId ?? null, m.scope, m.kind ?? "fact", content, m.source,
-      m.status ?? "active", m.importance ?? 0.5, vector, model, m.createdBy ?? null, m.scope === "agent" ? m.agentSlug : null],
+      m.status ?? "active", m.importance ?? 0.5, vector, model, m.createdBy ?? null, m.scope === "agent" ? m.agentSlug : null, classification],
   );
   return row!;
 }
@@ -79,6 +85,8 @@ export interface MemorySearchOptions {
   includeOwnAgent?: boolean;
   /** Only for agents granted memoryAccess "shared". */
   includeOtherAgents?: boolean;
+  /** Agent clearance: memories classified above it are never returned. */
+  clearance?: string | null;
 }
 
 /**
@@ -90,8 +98,9 @@ export async function searchMemory(workspaceId: string, userId: string | null, q
   const limit = Math.min(opts.limit ?? 6, 20);
   const visibility = `workspace_id=$1 AND status='active' AND (expires_at IS NULL OR expires_at > now())
     AND ((scope='workspace' AND $5) OR (scope='user' AND user_id=$2) OR (scope='task' AND task_id=$3)
-         OR (scope='agent' AND ((agent_slug=$4 AND $6) OR ($7 AND $4::text IS NOT NULL))))`;
-  const base = [workspaceId, userId, opts.taskId ?? null, opts.agentSlug ?? null, opts.includeWorkspace !== false, opts.includeOwnAgent !== false, Boolean(opts.includeOtherAgents)];
+         OR (scope='agent' AND ((agent_slug=$4 AND $6) OR ($7 AND $4::text IS NOT NULL)))) AND classification = ANY($8::text[])`;
+  const base = [workspaceId, userId, opts.taskId ?? null, opts.agentSlug ?? null, opts.includeWorkspace !== false, opts.includeOwnAgent !== false, Boolean(opts.includeOtherAgents),
+    allowedLevels(opts.clearance ?? "restricted")];
   const n = base.length;
   try {
     const any = await queryOne("SELECT 1 FROM memory_items WHERE workspace_id=$1 AND embedding IS NOT NULL LIMIT 1", [workspaceId]);
@@ -128,8 +137,17 @@ export async function listMemory(
 
 export async function updateMemory(
   workspaceId: string, userId: string, id: string,
-  patch: { content?: string; status?: "active" | "archived"; importance?: number; kind?: MemoryKind },
+  patch: { content?: string; status?: "active" | "archived"; importance?: number; kind?: MemoryKind; classification?: string },
+  opts: { canLower?: boolean } = {},
 ): Promise<MemoryItem | null> {
+  if (patch.classification !== undefined) {
+    if (!isLevel(patch.classification)) throw badRequest("Unknown classification");
+    const cur = await queryOne<{ classification: string }>("SELECT classification FROM memory_items WHERE id=$2 AND workspace_id=$1", [workspaceId, id]);
+    if (cur && rank(patch.classification) < rank(cur.classification) && !opts.canLower) {
+      const { AppError } = await import("../errors");
+      throw new AppError(403, "forbidden", "Only an admin can lower a memory's classification");
+    }
+  }
   if (patch.content !== undefined && containsSecret(patch.content)) throw badRequest("Memory content appears to contain a secret");
   let vector: string | null = null;
   if (patch.content) {
@@ -137,13 +155,20 @@ export async function updateMemory(
   }
   return queryOne<MemoryItem>(
     `UPDATE memory_items SET content=COALESCE($4,content), status=COALESCE($5,status), importance=COALESCE($6,importance),
-            kind=COALESCE($7,kind), embedding=COALESCE($8::vector, embedding), updated_at=now()
+            kind=COALESCE($7,kind), embedding=COALESCE($8::vector, embedding), classification=COALESCE($9,classification), updated_at=now()
       WHERE id=$3 AND workspace_id=$1 AND (scope<>'user' OR user_id=$2) RETURNING ${COLS}`,
-    [workspaceId, userId, id, patch.content ?? null, patch.status ?? null, patch.importance ?? null, patch.kind ?? null, vector],
+    [workspaceId, userId, id, patch.content ?? null, patch.status ?? null, patch.importance ?? null, patch.kind ?? null, vector, patch.classification ?? null],
   );
 }
 
 export async function deleteMemory(workspaceId: string, userId: string, id: string): Promise<boolean> {
   const rows = await query("DELETE FROM memory_items WHERE id=$3 AND workspace_id=$1 AND (scope<>'user' OR user_id=$2) RETURNING id", [workspaceId, userId, id]);
   return rows.length > 0;
+}
+
+/** Highest classification a step has read so far (proposed memories inherit it). */
+export async function stepLevel(stepId: string | null): Promise<string> {
+  if (!stepId) return "internal";
+  const r = await queryOne<{ c: string | null }>("SELECT checkpoint->>'classification' AS c FROM task_steps WHERE id=$1", [stepId]);
+  return maxLevel(r?.c);
 }
