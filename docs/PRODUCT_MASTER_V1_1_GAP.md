@@ -43,7 +43,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 |---|---|---|
 | Connector catalog | ✅ | Integrations page |
 | Authentication (OAuth + API keys) | ✅ | Google, Microsoft (OAuth, PKCE); HubSpot (API key) |
-| Credential vault (encrypted) | 🟡 | AES-256-GCM at rest; **no key versioning or rotation** |
+| Credential vault (encrypted) | ✅ | AES-256-GCM at rest with versioned keys and zero-downtime rotation (`docs/KEY_ROTATION.md`) |
 | Gateway, permission mapping per agent | ✅ | Executor choke point, per-agent integration allow-list |
 | Events and webhooks | 🟡 | Inbound workflow triggers. No provider push events (for example new email) |
 | Health monitoring | ✅ | 6-hourly checks |
@@ -81,7 +81,7 @@ Legend: ✅ present · 🟡 partial · ❌ missing.
 |---|---|---|
 | Isolation, RBAC, OAuth scopes, audit, rate limits, prompt-injection wrapping, approvals | ✅ | |
 | Encryption at rest | 🟡 | Provider-level plus app-level for credentials |
-| **Secret rotation** | ❌ | `NEXUS_ENCRYPTION_KEY` has no versioning |
+| Secret rotation | ✅ | Key ids in ciphertexts, previous keys for reading, automatic batched re-encryption, platform-admin status |
 | Retention, export, deletion | ✅ | See §5 |
 | Tool sandboxing | 🟡 | No arbitrary code execution tools; SSRF-guarded fetch |
 | Backup and recovery | 🟡 | Relies on Neon point-in-time recovery; not documented or tested |
@@ -95,6 +95,6 @@ Finish V1.1 Phase 1–2 gaps before starting Phase 3, because Phase 3 learning n
 2. ~~**Organization accounts** (§5)~~: done. Organization page; `tests/organizations.test.ts`, `e2e/organizations.spec.ts`. Limitation: members are added by the email of an existing account (no organization invitation links yet).
 3. ~~**Data export and deletion** (§5, §10)~~: done. Settings → Data & privacy; `tests/data-lifecycle.test.ts`, `e2e/data.spec.ts`. No import of an export yet; account (user) deletion is not covered.
 4. ~~**V1.1 Phase 3, stage 1**~~: done. Task page feedback, Analytics → Agent quality, Settings → Data & privacy → Central learning; `tests/learning.test.ts`, `e2e/learning.spec.ts`. Not yet: quality scores feeding model routing or task assignment.
-5. **Secret rotation**: versioned encryption keys with re-encryption.
+5. ~~**Secret rotation**~~: done. `docs/KEY_ROTATION.md`; `tests/key-rotation.test.ts`.
 
 Deferred decisions from §15 (billing, brand, provider agreements, connector priority, central learning scope) are not assumed by any item above. Item 4 builds the consent mechanism only; it sends nothing to a central store until the scope is decided.

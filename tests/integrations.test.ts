@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { currentKeyId } from "@/lib/security/crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { query, queryOne } from "@/lib/db";
 import { syncToolRegistry, getTool } from "@/lib/tools/registry";
@@ -207,10 +208,10 @@ describe("OAuth authorization", () => {
     expect(row!.status).toBe("connected");
     expect(row!.account_label).toBe("ceo@acme.example");
     expect(row!.scopes).toContain("https://www.googleapis.com/auth/gmail.send");
-    expect(row!.encrypted_tokens.startsWith("v1.")).toBe(true);
+    expect(row!.encrypted_tokens.startsWith(`v2.${currentKeyId()}.`)).toBe(true); // versioned, under the current key
     expect(row!.encrypted_tokens).not.toContain("SECRET-ACCESS-TOKEN");
     expect(row!.encrypted_tokens).not.toContain("SECRET-REFRESH-TOKEN");
-    expect(Buffer.from(row!.encrypted_tokens.split(".")[3], "base64url").toString("utf8")).not.toContain("SECRET");
+    expect(Buffer.from(row!.encrypted_tokens.split(".")[4], "base64url").toString("utf8")).not.toContain("SECRET");
     expect(row!.token_expires_at.getTime()).toBeGreaterThan(Date.now() + 3000_000);
     // Decryption only happens inside the module
     expect(await getAccessToken(u.workspaceId, "google")).toBe("ya29.SECRET-ACCESS-TOKEN");

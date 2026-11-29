@@ -5,11 +5,12 @@ import { hasEncryptionKey } from "@/lib/security/crypto";
 import { resolveModels } from "@/lib/ai/models";
 import { getWorkspaceSettings } from "@/lib/settings";
 import { providerHealth } from "@/lib/ai/provider-health";
+import { keyStatus } from "@/lib/security/key-rotation";
 
 export const dynamic = "force-dynamic";
 
 /** System health for admins. Shows which settings are present — never their values. */
-export const GET = workspaceRoute(async ({ req, workspaceId }) => {
+export const GET = workspaceRoute(async ({ req, workspaceId, user }) => {
   const force = new URL(req.url).searchParams.get("refresh") === "1";
   const started = Date.now();
   const db = await queryOne<{ version: string; vector: string | null; migrations: number; size: string }>(
@@ -37,10 +38,12 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
     recentServerErrors: errors,
     configuration: {
       ANTHROPIC_API_KEY: env("ANTHROPIC_API_KEY"), ANTHROPIC_MODEL: env("ANTHROPIC_MODEL"), ANTHROPIC_FALLBACK_MODEL: env("ANTHROPIC_FALLBACK_MODEL"), VOYAGE_API_KEY: env("VOYAGE_API_KEY"),
-      OPENAI_API_KEY: env("OPENAI_API_KEY"), GEMINI_API_KEY: env("GEMINI_API_KEY"),
+      OPENAI_API_KEY: env("OPENAI_API_KEY"), GEMINI_API_KEY: env("GEMINI_API_KEY"), NEXUS_ENCRYPTION_KEYS_PREVIOUS: env("NEXUS_ENCRYPTION_KEYS_PREVIOUS"),
       DATABASE_URL: env("DATABASE_URL"), NEXUS_ENCRYPTION_KEY: hasEncryptionKey(), CRON_SECRET: env("CRON_SECRET"),
       GOOGLE_CLIENT_ID: env("GOOGLE_CLIENT_ID"), MICROSOFT_CLIENT_ID: env("MICROSOFT_CLIENT_ID"),
     },
+    // Platform admins only (counts span all workspaces). Key ids are one-way fingerprints, never key material.
+    encryption: !user.isPlatformAdmin ? null : await keyStatus().then((k) => ({ currentKeyId: k.currentKeyId, previousKeys: k.previousKeyIds.length, pendingReencryption: k.pending, unknownKey: k.unknownKey })).catch(() => null),
     runtime: { node: process.version, region: process.env.VERCEL_REGION ?? null, env: process.env.VERCEL_ENV ?? process.env.NODE_ENV },
   };
 }, { minRole: "admin" });
