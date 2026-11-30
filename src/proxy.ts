@@ -30,10 +30,10 @@ function withCsp(res: NextResponse, csp: string): NextResponse {
 }
 
 /**
- * Edge gate for pages: redirects visitors without a session cookie to /login, and sets the nonce CSP.
+ * Proxy gate for pages (Node.js runtime): redirects visitors without a session cookie to /login, and sets the nonce CSP.
  * Real session validation happens server-side on every API call and page data fetch.
  */
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const nonce = btoa(crypto.randomUUID());
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(req.headers);

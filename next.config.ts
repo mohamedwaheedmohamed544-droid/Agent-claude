@@ -12,7 +12,7 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["pg", "exceljs", "mammoth", "unpdf"],
   async headers() {
-    // Pages get a per-request nonce CSP from src/middleware.ts. API responses are data, never documents to render.
+    // Pages get a per-request nonce CSP from src/proxy.ts. API responses are data, never documents to render.
     return [
       { source: "/(.*)", headers: securityHeaders },
       { source: "/api/:path*", headers: [{ key: "Content-Security-Policy", value: "default-src 'none'; frame-ancestors 'none'" }] },
