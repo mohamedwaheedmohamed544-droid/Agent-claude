@@ -53,6 +53,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => setMobileOpen(false), [pathname]);
 
+  // Each page gets its own tab title (e.g. "Files · Nexus AI") in the interface language, so tabs and browser history
+  // can be told apart. The longest matching sidebar entry names the page; detail pages use their section's name.
+  useEffect(() => {
+    const items = NAV.flatMap((g) => g.items);
+    const match = items.filter((i) => (i.href === "/" ? pathname === "/" : pathname === i.href || pathname.startsWith(`${i.href}/`)))
+      .sort((a, b) => b.href.length - a.href.length)[0];
+    document.title = match ? `${t(match.key)} · ${t("app.name")}` : t("app.name");
+  }, [pathname, t]);
+
   const sidebar = (
     <nav className="flex h-full flex-col gap-1 px-3 py-4">
       <Link href="/" className="mb-4 flex items-center gap-2.5 px-2">
@@ -174,8 +183,13 @@ function TopBar({ onMenu, approvals, reloadApprovals }: { onMenu: () => void; ap
         <button onClick={() => setLocale(locale === "en" ? "ar" : "en")} className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-fg-2 hover:bg-surface-2" title={t("shell.language")}>
           <Languages className="size-4" />{locale === "en" ? "العربية" : "English"}
         </button>
-        <button onClick={() => setTheme(nextTheme[theme])} className="grid size-9 place-items-center rounded-lg text-fg-2 hover:bg-surface-2" title={`${t("shell.theme")}: ${t(`shell.theme.${theme}`)}`} aria-label={t("shell.theme")}>
+        {/* Shows the current mode (label on wide screens) and what the next click selects, so a click never looks like nothing happened. */}
+        <button onClick={() => setTheme(nextTheme[theme])}
+          className="flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-fg-2 hover:bg-surface-2"
+          title={t("shell.theme.hint", { current: t(`shell.theme.${theme}`), next: t(`shell.theme.${nextTheme[theme]}`) })}
+          aria-label={t("shell.theme.hint", { current: t(`shell.theme.${theme}`), next: t(`shell.theme.${nextTheme[theme]}`) })}>
           <ThemeIcon className="size-4" />
+          <span className="hidden xl:inline">{t(`shell.theme.${theme}`)}</span>
         </button>
         {!session.emergencyStop && can("member") && (
           <Button variant="outline" size="sm" className="text-danger hover:bg-danger-soft" icon={<OctagonX className="size-4" />} onClick={() => setConfirm(true)}>

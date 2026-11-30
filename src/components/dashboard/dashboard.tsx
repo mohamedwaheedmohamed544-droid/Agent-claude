@@ -233,7 +233,10 @@ export function Dashboard() {
                           <AgentAvatar slug={a.slug} size="sm" />
                           <span className={cx("absolute -bottom-0.5 -end-0.5 size-2 rounded-full ring-2 ring-surface", a.active ? "bg-success" : "bg-fg-3")} />
                         </span>
-                        <span className="min-w-0 flex-1 truncate whitespace-nowrap text-[13px] font-medium text-fg">{locale === "ar" && a.nameAr ? a.nameAr : a.name}</span>
+                        {/* In the horizontal (small-screen) list the name needs its own width, or flex-1 collapses it to nothing. */}
+                        <span className="min-w-0 max-w-[10rem] truncate whitespace-nowrap text-[13px] font-medium text-fg lg:max-w-none lg:flex-1" dir="auto">
+                          {(locale === "ar" ? a.nameAr || a.name : a.name || a.nameAr) || a.slug}
+                        </span>
                         <span className="shrink-0 text-[11.5px] text-fg-3 tabular-nums">{t("dashboard.runs", { n: a.stats.runs })}</span>
                       </Link>
                     </li>
