@@ -20,7 +20,7 @@ describe("Permission matrix", () => {
     for (const p of Object.keys(PLATFORM_PERMISSIONS) as Array<keyof typeof PLATFORM_PERMISSIONS>) {
       expect(hasPlatformPermission(null, p)).toBe(false);
       expect(hasPlatformPermission(undefined, p)).toBe(false);
-      expect(() => requirePlatformPermission({ platformRole: null }, p)).toThrow(expect.objectContaining({ status: 403 }));
+      expect(() => requirePlatformPermission({ platformRole: null, mfaVerified: true }, p)).toThrow(expect.objectContaining({ status: 403 }));
     }
   });
   it("finance sees usage but not platform health; support sees health but not usage", () => {

@@ -7,7 +7,7 @@ import { getWorkspaceSettings } from "@/lib/settings";
 import { providerHealth } from "@/lib/ai/provider-health";
 import { keyStatus } from "@/lib/security/key-rotation";
 import { reliabilityMetrics } from "@/lib/observability";
-import { hasPlatformPermission } from "@/lib/platform/roles";
+import { canUsePlatform } from "@/lib/platform/roles";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +47,7 @@ export const GET = workspaceRoute(async ({ req, workspaceId, user }) => {
       GOOGLE_CLIENT_ID: env("GOOGLE_CLIENT_ID"), MICROSOFT_CLIENT_ID: env("MICROSOFT_CLIENT_ID"),
     },
     // Platform owners only (counts span all workspaces). Key ids are one-way fingerprints, never key material.
-    encryption: !hasPlatformPermission(user.platformRole, "platform.encryption.view") ? null : await keyStatus().then((k) => ({ currentKeyId: k.currentKeyId, previousKeys: k.previousKeyIds.length, pendingReencryption: k.pending, unknownKey: k.unknownKey })).catch(() => null),
+    encryption: !canUsePlatform(user, "platform.encryption.view") ? null : await keyStatus().then((k) => ({ currentKeyId: k.currentKeyId, previousKeys: k.previousKeyIds.length, pendingReencryption: k.pending, unknownKey: k.unknownKey })).catch(() => null),
     runtime: { node: process.version, region: process.env.VERCEL_REGION ?? null, env: process.env.VERCEL_ENV ?? process.env.NODE_ENV },
   };
 }, { minRole: "admin" });

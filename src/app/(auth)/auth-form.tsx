@@ -26,6 +26,31 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   }, [inviteToken]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Second sign-in step when the account has two-step verification on.
+  const [challenge, setChallenge] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  /** Sign-in errors in the user's language (the server's message is English). */
+  const authError = (err: unknown) => {
+    if (err instanceof ApiError && ["invalid_credentials", "account_locked", "invalid_mfa_code", "mfa_challenge_expired"].includes(err.code)) {
+      const n = (err.details as { retryAfterMinutes?: number } | undefined)?.retryAfterMinutes ?? 15;
+      return t(`auth.err.${err.code}`, { n });
+    }
+    return (err as Error).message;
+  };
+  const destination = () => { const next = params.get("next"); return next && next.startsWith("/") && !next.startsWith("//") ? next : "/"; };
+
+  const verifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null); setBusy(true);
+    try {
+      await api("/api/auth/mfa/verify", { body: { challenge, code: mfaCode } });
+      window.location.href = destination();
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === "mfa_challenge_expired" || err.code === "account_locked")) { setChallenge(null); setMfaCode(""); }
+      setError(authError(err));
+      setBusy(false);
+    }
+  };
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
   const goTo = (i: number) => { setError(null); setStep(i); };
@@ -47,8 +72,10 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
     setBusy(true);
     try {
       let next = params.get("next");
-      if (mode === "login") await api("/api/auth/login", { body: { email: form.email, password: form.password } });
-      else {
+      if (mode === "login") {
+        const r = await api<{ mfaRequired?: boolean; challenge?: string }>("/api/auth/login", { body: { email: form.email, password: form.password } });
+        if (r.mfaRequired && r.challenge) { setChallenge(r.challenge); setMfaCode(""); setBusy(false); return; }
+      } else {
         if (inviteToken) {
           await api("/api/auth/signup", { body: { name: form.name, email: form.email, password: form.password, locale, inviteToken } });
           next = "/";
@@ -57,11 +84,11 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           next = "/onboarding";
         }
       }
-      window.location.href = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+      window.location.href = next && next.startsWith("/") && !next.startsWith("//") ? next : destination();
     } catch (err) {
       // Account problems (email taken, weak password) belong to the first step.
       if (mode === "signup" && err instanceof ApiError && (err.status === 409 || /password|email/i.test(err.message))) setStep(0);
-      setError((err as Error).message);
+      setError(mode === "login" ? authError(err) : (err as Error).message);
       setBusy(false);
     }
   };
@@ -99,6 +126,18 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           </button>
         </div>
         <div className={cx("mx-auto flex w-full flex-1 flex-col justify-center py-10", mode === "signup" ? "max-w-md" : "max-w-sm")}>
+          {challenge ? (
+            <form onSubmit={verifyMfa} className="space-y-4">
+              <h1 className="text-2xl font-semibold tracking-tight text-fg">{t("auth.mfa.title")}</h1>
+              <p className="text-sm text-fg-3">{t("auth.mfa.sub")}</p>
+              <Field label={t("auth.mfa.code")} hint={t("auth.mfa.recoveryHint")}>
+                <Input autoFocus required inputMode="numeric" autoComplete="one-time-code" dir="ltr" maxLength={11} value={mfaCode} onChange={(e) => setMfaCode(e.target.value.trim())} />
+              </Field>
+              {error && <Alert tone="danger">{error}</Alert>}
+              <Button type="submit" size="lg" className="w-full justify-center" loading={busy} disabled={!mfaCode}>{t("auth.mfa.verify")}</Button>
+              <button type="button" onClick={() => { setChallenge(null); setMfaCode(""); setError(null); }} className="w-full text-center text-sm font-medium text-accent hover:underline">{t("auth.mfa.back")}</button>
+            </form>
+          ) : (<>
           <h1 className="text-2xl font-semibold tracking-tight text-fg">{mode === "login" ? t("auth.welcome") : t("auth.createTitle")}</h1>
           <p className="mt-1.5 text-sm text-fg-3">{mode === "login" ? t("auth.welcomeSub") : t("auth.createSub")}</p>
           {invite && <div className="mt-5"><Alert tone="info">{t("inv.joining", { workspace: invite.workspaceName })}</Alert></div>}
@@ -136,6 +175,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             {mode === "login" ? t("auth.noAccount") : t("auth.haveAccount")}{" "}
             <Link href={mode === "login" ? "/signup" : "/login"} className="font-medium text-accent hover:underline">{mode === "login" ? t("auth.signUp") : t("auth.signIn")}</Link>
           </p>
+          </>)}
         </div>
       </section>
     </div>
