@@ -35,6 +35,29 @@ Other commands: `scripts/platform-role.ts list`, `scripts/platform-role.ts revok
   gains or loses access. The old column is no longer read or written; it stays for a safe rollback.
 - `isPlatformAdmin` in the session and `/api/auth/me` now means "has the owner role".
 
+## Platform console (`/admin`)
+
+Phase 1 step 4. A separate interface for platform staff, visibly distinct from the customer workspace (dark sidebar,
+"Platform console" title, role badge). Platform staff get a "Platform console" link in the workspace sidebar; customers
+never see it.
+
+| Who | What they get |
+| --- | --- |
+| Customer (no platform role) | 404 for every `/admin` page and 403 from `/api/admin/*`; nothing is recorded |
+| Platform role, session without two-step verification | Only a notice asking them to turn it on and sign in again |
+| `owner` | Overview, Audit log, Platform roles, Encryption keys |
+| `support`, `finance`, `readonly` | Overview (platform-wide totals) |
+
+- Every page and every `/api/admin/*` route checks the permission **on the server** (`page-guard.ts`, `guard.ts`). The
+  menu only hides what the role cannot open; opening a page directly shows "Not available for your role".
+- Refusals of platform staff (pages and API) are written to the platform audit log.
+- Pages: **Overview** (accounts, workspaces, organizations, platform staff, active sessions; owners also see recent audit
+  entries; the full integrity check runs on demand from the Audit log page, since it reads the whole log), **Audit log** (filter, paging, integrity check), **Platform roles** (holders and
+  whether each has two-step verification on; grant, change or remove a role by email with a required reason),
+  **Encryption keys** (key status and re-encryption, moved here from the API-only endpoint).
+- New endpoints: `GET /api/admin/overview`, `GET/POST /api/admin/roles`, `DELETE /api/admin/roles/:userId`.
+  The console shows totals only; it does not open customer content.
+
 ## Two-step verification (required for platform roles)
 
 Phase 1 step 2. Any user can turn on two-step verification in Settings → Profile (an authenticator app such as Google
