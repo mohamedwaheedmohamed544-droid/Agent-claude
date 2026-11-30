@@ -1,6 +1,6 @@
 import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import type Anthropic from "@anthropic-ai/sdk";
-import { query } from "../db";
+import { query, queryOne } from "../db";
 import { chat, type ChatMessage } from "../ai/llm";
 import { truncateToTokens, type ModelTier } from "../ai/models";
 import { getWorkspaceSettings } from "../settings";
@@ -30,6 +30,19 @@ export interface StepContext {
   instruction: string;
   expectedOutput: string | null;
   dependencies: Array<{ key: string; agent: string; title: string; output: string }>;
+  /**
+   * The orchestrator runner holding this step (task_steps.lease_owner). Checkpoint writes and new tool calls require it
+   * to still match; once another runner has taken the step over, this runner stops with StepLeaseLostError.
+   */
+  leaseOwner: string;
+}
+
+/**
+ * This runner no longer holds the step (another runner took it over, or the step left 'running'). Raised before a
+ * checkpoint would be overwritten or a new tool call started; the orchestrator stops the step without writing.
+ */
+export class StepLeaseLostError extends Error {
+  constructor(public stepId: string) { super(`step ${stepId} is no longer held by this runner`); }
 }
 
 export interface Source { title: string; url?: string; fileId?: string; kind: "web" | "document" }
@@ -69,8 +82,21 @@ export interface StepResult {
   meta: { sources: Source[]; artifacts: ArtifactRef[]; toolCalls: Checkpoint["toolCalls"]; model?: string; classification?: string; tier?: ModelTier };
 }
 
-async function saveCheckpoint(stepId: string, cp: Checkpoint) {
-  await query("UPDATE task_steps SET checkpoint=$2, updated_at=now() WHERE id=$1", [stepId, cp]);
+/**
+ * Saves the tool-loop state only while this runner holds the step (lease_owner matches and the step is running), so a
+ * stale runner can never overwrite a newer runner's checkpoint. Zero rows updated means the step was taken over.
+ */
+async function saveCheckpoint(s: StepContext, cp: Checkpoint) {
+  const rows = await query<{ id: string }>(
+    "UPDATE task_steps SET checkpoint=$2, updated_at=now() WHERE id=$1 AND lease_owner=$3 AND status='running' RETURNING id",
+    [s.stepId, cp, s.leaseOwner]);
+  if (!rows.length) throw new StepLeaseLostError(s.stepId);
+}
+
+/** Stops before starting new work (e.g. another external tool call) once this runner no longer holds the step. */
+async function assertHoldsStep(s: StepContext) {
+  const row = await queryOne("SELECT 1 FROM task_steps WHERE id=$1 AND lease_owner=$2 AND status='running'", [s.stepId, s.leaseOwner]);
+  if (!row) throw new StepLeaseLostError(s.stepId);
 }
 
 async function buildInitialCheckpoint(agent: AgentConfig, s: StepContext): Promise<Checkpoint> {
@@ -155,7 +181,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
     const d = await chooseTier({ workspaceId: s.workspaceId, settings, agentSlug: agent.slug, configured: agent.tier, pinnedModel: Boolean(agent.modelOverride),
       stepId: s.stepId, retryAfterFailure: retry, previousTier: cp.tier ?? null });
     Object.assign(cp, { tier: d.tier, explored: d.explored, lastAttemptFailed: false, attemptCostUsd: 0, attemptTokens: 0 });
-    await saveCheckpoint(s.stepId, cp);
+    await saveCheckpoint(s, cp);
   }
   const outcome = (success: boolean) => recordOutcome({ workspaceId: s.workspaceId, stepId: s.stepId, agentSlug: agent.slug, tier: cp.tier!, configured: agent.tier,
     success, costUsd: cp.attemptCostUsd ?? 0, tokens: cp.attemptTokens ?? 0, explored: Boolean(cp.explored) });
@@ -168,11 +194,12 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
     return { ...result, meta: { ...result.meta, tier: cp.tier } };
   } catch (e) {
     // Only quality failures teach the policy; approvals, stops, budgets and provider outages say nothing about the tier.
-    const quality = !(e instanceof ApprovalRequiredError) && !(e instanceof EmergencyStopError) && (!(e instanceof AppError) || e.code === "invalid_model_output");
+    const quality = !(e instanceof ApprovalRequiredError) && !(e instanceof EmergencyStopError) && !(e instanceof StepLeaseLostError)
+      && (!(e instanceof AppError) || e.code === "invalid_model_output");
     if (quality) {
       await outcome(false);
       cp.lastAttemptFailed = true;
-      await saveCheckpoint(s.stepId, cp);
+      await saveCheckpoint(s, cp);
     }
     throw e;
   }
@@ -207,6 +234,10 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     const done = new Set(cp.pendingResults.map((r) => r.tool_use_id));
     for (const call of uses) {
       if (done.has(call.id)) continue;
+      // Never start another external action after the step was taken over. A call already in flight cannot be
+      // recalled; its effect is governed by the approval claim and idempotency key, and the newer runner's retry of it
+      // returns the recorded result (or, for an uncertain non-repeatable outcome, asks a person) instead of repeating it.
+      await assertHoldsStep(s);
       try {
         const outcome = await executeTool(call.name, call.input ?? {}, toolCtx, agent.allowedTools, {
           alwaysApproveModify: agent.permissions.alwaysApproveModify, maxRiskLevel: agent.permissions.maxRiskLevel,
@@ -228,15 +259,15 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
       } catch (e) {
         if (e instanceof ApprovalRequiredError) {
           cp.toolCalls.push({ name: call.name, status: "awaiting_approval" });
-          await saveCheckpoint(s.stepId, cp);
+          await saveCheckpoint(s, cp);
         }
         throw e;
       }
-      await saveCheckpoint(s.stepId, cp);
+      await saveCheckpoint(s, cp);
     }
     cp.messages.push({ role: "user", content: cp.pendingResults });
     cp.pendingResults = [];
-    await saveCheckpoint(s.stepId, cp);
+    await saveCheckpoint(s, cp);
   };
 
   // Resume: finish a tool round interrupted by an approval or a crash.
@@ -253,7 +284,7 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     lastModel = res.model;
     spent(res);
     cp.messages.push({ role: "assistant", content: res.assistantContent as unknown as Anthropic.Beta.BetaContentBlockParam[] });
-    await saveCheckpoint(s.stepId, cp);
+    await saveCheckpoint(s, cp);
     if (res.toolCalls.length) {
       await completeToolRound();
       continue;

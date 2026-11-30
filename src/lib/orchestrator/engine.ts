@@ -6,7 +6,7 @@ import { AppError } from "../errors";
 import { chat, chatJson } from "../ai/llm";
 import { getAgent } from "../agents/store";
 import { endRuntimeSession, startRuntimeSession } from "../agents/runtime";
-import { runAgentStep, type Checkpoint, type StepResult } from "../agents/runner";
+import { runAgentStep, StepLeaseLostError, type Checkpoint, type StepResult } from "../agents/runner";
 import { ApprovalRequiredError, EmergencyStopError } from "../tools/executor";
 import { getWorkspaceSettings } from "../settings";
 import { randomToken, redactSecrets } from "../security/crypto";
@@ -291,8 +291,9 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     if (!agent || !agent.runnable) throw new AppError(400, "agent_unavailable", `Agent ${step.agent_slug} is not available (archived or deleted)`);
     const clearance = agent.permissions.dataClearance ?? DEFAULT_CLEARANCE;
     if (!permits(clearance, incoming)) { await blockHandoff(task, step, step.agent_slug, clearance, incoming); return; }
-    if (!(await holdsStep(step))) return; // lost the step before starting: nothing to announce or run
-    await announceDelegation(task, step, { clearance, level: incoming });
+    // The delegation is persisted only while this runner holds the step (checked atomically with the insert); if the
+    // step was taken over, nothing is announced and the agent is not started.
+    if (!(await announceDelegation(task, step, { clearance, level: incoming }))) return;
     const sessionId = await startRuntimeSession(agent, task.id, step.id);
     let result: Awaited<ReturnType<typeof runAgentStep>>;
     try {
@@ -300,10 +301,11 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, stepId: step.id, conversationId: task.conversation_id,
         objective: task.objective, title: step.title, instruction: step.input, expectedOutput: step.expected_output,
         dependencies: deps.map((d) => ({ key: d.step_key, agent: d.agent_slug, title: d.title, output: d.output ?? "" })),
+        leaseOwner: step.owner!,
       }, step.checkpoint);
       await endRuntimeSession(sessionId, "completed");
     } catch (err) {
-      await endRuntimeSession(sessionId, err instanceof ApprovalRequiredError || err instanceof EmergencyStopError ? "interrupted" : "failed");
+      await endRuntimeSession(sessionId, err instanceof ApprovalRequiredError || err instanceof EmergencyStopError || err instanceof StepLeaseLostError ? "interrupted" : "failed");
       throw err;
     }
     const level = maxLevel(result.meta.classification, incoming);
@@ -316,6 +318,8 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.completed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, tools: result.meta.toolCalls.length } });
     await announceCompletion(task, step, all, result.output);
   } catch (e) {
+    // Another runner took the step over: it owns the step's state, events and outcome now. Write nothing.
+    if (e instanceof StepLeaseLostError) return;
     if (e instanceof ApprovalRequiredError) {
       if (!(await stepWrite("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]))) return;
       await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "waiting_approval", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: `Waiting for approval: ${e.toolName}`, payload: { approvalId: e.approvalId, tool: e.toolName } });
@@ -404,23 +408,34 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
 }
 
 /** Orchestrator → specialist delegation (once per step, not repeated on resume after an approval). */
-async function announceDelegation(task: TaskRow, step: StepRow, check: { clearance: string; level: string }) {
+/**
+ * Returns false when this runner no longer holds the step (nothing announced; the caller must not start the agent).
+ * Event failures are logged and do not stop the step, as before.
+ */
+async function announceDelegation(task: TaskRow, step: StepRow, check: { clearance: string; level: string }): Promise<boolean> {
   try {
     const already = await queryOne("SELECT 1 FROM agent_messages WHERE step_id=$1 AND kind='delegation'", [step.id]);
     if (already) {
+      if (!(await holdsStep(step))) return false;
       await refreshPresence(task.workspace_id);
-      return;
+      return true;
     }
     const messageId = await sendAgentMessage({
       workspaceId: task.workspace_id, from: "orchestrator", to: step.agent_slug, kind: "delegation", taskId: task.id, stepId: step.id,
       content: `${step.title}\n${step.input}`, purpose: step.title, expectedOutput: step.expected_output, classification: check.level,
       permission: { allowed: true, clearance: check.clearance, level: check.level },
+      requireStepOwner: step.owner ?? null,
     });
+    if (!messageId) {
+      // Either the step was taken over (insert gated on ownership) or the message insert failed; only the former stops.
+      if (!(await holdsStep(step))) return false;
+    }
     await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "delegated", relatedAgent: step.agent_slug, taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title, payload: { messageId } }, { refresh: false });
     await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "step_started", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title });
   } catch (e) {
     console.error("[office] delegation event failed:", (e as Error).message);
   }
+  return true;
 }
 
 /** Real hand-off of a step's output: to each dependent step's agent(s), and the result to the orchestrator. */
