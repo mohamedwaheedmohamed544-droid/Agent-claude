@@ -206,4 +206,4 @@ Remaining limitations (unchanged): `api/files` multipart buffering (bounded by V
 
 Files: `src/lib/api.ts`, `tests/request-body.test.ts`, this report.
 
-Validation (executed): VALIDATION_R56_PLACEHOLDER
+Validation (executed): `tsc` exit 0 · `eslint` exit 0 · Vitest **335 / 335** (37 files, exit 0) · `next build` exit 0 · Playwright (full, production build) **42 / 42** passed (7.1 min, exit 0)
