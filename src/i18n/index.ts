@@ -16,11 +16,12 @@ import { onboarding } from "./messages/onboarding";
 import { schedules } from "./messages/schedules";
 import { workflows } from "./messages/workflows";
 import { skills } from "./messages/skills";
+import { admin } from "./messages/admin";
 
 export type Locale = "en" | "ar";
 export const LOCALES: Locale[] = ["en", "ar"];
 
-const NAMESPACES = [common, dashboard, chat, agents, tasks, approvals, knowledge, files, integrations, memory, activity, analytics, settings, office, onboarding, schedules, workflows, skills];
+const NAMESPACES = [common, dashboard, chat, agents, tasks, approvals, knowledge, files, integrations, memory, activity, analytics, settings, office, onboarding, schedules, workflows, skills, admin];
 
 const DICTS: Record<Locale, Record<string, string>> = {
   en: Object.assign({}, ...NAMESPACES.map((n) => n.en)),
