@@ -122,8 +122,13 @@ describe("Learning from real runs", () => {
     const u = await makeUser();
     const agent = (await getAgent(u.workspaceId, "analytics"))!;
     expect(TIERS.indexOf(agent.tier)).toBeGreaterThan(0);
+    // Every tier below the configured one (not just `fast`) gets enough degraded observations: with fewer than
+    // MIN_SAMPLES an intermediate tier would be explored on a hash of the step's random id, making the test flaky.
+    const cheaperTiers = TIERS.slice(0, TIERS.indexOf(agent.tier));
     for (let i = 0; i < 12; i++) {
-      await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics','fast',$2,$3)", [u.workspaceId, agent.tier, i < 6]);
+      for (const t of cheaperTiers) {
+        await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics',$2,$3,$4)", [u.workspaceId, t, agent.tier, i < 6]);
+      }
       await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics',$2,$2,true)", [u.workspaceId, agent.tier]);
     }
     await query("INSERT INTO optimizer_events(workspace_id, kind, agent_slug, detail) VALUES ($1,'downgrade','analytics',$2)", [u.workspaceId, { to: "fast" }]);
