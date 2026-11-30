@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { query, queryOne, transaction, type Queryable } from "../db";
 import { randomToken, sha256 } from "../security/crypto";
+import type { PlatformRole } from "../platform/roles";
 
 export const SESSION_COOKIE = "nexus_session";
 export const WORKSPACE_COOKIE = "nexus_ws";
@@ -15,6 +16,9 @@ export interface SessionUser {
   name: string;
   locale: "en" | "ar";
   theme: "light" | "dark" | "system";
+  /** Platform role (null for customers). Always check permissions with requirePlatformPermission, not this field. */
+  platformRole: PlatformRole | null;
+  /** True for the platform owner role; kept for existing callers and the client. */
   isPlatformAdmin: boolean;
   lastWorkspaceId: string | null;
 }
@@ -50,17 +54,17 @@ export async function userFromToken(token: string | undefined | null): Promise<S
   if (!token || token.length > 200) return null;
   const row = await queryOne<{
     id: string; email: string; name: string; locale: "en" | "ar"; theme: SessionUser["theme"];
-    is_platform_admin: boolean; last_workspace_id: string | null;
+    platform_role: PlatformRole | null; last_workspace_id: string | null;
   }>(
-    `SELECT u.id, u.email, u.name, u.locale, u.theme, u.is_platform_admin, u.last_workspace_id
-       FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.email, u.name, u.locale, u.theme, p.role AS platform_role, u.last_workspace_id
+       FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN platform_roles p ON p.user_id = u.id
       WHERE s.token_hash = $1 AND s.expires_at > now()`,
     [sha256(token)],
   );
   if (!row) return null;
   return {
     id: row.id, email: row.email, name: row.name, locale: row.locale, theme: row.theme,
-    isPlatformAdmin: row.is_platform_admin, lastWorkspaceId: row.last_workspace_id,
+    platformRole: row.platform_role, isPlatformAdmin: row.platform_role === "owner", lastWorkspaceId: row.last_workspace_id,
   };
 }
 

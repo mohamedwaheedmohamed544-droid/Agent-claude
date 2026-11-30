@@ -12,9 +12,20 @@ test.describe("Security hardening", () => {
     if (res.status() === 200) {
       const me = await (await ctx.get("/api/auth/me")).json();
       expect(me.user.isPlatformAdmin).toBe(false);
+      expect(me.user.platformRole).toBeNull();
     } else {
       expect(res.status()).toBe(400); // strict schema rejecting unknown keys is equally acceptable
     }
+  });
+
+  test("a workspace owner has no platform access: encryption endpoints are refused", async ({ baseURL }) => {
+    const ctx = await pwRequest.newContext({ baseURL });
+    await signup(ctx); // owner of their own workspace
+    expect((await ctx.get("/api/admin/encryption")).status()).toBe(403);
+    expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(403);
+    const health = await ctx.get("/api/admin/health");
+    expect(health.status()).toBe(200);
+    expect((await health.json()).encryption).toBeNull();
   });
 
   test("changing the password signs out other sessions, and the old password stops working", async ({ baseURL }) => {

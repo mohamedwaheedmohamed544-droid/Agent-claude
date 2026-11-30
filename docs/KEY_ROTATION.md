@@ -24,9 +24,9 @@ replaced without downtime and without losing stored connections.
 2. In Vercel (Production and Preview), set `NEXUS_ENCRYPTION_KEYS_PREVIOUS` to the **current** key, then set
    `NEXUS_ENCRYPTION_KEY` to the **new** key. Redeploy. Nothing breaks: old values are read with the previous key, new
    values use the new key.
-3. Re-encryption runs automatically on every cron tick (200 values per tick). A platform administrator can also run
+3. Re-encryption runs automatically on every cron tick (200 values per tick). A platform owner can also run
    it on demand: `POST /api/admin/encryption`.
-4. Check progress with `GET /api/admin/encryption` (platform administrators): `pending` must reach **0**.
+4. Check progress with `GET /api/admin/encryption` (platform owners): `pending` must reach **0**.
 5. Remove `NEXUS_ENCRYPTION_KEYS_PREVIOUS` and redeploy. The old key is no longer needed anywhere.
 
 Never remove a previous key while `pending` is above 0: values still under it would become unreadable and the
@@ -39,7 +39,7 @@ affected integrations would need to be reconnected.
 * A value that no configured key can decrypt is counted (`unknownKey`) and left untouched; it is never deleted.
 * Every batch is audited (`encryption.reencrypted`, with counts only).
 * Status responses contain key ids and counts, never key material. Counts span all workspaces, so they are shown
-  only to platform administrators (System health shows the block to them only).
+  only to platform owners (System health shows the block to them only).
 * `ENCRYPTED_COLUMNS` (`src/lib/security/key-rotation.ts`) lists every column holding ciphertexts; a test fails if a
   ciphertext is found in a column that is not listed.
 
