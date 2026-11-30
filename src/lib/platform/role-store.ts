@@ -6,6 +6,9 @@ import { query, queryOne, transaction, type Queryable } from "../db";
 import { badRequest, conflict, notFound } from "../errors";
 import { isPlatformRole, type PlatformRole } from "./roles";
 
+/** Same value as PLATFORM_SESSION_HOURS in auth/session.ts (not imported: session.ts imports this module). */
+const PLATFORM_SESSION_HOURS_FOR_ROLES = 12;
+
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('nexus:platform-roles'))";
 
 export async function lockPlatformRoles(c: Queryable) { await queryOne(LOCK, [], c); }
@@ -37,6 +40,8 @@ export async function grantPlatformRole(a: { userId: string; role: PlatformRole;
       `INSERT INTO platform_roles(user_id, role, granted_by) VALUES ($1,$2,$3)
        ON CONFLICT (user_id) DO UPDATE SET role=EXCLUDED.role, granted_by=EXCLUDED.granted_by, granted_at=now()`,
       [a.userId, a.role, a.grantedBy], c);
+    // Sessions opened as a customer may last 30 days; platform access must not outlive the platform session lifetime.
+    await query("UPDATE sessions SET expires_at = LEAST(expires_at, now() + make_interval(hours => $2)) WHERE user_id=$1", [a.userId, PLATFORM_SESSION_HOURS_FOR_ROLES], c);
   });
 }
 
