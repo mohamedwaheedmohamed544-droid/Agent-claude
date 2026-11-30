@@ -95,7 +95,7 @@ export default function FilesPage() {
               <option value="processing">{t("status.processing")}</option>
               <option value="failed">{t("status.failed")}</option>
             </Select>
-            <Select value={base} onChange={(e) => setBase(e.target.value)} aria-label={t("files.filter.base")} className="sm:w-48">
+            <Select value={base} onChange={(e) => setBase(e.target.value)} aria-label={t("files.filter.base")} className="sm:w-56">
               <option value="">{t("files.filter.allBases")}</option>
               <option value="none">{t("files.noBase")}</option>
               {bases.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}

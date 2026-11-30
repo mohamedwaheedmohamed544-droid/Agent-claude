@@ -57,7 +57,7 @@ export const agents = {
     "agents.sort.created": "Newest first",
 
     "agents.empty.title": "No agents yet",
-    "agents.empty.body": "Create your first agent from scratch, start from a template, or ask راشد to design one for you.",
+    "agents.empty.body": "Create your first agent from scratch, start from a template, or ask Rashed to design one for you.",
     "agents.empty.noMatch": "Nothing matches these filters",
 
     "agents.bulk.label": "Bulk actions",
@@ -145,7 +145,7 @@ export const agents = {
     "agents.builder.adminOnly": "Admins only",
     "agents.builder.adminOnlyBody": "Only workspace admins and owners can create or edit agents.",
     "agents.builder.origin.template": "Prefilled from a template",
-    "agents.builder.origin.nl": "Prefilled from راشد's proposal",
+    "agents.builder.origin.nl": "Prefilled from Rashed's proposal",
     "agents.builder.origin.import": "Prefilled from an imported file",
     "agents.builder.origin.duplicate": "This is a duplicated draft",
     "agents.builder.origin.draft": "Prefilled from a draft",
@@ -421,14 +421,14 @@ export const agents = {
     "agents.templates.nameRequired": "Enter the template name in Arabic and English.",
 
     // Natural-language creation
-    "agents.nl.button": "Ask راشد to design an agent",
-    "agents.nl.title": "Ask راشد to design an agent",
-    "agents.nl.subtitle": "Describe the agent you need. راشد proposes a complete configuration for you to review — nothing is created until you confirm.",
+    "agents.nl.button": "Ask Rashed to design an agent",
+    "agents.nl.title": "Ask Rashed to design an agent",
+    "agents.nl.subtitle": "Describe the agent you need. Rashed proposes a complete configuration for you to review — nothing is created until you confirm.",
     "agents.nl.promptLabel": "What should this agent do?",
     "agents.nl.promptHint": "Mention its name, responsibilities, the tools or systems it needs, and any limits. Ctrl+Enter to generate.",
     "agents.nl.placeholder": "e.g. Create a procurement agent called Mushtari (مشتري) that compares supplier quotations, checks them against our purchasing policy and prepares a recommendation for the finance manager. It must never contact suppliers without my approval.",
     "agents.nl.generate": "Design agent",
-    "agents.nl.thinking": "راشد is designing the agent…",
+    "agents.nl.thinking": "Rashed is designing the agent…",
     "agents.nl.notSaved": "Proposal only — not saved",
     "agents.nl.notSavedBody": "Review the configuration, then create it or open it in the builder to customise.",
     "agents.nl.rationale": "Why this design",

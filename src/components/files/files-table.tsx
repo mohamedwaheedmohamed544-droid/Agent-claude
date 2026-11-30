@@ -62,7 +62,7 @@ export function FilesTable({ files, bases, onChanged, showBase = true }: {
             <Th>{t("files.col.name")}</Th>
             <Th>{t("files.col.status")}</Th>
             <Th>{t("files.col.classification")}</Th>
-            <Th className="text-end">{t("files.col.chunks")}</Th>
+            <Th className="hidden text-end 2xl:table-cell">{t("files.col.chunks")}</Th>
             {showBase && <Th>{t("files.col.base")}</Th>}
             <Th>{t("files.col.uploaded")}</Th>
             <Th className="w-12"><span className="sr-only">{t("files.col.actions")}</span></Th>
@@ -71,8 +71,8 @@ export function FilesTable({ files, bases, onChanged, showBase = true }: {
         <tbody>
           {files.map((f) => (
             <tr key={f.id} className="group transition-colors hover:bg-surface-2/50">
-              <Td className="max-w-[340px]">
-                <button onClick={() => setPreviewId(f.id)} className="flex min-w-0 items-center gap-3 text-start">
+              <Td className="max-w-[280px]">
+                <button onClick={() => setPreviewId(f.id)} className="flex w-full min-w-0 items-center gap-3 text-start" title={f.filename}>
                   <FileTypeIcon filename={f.filename} mimeType={f.mimeType} />
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-fg group-hover:text-accent-text" dir="auto">{f.filename}</span>
@@ -80,9 +80,9 @@ export function FilesTable({ files, bases, onChanged, showBase = true }: {
                   </span>
                 </button>
               </Td>
-              <Td><FileStatus file={f} busy={reprocessing.has(f.id)} /></Td>
-              <Td><ClassificationSelect file={f} onChanged={onChanged} onError={setActionError} /></Td>
-              <Td className="text-end tabular-nums">{f.status === "ready" ? f.chunkCount : "—"}</Td>
+              <Td className="min-w-[8.5rem]"><FileStatus file={f} busy={reprocessing.has(f.id)} /></Td>
+              <Td className="min-w-[10rem]"><ClassificationSelect file={f} onChanged={onChanged} onError={setActionError} /></Td>
+              <Td className="hidden text-end tabular-nums 2xl:table-cell">{f.status === "ready" ? f.chunkCount : "—"}</Td>
               {showBase && <Td className="max-w-[180px]"><span className="block truncate" dir="auto">{f.knowledgeBaseName ?? <span className="text-fg-3">{t("files.noBase")}</span>}</span></Td>}
               <Td className="whitespace-nowrap">
                 <span className="block text-fg-2" dir="auto">{f.uploadedByName ?? "—"}</span>
