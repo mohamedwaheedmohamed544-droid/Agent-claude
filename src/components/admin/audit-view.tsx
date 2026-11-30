@@ -9,7 +9,7 @@ import { AuditTable, IntegrityBanner, actionLabel, type AuditEntry, type Integri
 
 const ACTIONS = [
   "platform.role.granted", "platform.role.changed", "platform.role.revoked", "platform.encryption.reencrypted", "platform.access.denied",
-  "platform.mfa.enabled", "platform.mfa.recovery_codes_regenerated", "platform.session.started", "platform.account.locked", "platform.account.unlocked",
+  "platform.mfa.enabled", "platform.mfa.recovery_codes_regenerated", "platform.session.started", "platform.account.locked", "platform.account.unlocked", "platform.customer.viewed",
 ];
 
 export function AuditView() {

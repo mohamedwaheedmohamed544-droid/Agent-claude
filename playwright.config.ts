@@ -20,6 +20,7 @@ export default defineConfig({
     { name: "tenancy", testMatch: /tenancy\.spec\.ts/ },
     { name: "hardening", testMatch: /hardening\.spec\.ts/ },
     { name: "platform-audit", testMatch: /platform-audit\.spec\.ts/ },
+    { name: "admin-customers", testMatch: /admin-customers\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "admin-console", testMatch: /admin-console\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "mfa", testMatch: /mfa\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "organizations", testMatch: /organizations\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
