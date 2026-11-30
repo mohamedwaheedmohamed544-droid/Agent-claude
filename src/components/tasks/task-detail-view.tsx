@@ -16,7 +16,7 @@ import { LinkButton } from "./link-button";
 import {
   Handoffs, ProgressBar, StepDetail, StepGraph, TaskControls, TaskErrorAlert, WaitingHint, aggregateSources, stepsDone,
 } from "./execution";
-import { formatCost, formatDateTime, formatDuration, formatNumber, useTaskDetail } from "./utils";
+import { formatCost, formatDateTime, formatDuration, formatNumber, taskDisplayStatus, useTaskDetail } from "./utils";
 
 export function TaskDetailView({ taskId }: { taskId: string }) {
   const { t, locale } = useApp();
@@ -75,7 +75,7 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
       <div className="mb-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={task.status} />
+            <StatusBadge status={taskDisplayStatus(task.status, steps.filter((s) => s.status === "completed").length)} />
             <Badge>{task.mode === "multi" ? t("tasks.modeMulti") : t("tasks.modeSingle")}</Badge>
             {approvals.some((a) => a.status === "pending") && <Badge tone="warning"><ShieldCheck className="size-3" />{t("tasks.pendingApprovals", { n: approvals.filter((a) => a.status === "pending").length })}</Badge>}
           </div>

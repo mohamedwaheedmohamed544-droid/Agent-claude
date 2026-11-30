@@ -108,7 +108,7 @@ export function OrganizationsView() {
                 {manage && <Button size="sm" variant="ghost" onClick={() => { setName(ov.data!.organization.name); setDialog("rename"); }}>{t("org.rename")}</Button>}
                 <div className="ms-auto flex flex-wrap gap-2">
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDialog("leave")}>{t("org.leave")}</Button>
-                  {isOwner && <Button size="sm" variant="ghost" className="text-danger" disabled={busy} onClick={() => setDialog("delete")}>{t("org.delete")}</Button>}
+                  {isOwner && <Button size="sm" variant="outline" className="border-danger/40 text-danger hover:bg-danger-soft" disabled={busy} onClick={() => setDialog("delete")}>{t("org.delete")}</Button>}
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

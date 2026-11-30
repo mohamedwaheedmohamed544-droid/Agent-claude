@@ -16,6 +16,7 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
             t.updated_at AS "updatedAt", t.started_at AS "startedAt", t.completed_at AS "completedAt", u.name AS "createdByName",
             (SELECT count(*)::int FROM task_steps s WHERE s.task_id=t.id) AS "stepCount",
             (SELECT count(*)::int FROM task_steps s WHERE s.task_id=t.id AND s.status IN ('completed','skipped')) AS "stepsDone",
+            (SELECT count(*)::int FROM task_steps s WHERE s.task_id=t.id AND s.status='completed') AS "stepsCompleted",
             (SELECT array_agg(DISTINCT s.agent_slug) FROM task_steps s WHERE s.task_id=t.id) AS agents,
             (SELECT count(*)::int FROM approvals a WHERE a.task_id=t.id AND a.status='pending') AS "pendingApprovals"
        FROM tasks t LEFT JOIN users u ON u.id=t.created_by

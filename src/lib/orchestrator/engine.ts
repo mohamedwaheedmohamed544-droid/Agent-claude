@@ -10,6 +10,7 @@ import { runAgentStep, StepLeaseLostError, type Checkpoint, type StepResult } fr
 import { ApprovalRequiredError, EmergencyStopError } from "../tools/executor";
 import { getWorkspaceSettings } from "../settings";
 import { randomToken, redactSecrets } from "../security/crypto";
+import { publicError } from "../public-errors";
 import { wrapUntrusted } from "../security/untrusted";
 import { truncateToTokens } from "../ai/models";
 import type { Plan } from "./planner";
@@ -329,24 +330,26 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       await query("UPDATE task_steps SET status='pending', attempts=GREATEST(attempts-1,0), updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
       return;
     }
-    const message = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 1000);
+    // Users see a short, actionable message (translated in the UI by code); the technical text goes to the audit log only.
+    const pub = publicError(e);
+    const message = pub.message;
     const attempts = step.attempts + 1; // attempts was incremented when marked running
     if (isRecoverable(e) && attempts < step.max_attempts) {
       const delay = Math.min(60, 5 * 2 ** (attempts - 1));
       await query(
         `UPDATE task_steps SET status='pending', error=$2, next_attempt_at=now() + make_interval(secs => $3), updated_at=now() WHERE id=$1 AND lease_owner=$4`,
-        [step.id, { message, attempt: attempts, recoverable: true }, delay, step.owner],
+        [step.id, { message, code: pub.code, attempt: attempts, recoverable: true }, delay, step.owner],
       );
     } else {
       const saved = await stepWrite(
         "UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
-        [step.id, { message, attempt: attempts, recoverable: false }, step.owner],
+        [step.id, { message, code: pub.code, attempt: attempts, recoverable: false }, step.owner],
       );
       if (!saved) return; // another runner holds the step: do not report a failure that was not recorded
-      await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.failed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, error: message } });
+      await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.failed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, error: pub.technical, code: pub.code } });
       const failedAgents = step.kind === "meeting" ? step.participants : [step.agent_slug];
       for (const a of failedAgents) {
-        await emitEvent({ workspaceId: task.workspace_id, agent: a, type: "step_failed", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, a), summary: `${step.title}: ${message.slice(0, 200)}` }, { refresh: false });
+        await emitEvent({ workspaceId: task.workspace_id, agent: a, type: "step_failed", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, a), summary: `${step.title}: ${message.slice(0, 200)}`, payload: { code: pub.code } }, { refresh: false });
       }
       await refreshPresence(task.workspace_id).catch(() => {});
     }
@@ -628,7 +631,8 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
     const message = redactSecrets(e instanceof Error ? e.message : String(e));
     console.error(`[engine] task ${taskId} runner error:`, message);
     if (e instanceof AppError && !isRecoverable(e)) {
-      return (await setTaskStatusFenced(taskId, owner, "failed", { error: { message } }).catch(() => false)) ? "failed" : "locked";
+      const pub = publicError(e);
+      return (await setTaskStatusFenced(taskId, owner, "failed", { error: { message: pub.message, code: pub.code } }).catch(() => false)) ? "failed" : "locked";
     }
     return "yielded";
   } finally {

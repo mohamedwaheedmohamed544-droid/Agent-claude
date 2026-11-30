@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AlertTriangle, ArrowUpRight, BookOpen, FileText, Package } from "lucide-react";
 import { timeAgo } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
+import { errorText } from "@/components/error-text";
 import { Markdown } from "@/components/markdown";
 import { AgentAvatar, AgentName, Spinner, cx } from "@/components/ui";
 import { DeliverableList, SourceList } from "@/components/tasks/deliverables";
@@ -116,7 +117,11 @@ export function MessageItem({ m, onTaskFinished }: { m: ChatMessage; onTaskFinis
         <div className="flex items-start gap-2.5 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-[13.5px] text-danger">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="whitespace-pre-wrap break-words" dir="auto">{m.content}</p>
+            <p className="whitespace-pre-wrap break-words" dir="auto">
+              {meta.kind === "error" && meta.code && meta.code !== "plan_invalid"
+                ? `${t("chat.planFailed")} ${errorText(t, m.content, meta.code)}`
+                : errorText(t, m.content)}
+            </p>
             {m.taskId && (
               <Link href={`/tasks/${m.taskId}`} className="mt-1 inline-flex items-center gap-1 font-medium underline-offset-2 hover:underline">
                 {t("chat.inspectTask")}<ArrowUpRight className="size-3.5 rtl:-scale-x-100" />

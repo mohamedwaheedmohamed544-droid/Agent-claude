@@ -160,7 +160,7 @@ export const onboarding = {
     "onb.bp.hideDetails": "Hide details",
     "onb.done.firstTitle": "Start here — your first task",
     "onb.done.firstBody": "Your team is ready. Try this now; you'll see each agent work in the office.",
-    "onb.done.firstGeneric": "Tell راشد what you need today, e.g. “Summarise this week's priorities for my team.”",
+    "onb.done.firstGeneric": "Tell Rashed what you need today, e.g. “Summarise this week's priorities for my team.”",
     "onb.done.firstCta": "Try it now",
     "inv.title": "Join {workspace} on Nexus",
     "inv.by": "{name} invited you",

@@ -7,6 +7,14 @@ import type { TaskDetail, TaskStep } from "./types";
 export const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 export const isTerminal = (s: string | undefined | null) => Boolean(s && TERMINAL.has(s));
 
+/**
+ * Status to show for a task: a failed task in which at least one step completed (so some output exists) is shown as
+ * "partially completed" instead of plain "failed". Display only; the stored status stays "failed" (retry still works).
+ */
+export function taskDisplayStatus(status: string, completedSteps: number): string {
+  return status === "failed" && completedSteps > 0 ? "partial" : status;
+}
+
 /** Poll cadence for a task: fast while executing, slower while waiting on a human, stop when done. */
 export function taskPollInterval(status: string | undefined | null): number | null {
   if (!status) return 2000;

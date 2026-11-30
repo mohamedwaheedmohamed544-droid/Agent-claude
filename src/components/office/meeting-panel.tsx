@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { ArrowUpRight, CheckCircle2, ListTodo, X } from "lucide-react";
 import { useApi, timeAgo } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
+import { errorText } from "@/components/error-text";
 import { Badge, Spinner, StatusBadge } from "@/components/ui";
 import { useOfficeDirectory } from "./office-directory";
 import type { ActivityEvent, MeetingDetail } from "@/lib/office/types";
@@ -40,7 +41,7 @@ export function MeetingPanel({ meetingId, onClose, liveVersion }: { meetingId: s
         {!m ? <Spinner /> : (
           <>
             {m.status === "failed" && m.error && (
-              <div className="mb-4 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-3 text-[12.5px] text-danger" role="alert" dir="auto">{m.error}</div>
+              <div className="mb-4 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-3 text-[12.5px] text-danger" role="alert" dir="auto">{errorText(t, m.error, m.errorCode)}</div>
             )}
             {m.agenda.length > 0 && (
               <div className="mb-4 rounded-xl bg-surface-2 px-3.5 py-3">

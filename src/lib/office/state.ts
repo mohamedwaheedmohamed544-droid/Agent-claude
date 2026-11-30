@@ -1,4 +1,5 @@
 import { query, queryOne } from "../db";
+import { countByGroup } from "./status-groups";
 import { ensureWorkspaceSeeded } from "../agents/registry";
 import { getAgentRuntime } from "../agents/runtime";
 import { eventsAfter, getPresence, recentMessages } from "./events";
@@ -23,12 +24,15 @@ export async function getOfficeState(workspaceId: string): Promise<OfficeState> 
     ),
   ]);
   const inOffice = new Set(profiles.map((p) => p.slug));
-  const live = presence.filter((p) => inOffice.has(p.agent));
+  const statusOf = new Map(presence.filter((p) => inOffice.has(p.agent)).map((p) => [p.agent, p.status]));
+  // Every office agent is counted in exactly one group, so working + meetings + idle + error = total.
+  const groups = countByGroup(profiles.map((p) => statusOf.get(p.slug)));
   const dashboard: OfficeDashboard = {
     totalAgents: profiles.length,
-    activeAgents: live.filter((p) => ["working", "thinking", "collaborating", "meeting", "waiting"].includes(p.status)).length,
-    idleAgents: live.filter((p) => p.status === "idle").length,
-    inMeetings: live.filter((p) => p.status === "meeting").length,
+    activeAgents: groups.working,
+    idleAgents: groups.idle,
+    inMeetings: groups.meeting,
+    errorAgents: groups.error,
     runningTasks: counts?.running ?? 0,
     completedTasks: counts?.completed ?? 0,
     pendingApprovals: counts?.approvals ?? 0,

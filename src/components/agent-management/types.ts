@@ -18,7 +18,7 @@ export interface AgentListItem extends AgentRecord {
   stats: AgentStats;
 }
 
-export interface AgentCounts { total: number; active: number; working: number; idle: number; inMeetings: number; inactive: number; draft: number; archived: number }
+export interface AgentCounts { total: number; active: number; working: number; idle: number; inMeetings: number; error?: number; inactive: number; draft: number; archived: number }
 export interface AgentListResponse { agents: AgentListItem[]; counts: AgentCounts }
 
 export interface EffectiveTool { name: string; description: string; category: string; riskLevel: number; allowed: boolean; reason: string | null; requiresApproval: boolean }

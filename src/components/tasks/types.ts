@@ -24,7 +24,7 @@ export interface TaskStep {
   status: string;
   output: string | null;
   meta: StepMeta | null;
-  error: { message?: string; attempt?: number; recoverable?: boolean } | null;
+  error: { message?: string; code?: string; attempt?: number; recoverable?: boolean } | null;
   attempts: number;
   maxAttempts: number;
   startedAt: string | null;
@@ -88,7 +88,7 @@ export interface TaskRecord {
   mode: string;
   result: string | null;
   summary: string | null;
-  error: { message?: string } | null;
+  error: { message?: string; code?: string } | null;
   conversationId: string | null;
   parentTaskId: string | null;
   createdAt: string;
@@ -122,6 +122,8 @@ export interface TaskListItem {
   createdByName: string | null;
   stepCount: number;
   stepsDone: number;
+  /** Steps that completed with output (not skipped); a failed task with any is shown as partially completed. */
+  stepsCompleted?: number;
   agents: string[] | null;
   pendingApprovals: number;
 }

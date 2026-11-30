@@ -10,7 +10,7 @@ import { AgentAvatar, Badge, Card, EmptyState, ErrorState, Skeleton, StatusBadge
 import { ProgressBar } from "./execution";
 import { LinkButton } from "./link-button";
 import type { TaskListItem, TaskListResponse } from "./types";
-import { formatDateTime } from "./utils";
+import { formatDateTime, taskDisplayStatus } from "./utils";
 
 const FILTERS = ["all", "running", "waiting_approval", "paused", "completed", "failed", "cancelled"] as const;
 type Filter = (typeof FILTERS)[number];
@@ -91,7 +91,7 @@ export function TaskList() {
                     <Td>{progress(x)}</Td>
                     <Td>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge status={x.status} />
+                        <StatusBadge status={taskDisplayStatus(x.status, x.stepsCompleted ?? 0)} />
                         {x.pendingApprovals > 0 && <Badge tone="warning" className="tabular-nums"><ShieldCheck className="size-3" />{x.pendingApprovals}</Badge>}
                       </div>
                     </Td>
@@ -111,7 +111,7 @@ export function TaskList() {
                 <Link href={`/tasks/${x.id}`} className="block rounded-2xl border border-border bg-surface p-4 shadow-card active:bg-surface-2">
                   <div className="flex items-start justify-between gap-3">
                     <p className="min-w-0 font-medium text-fg line-clamp-2" dir="auto">{x.title}</p>
-                    <StatusBadge status={x.status} />
+                    <StatusBadge status={taskDisplayStatus(x.status, x.stepsCompleted ?? 0)} />
                   </div>
                   <div className="mt-3">{progress(x)}</div>
                   <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-fg-3">

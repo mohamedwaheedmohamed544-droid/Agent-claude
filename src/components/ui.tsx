@@ -115,7 +115,7 @@ const STATUS_TONE: Record<string, Tone> = {
   failed: "danger", cancelled: "neutral", pending: "neutral", skipped: "neutral", approved: "success", rejected: "danger",
   expired: "neutral", executed: "success", superseded: "neutral", succeeded: "success", blocked: "danger", awaiting_approval: "warning",
   ready: "success", processing: "accent", connected: "success", disconnected: "neutral", error: "danger", active: "success",
-  proposed: "warning", archived: "neutral",
+  proposed: "warning", archived: "neutral", partial: "warning",
 };
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
@@ -174,18 +174,40 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
 }
 
 export function Tabs<T extends string>({ value, onChange, items, className }: { value: T; onChange: (v: T) => void; items: Array<{ value: T; label: React.ReactNode; count?: number }>; className?: string }) {
+  // When the tabs are wider than the screen they scroll; a fade at the clipped edge shows that more tabs exist, and the
+  // selected tab is scrolled into view. Works in both directions (scrollLeft is negative in RTL).
+  const listRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ start: false, end: false });
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const update = () => {
+      const pos = Math.abs(el.scrollLeft);
+      setEdges({ start: pos > 1, end: pos + el.clientWidth < el.scrollWidth - 1 });
+    };
+    update();
+    el.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    el.addEventListener("scroll", update, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    ro?.observe(el);
+    return () => { el.removeEventListener("scroll", update); ro?.disconnect(); };
+  }, [value, items.length]);
   return (
-    <div role="tablist" className={cx("inline-flex max-w-full overflow-x-auto rounded-xl border border-border bg-surface-2 p-1 gap-0.5", className)}>
-      {items.map((it) => (
-        <button
-          key={it.value} role="tab" aria-selected={value === it.value} onClick={() => onChange(it.value)}
-          className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors",
-            value === it.value ? "bg-surface text-fg shadow-card" : "text-fg-3 hover:text-fg")}
-        >
-          {it.label}
-          {it.count !== undefined && <span className="rounded-full bg-surface-3 px-1.5 text-[11px] text-fg-2">{it.count}</span>}
-        </button>
-      ))}
+    <div className={cx("relative inline-flex max-w-full", className)}>
+      <div ref={listRef} role="tablist" className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border bg-surface-2 p-1 gap-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {items.map((it) => (
+          <button
+            key={it.value} role="tab" aria-selected={value === it.value} onClick={() => onChange(it.value)}
+            className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors",
+              value === it.value ? "bg-surface text-fg shadow-card" : "text-fg-3 hover:text-fg")}
+          >
+            {it.label}
+            {it.count !== undefined && <span className="rounded-full bg-surface-3 px-1.5 text-[11px] text-fg-2">{it.count}</span>}
+          </button>
+        ))}
+      </div>
+      {edges.start && <span aria-hidden="true" className="pointer-events-none absolute inset-y-px start-px w-8 rounded-s-xl bg-gradient-to-r from-surface-2 to-transparent rtl:bg-gradient-to-l" />}
+      {edges.end && <span aria-hidden="true" className="pointer-events-none absolute inset-y-px end-px w-10 rounded-e-xl bg-gradient-to-l from-surface-2 via-surface-2/70 to-transparent rtl:bg-gradient-to-r" />}
     </div>
   );
 }

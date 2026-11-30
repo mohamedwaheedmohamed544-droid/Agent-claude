@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Building2, ChevronDown, LayoutGrid, ListChecks, Users, Volume2, VolumeX } from "lucide-react";
 import { useApi, timeAgo } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
+import { presenceGroup } from "@/lib/office/status-groups";
 import { Alert, Badge, ErrorState, Select, Spinner, StatusBadge, Tabs, cx } from "@/components/ui";
 import type { AgentStatus, OfficeZone } from "@/lib/office/types";
 import { useOffice } from "./use-office";
@@ -37,8 +38,9 @@ function webglAvailable(): boolean {
   }
 }
 
+// Same grouping as the counters (lib/office/status-groups), so a filter shows exactly the agents its counter counts.
 const matchesFilter = (status: AgentStatus, f: Filter) =>
-  f === "all" ? true : f === "active" ? ["working", "thinking", "collaborating", "waiting", "meeting"].includes(status) : f === "idle" ? status === "idle" || status === "paused" : f === "meeting" ? status === "meeting" : status === "error";
+  f === "all" ? true : presenceGroup(status) === (f === "active" ? "working" : f);
 
 export function OfficeView() {
   const { t, locale, can } = useApp();
@@ -53,6 +55,8 @@ export function OfficeView() {
   const [quality, setQuality] = useState<"auto" | "high" | "low">("auto");
   const [voice, setVoice] = useState(false);
   const [feedOpen, setFeedOpen] = useState(true);
+  // On small screens the live feed starts collapsed so it does not cover the 3D office.
+  useEffect(() => { if (!window.matchMedia("(min-width: 1024px)").matches) setFeedOpen(false); }, []);
   const [meetingDialog, setMeetingDialog] = useState<{ open: boolean; initial: string | null }>({ open: false, initial: null });
   const [webgl, setWebgl] = useState<boolean | null>(null);
   const [liveVersion, setLiveVersion] = useState(0);
@@ -82,8 +86,8 @@ export function OfficeView() {
         }
       }
     }
-    const started = events.find((e) => e.type === "meeting_started" && e.meetingId);
-    if (started?.meetingId) setMeetingId((cur) => cur ?? started.meetingId);
+    // Meeting minutes are not opened automatically (they covered the scene, and on phones appeared before the office);
+    // a new meeting shows in the live feed and the meetings list, where it can be opened.
   }), [onEvents]);
 
   const presenceBy = useMemo(() => new Map((state?.presence ?? []).map((p) => [p.agent, p])), [state?.presence]);
@@ -102,7 +106,7 @@ export function OfficeView() {
   const liveMeeting = state.meetings.find((m) => m.status === "in_progress");
   const stats: Array<[string, number, string?]> = [
     ["office.stat.total", d.totalAgents], ["office.stat.active", d.activeAgents, "text-accent"], ["office.stat.idle", d.idleAgents],
-    ["office.stat.inMeetings", d.inMeetings, "text-info"], ["office.stat.running", d.runningTasks], ["office.stat.completed", d.completedTasks, "text-success"],
+    ["office.stat.inMeetings", d.inMeetings, "text-info"], ["office.stat.error", d.errorAgents ?? 0, d.errorAgents ? "text-danger" : undefined], ["office.stat.running", d.runningTasks], ["office.stat.completed", d.completedTasks, "text-success"],
     ["office.stat.approvals", d.pendingApprovals, d.pendingApprovals ? "text-warning" : undefined], ["office.stat.meetings", d.currentMeetings],
   ];
   const showScene = (view === "office" || view === "departments") && webgl;

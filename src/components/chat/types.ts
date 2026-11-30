@@ -11,6 +11,8 @@ export interface Conversation {
 
 export interface MessageMeta {
   kind?: "direct" | "task_started" | "task_result" | "task_failed" | "error";
+  /** Error code for translation (kind "error"; see src/lib/public-errors-shared.ts). */
+  code?: string;
   attachments?: Array<{ id: string; filename: string }>;
   plan?: { mode?: string; steps: Array<{ key: string; agent: string; title: string; depends_on: string[] }> };
   sources?: Source[];

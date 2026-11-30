@@ -12,6 +12,7 @@ import { query, queryOne, transaction } from "../db";
 import { badRequest, forbidden, notFound } from "../errors";
 import { audit } from "../audit";
 import { ROLE_RANK, type Role } from "../auth/session";
+import { publicError } from "../public-errors";
 import { redactSecrets } from "../security/crypto";
 
 export const FREQUENCIES = ["daily", "weekdays", "weekly", "monthly"] as const;
@@ -174,9 +175,9 @@ async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<stri
     await audit({ workspaceId: s.workspace_id, userId: s.created_by, actorType: "system", action: "schedule.ran", targetType: "schedule", targetId: s.id, metadata: { trigger, taskId, workflowId: s.workflow_id } });
     return taskId;
   } catch (e) {
-    const msg = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 500);
-    await query("UPDATE scheduled_tasks SET last_error=$2, updated_at=now() WHERE id=$1", [s.id, msg]);
-    await audit({ workspaceId: s.workspace_id, actorType: "system", action: "schedule.failed", targetType: "schedule", targetId: s.id, metadata: { trigger, error: msg } });
+    const pub = publicError(e);
+    await query("UPDATE scheduled_tasks SET last_error=$2, updated_at=now() WHERE id=$1", [s.id, pub.message]);
+    await audit({ workspaceId: s.workspace_id, actorType: "system", action: "schedule.failed", targetType: "schedule", targetId: s.id, metadata: { trigger, error: pub.technical, code: pub.code } });
     return null;
   }
 }

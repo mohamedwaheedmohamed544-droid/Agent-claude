@@ -29,10 +29,22 @@ const DICTS: Record<Locale, Record<string, string>> = {
 
 export type TFunction = (key: string, vars?: Record<string, string | number>) => string;
 
+/**
+ * Plural forms: when `vars.n` is a number and the dictionary has `key.<category>` (CLDR categories: zero, one, two,
+ * few, many, other — Arabic uses all six, English one/other), that form is used; otherwise the plain key.
+ */
+const PLURALS: Record<Locale, Intl.PluralRules> = { en: new Intl.PluralRules("en"), ar: new Intl.PluralRules("ar") };
+
 export function createT(locale: Locale): TFunction {
   const dict = DICTS[locale] ?? DICTS.en;
   return (key, vars) => {
-    let s = dict[key] ?? DICTS.en[key] ?? key;
+    let s: string | undefined;
+    if (vars && typeof vars.n === "number") {
+      const cat = (PLURALS[locale] ?? PLURALS.en).select(vars.n);
+      s = dict[`${key}.${cat}`] ?? dict[`${key}.other`];
+      if (s === undefined && locale !== "en" && dict[key] === undefined) s = DICTS.en[`${key}.${PLURALS.en.select(vars.n)}`];
+    }
+    s ??= dict[key] ?? DICTS.en[key] ?? key;
     if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
     return s;
   };
