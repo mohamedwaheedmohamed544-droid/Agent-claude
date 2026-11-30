@@ -17,7 +17,7 @@ import { audit } from "../audit";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security/crypto";
 import { verifyPassword } from "./password";
 import { generateTotpSecret, matchTotp, otpauthUri } from "./totp";
-import { clearLoginFailures, recordLoginFailure } from "./lockout";
+import { assertNotLocked, clearLoginFailures, recordLoginFailure } from "./lockout";
 import { createSession, PLATFORM_SESSION_HOURS } from "./session";
 import { getPlatformRole } from "../platform/role-store";
 import { platformAudit } from "../platform/audit";
@@ -158,6 +158,9 @@ export async function createChallenge(userId: string): Promise<string> {
  */
 export async function completeChallenge(token: string, code: string, meta: { ip?: string | null; userAgent?: string | null }) {
   if (!token || token.length > 200) throw new AppError(401, "mfa_challenge_expired", "Your sign-in expired. Please sign in again.");
+  // A locked email cannot finish signing in, whatever challenges were opened before the lock.
+  const owner = await queryOne<{ email: string }>("SELECT u.email FROM mfa_challenges ch JOIN users u ON u.id=ch.user_id WHERE ch.token_hash=$1", [sha256(token)]);
+  if (owner) await assertNotLocked(owner.email);
   const outcome = await transaction(async (c) => {
     const ch = await queryOne<{ user_id: string; attempts: number; email: string; last_workspace_id: string | null }>(
       `SELECT ch.user_id, ch.attempts, u.email, u.last_workspace_id FROM mfa_challenges ch JOIN users u ON u.id=ch.user_id

@@ -8,7 +8,7 @@ import { query, queryOne } from "@/lib/db";
 import { createSession, userFromToken } from "@/lib/auth/session";
 import { base32Decode, base32Encode, matchTotp, timeStep, totpAt } from "@/lib/auth/totp";
 import { completeChallenge, confirmEnrollment, createChallenge, disableMfa, mfaStatus, regenerateRecoveryCodes, startEnrollment, CHALLENGE_MAX_ATTEMPTS } from "@/lib/auth/mfa";
-import { assertNotLocked, clearLoginFailures, MAX_FAILURES, recordLoginFailure } from "@/lib/auth/lockout";
+import { assertNotLocked, clearLoginFailures, MAX_FAILURES, pruneLoginFailures, recordLoginFailure } from "@/lib/auth/lockout";
 import { grantPlatformRole } from "@/lib/platform/role-store";
 import { canUsePlatform, requirePlatformPermission } from "@/lib/platform/roles";
 import { randomUUID } from "node:crypto";
@@ -195,5 +195,45 @@ describe("Platform roles require MFA", () => {
     await disableMfa(e.userId, PASSWORD, code(e.secret, 0));
     expect((await mfaStatus(e.userId)).enabled).toBe(false);
     expect((await userFromToken(e.own.token))!.mfaVerified).toBe(false);
+  });
+});
+
+describe("Review fixes", () => {
+  it("a locked email cannot finish sign-in, even with a challenge opened before the lock", async () => {
+    const e = await enrolled();
+    const opened = await Promise.all(Array.from({ length: 3 }, () => createChallenge(e.userId)));
+    for (let i = 0; i < MAX_FAILURES; i++) await recordLoginFailure(e.email);
+    // The lock voids the pending challenges, so they stay unusable even after it expires.
+    await expect(completeChallenge(opened[0], code(e.secret, 0), {})).rejects.toMatchObject({ code: "mfa_challenge_expired" });
+    // A challenge that slipped in at the moment of the lock is refused while the lock holds.
+    const late = await createChallenge(e.userId);
+    await expect(completeChallenge(late, code(e.secret, 0), {})).rejects.toMatchObject({ status: 429, code: "account_locked" });
+    await clearLoginFailures(e.email);
+    await expect(completeChallenge(opened[1], code(e.secret, 0), {})).rejects.toMatchObject({ code: "mfa_challenge_expired" });
+    await completeChallenge(late, code(e.secret, 0), {}); // still valid once the lock is gone
+  });
+});
+
+describe("Review fixes (sessions and housekeeping)", () => {
+  it("granting a platform role caps the person's existing long sessions to 12 hours", async () => {
+    const u = await makeUser("Promoted customer");
+    const s = await createSession(u.userId);
+    expect(s.expires.getTime() - Date.now()).toBeGreaterThan(29 * 86400_000);
+    await grantPlatformRole({ userId: u.userId, role: "readonly", grantedBy: null });
+    const row = await queryOne<{ ms: number }>("SELECT extract(epoch FROM expires_at - now()) * 1000 AS ms FROM sessions WHERE user_id=$1", [u.userId]);
+    expect(Number(row!.ms)).toBeLessThanOrEqual(12 * 3600_000 + 1000);
+    await query("DELETE FROM platform_roles WHERE user_id=$1", [u.userId]);
+  });
+
+  it("stale failure rows are pruned; active locks are kept", async () => {
+    const stale = `${randomUUID()}@nowhere.test`;
+    const locked = `${randomUUID()}@nowhere.test`;
+    await recordLoginFailure(stale);
+    await query("UPDATE login_failures SET last_failed_at=now() - interval '2 days' WHERE email=$1", [stale]);
+    for (let i = 0; i < MAX_FAILURES; i++) await recordLoginFailure(locked);
+    await query("UPDATE login_failures SET last_failed_at=now() - interval '2 days' WHERE email=$1", [locked]);
+    await pruneLoginFailures();
+    expect(await query("SELECT 1 FROM login_failures WHERE email=$1", [stale])).toHaveLength(0);
+    await expect(assertNotLocked(locked)).rejects.toMatchObject({ status: 429 });
   });
 });
