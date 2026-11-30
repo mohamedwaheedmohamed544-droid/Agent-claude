@@ -174,8 +174,7 @@ function LogRow({ log: l }: { log: AuditLog }) {
           <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Actor log={l} />
-              <span className="text-[13.5px] text-fg">{label}</span>
-              <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-3" dir="ltr">{l.action}</code>
+              <span className="text-[13.5px] text-fg" title={l.action}>{label}</span>
             </div>
             <time dateTime={l.createdAt} title={f.date(l.createdAt)} className="shrink-0 text-[12px] tabular-nums text-fg-3">
               {f.time(l.createdAt)} · {timeAgo(l.createdAt, t)}
@@ -186,13 +185,13 @@ function LogRow({ log: l }: { log: AuditLog }) {
               {l.targetType && (
                 <span>
                   {tOr(t, `activity.target.${l.targetType}`, l.targetType)}
-                  {l.targetId && <>: <span className="break-all font-mono text-fg-2" dir="ltr">{l.targetId.length > 40 ? `${l.targetId.slice(0, 8)}…` : l.targetId}</span></>}
                 </span>
               )}
               {taskId && <Link href={`/tasks/${taskId}`} className="font-medium text-accent hover:underline">{t("activity.openTask")}</Link>}
             </p>
           )}
-          {meta && (
+          {/* Technical identifiers (event name, target id) and metadata are shown only on request. */}
+          {(
             <div className="mt-1.5">
               <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={detailId}
                 className="inline-flex items-center gap-1 text-[12px] font-medium text-fg-3 hover:text-fg">
@@ -201,7 +200,7 @@ function LogRow({ log: l }: { log: AuditLog }) {
               </button>
               {open && (
                 <pre id={detailId} dir="ltr" className="mt-1.5 max-h-80 overflow-auto rounded-lg border border-border bg-surface-2 p-3 text-start font-mono text-[12px] leading-relaxed text-fg-2">
-                  {JSON.stringify(meta, null, 2)}
+                  {JSON.stringify({ event: l.action, ...(l.targetId ? { target: `${l.targetType ?? ""}:${l.targetId}` } : {}), ...(meta ?? {}) }, null, 2)}
                 </pre>
               )}
             </div>

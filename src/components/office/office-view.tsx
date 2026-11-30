@@ -55,6 +55,8 @@ export function OfficeView() {
   const [quality, setQuality] = useState<"auto" | "high" | "low">("auto");
   const [voice, setVoice] = useState(false);
   const [feedOpen, setFeedOpen] = useState(true);
+  // On small screens the live feed starts collapsed so it does not cover the 3D office.
+  useEffect(() => { if (!window.matchMedia("(min-width: 1024px)").matches) setFeedOpen(false); }, []);
   const [meetingDialog, setMeetingDialog] = useState<{ open: boolean; initial: string | null }>({ open: false, initial: null });
   const [webgl, setWebgl] = useState<boolean | null>(null);
   const [liveVersion, setLiveVersion] = useState(0);
@@ -84,8 +86,8 @@ export function OfficeView() {
         }
       }
     }
-    const started = events.find((e) => e.type === "meeting_started" && e.meetingId);
-    if (started?.meetingId) setMeetingId((cur) => cur ?? started.meetingId);
+    // Meeting minutes are not opened automatically (they covered the scene, and on phones appeared before the office);
+    // a new meeting shows in the live feed and the meetings list, where it can be opened.
   }), [onEvents]);
 
   const presenceBy = useMemo(() => new Map((state?.presence ?? []).map((p) => [p.agent, p])), [state?.presence]);

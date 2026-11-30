@@ -181,18 +181,17 @@ export function StepDetail({ step, execs, artifactSizes, full }: { step: TaskSte
           <AgentAvatar slug={step.agent} />
           <div className="min-w-0">
             <p className="text-[14px] font-semibold text-fg" dir="auto">{step.title}</p>
-            <p className="text-[12px] text-fg-3"><AgentName slug={step.agent} /> · <code className="font-mono" dir="ltr">{step.key}</code></p>
+            <p className="text-[12px] text-fg-3"><AgentName slug={step.agent} /></p>
           </div>
         </div>
         <StatusBadge status={step.status} />
       </div>
 
-      <dl className="grid grid-cols-2 gap-2 text-[12.5px] sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-2 text-[12.5px] sm:grid-cols-3">
         {[
           [t("tasks.attempts"), `${step.attempts}/${step.maxAttempts}`],
           [t("tasks.duration"), formatDuration(dur)],
           [t("tasks.started"), formatDateTime(step.startedAt, locale)],
-          [t("tasks.model"), step.meta?.model ?? "—"],
         ].map(([k, v]) => (
           <div key={k} className="min-w-0 rounded-lg bg-surface-2 px-2.5 py-1.5">
             <dt className="text-[11px] text-fg-3">{k}</dt>
@@ -209,9 +208,6 @@ export function StepDetail({ step, execs, artifactSizes, full }: { step: TaskSte
 
       {full && (
         <>
-          <Section title={t("tasks.instruction")}>
-            <p className="whitespace-pre-wrap rounded-xl bg-surface-2 px-3 py-2 text-[13px] leading-relaxed text-fg-2" dir="auto">{step.input}</p>
-          </Section>
           {step.expectedOutput && (
             <Section title={t("tasks.expectedOutput")}>
               <p className="text-[13px] leading-relaxed text-fg-2" dir="auto">{step.expectedOutput}</p>
@@ -222,6 +218,19 @@ export function StepDetail({ step, execs, artifactSizes, full }: { step: TaskSte
               <p className="text-[13px] text-fg-2" dir="auto">{step.condition}</p>
             </Section>
           )}
+          {/* Technical details (agent instructions, model, step key) are kept out of the main view for business users. */}
+          <details className="group rounded-xl border border-border px-3 py-2 text-[13px]">
+            <summary className="cursor-pointer select-none font-medium text-fg-2">{t("tasks.technicalDetails")}</summary>
+            <div className="mt-2 space-y-3">
+              <dl className="grid grid-cols-2 gap-2 text-[12.5px]">
+                <div className="min-w-0 rounded-lg bg-surface-2 px-2.5 py-1.5"><dt className="text-[11px] text-fg-3">{t("tasks.model")}</dt><dd className="truncate font-medium text-fg" dir="ltr">{step.meta?.model ?? "—"}</dd></div>
+                <div className="min-w-0 rounded-lg bg-surface-2 px-2.5 py-1.5"><dt className="text-[11px] text-fg-3">{t("tasks.stepKey")}</dt><dd className="truncate font-mono text-fg" dir="ltr">{step.key}</dd></div>
+              </dl>
+              <Section title={t("tasks.instruction")}>
+                <p className="whitespace-pre-wrap rounded-xl bg-surface-2 px-3 py-2 text-[13px] leading-relaxed text-fg-2" dir="auto">{step.input}</p>
+              </Section>
+            </div>
+          </details>
         </>
       )}
 
