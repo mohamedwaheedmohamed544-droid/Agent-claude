@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { accountForSession } from "../platform/accounts";
 import { WORKSPACE_COOKIE, getMembership, getSessionUser, listMemberships } from "./session";
 import { getWorkspaceSettings } from "../settings";
 import { deletionStatus } from "../data-lifecycle";
@@ -20,6 +21,7 @@ export async function requirePageSession(): Promise<SessionInfo> {
     workspaces,
     currentWorkspace: current,
     emergencyStop: settings?.emergencyStop ?? false,
+    account: current ? await accountForSession(current.workspaceId) : null,
     deletionScheduledFor: current ? ((await deletionStatus(current.workspaceId))?.scheduledFor?.toISOString() ?? null) : null,
   };
 }

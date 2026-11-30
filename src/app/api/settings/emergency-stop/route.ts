@@ -26,4 +26,4 @@ export const POST = workspaceRoute(async ({ req, workspaceId, user, role, ip }) 
   }
   await audit({ workspaceId, userId: user.id, actorType: "user", action: active ? "emergency_stop.engaged" : "emergency_stop.released", metadata: { tasksPaused: paused }, ip });
   return { emergencyStop: active, tasksPaused: paused };
-});
+}, { allowWhenSuspended: true }); // stopping work is always allowed

@@ -13,6 +13,8 @@ export interface SessionInfo {
   currentWorkspace: { workspaceId: string; workspaceName: string; role: Role } | null;
   deletionScheduledFor?: string | null;
   emergencyStop: boolean;
+  /** Account state of the current workspace's customer (null = no workspace). */
+  account?: { status: "trial" | "active" | "past_due" | "suspended" | "cancelled"; trialEndsAt: string | null } | null;
 }
 
 interface AppContextValue {

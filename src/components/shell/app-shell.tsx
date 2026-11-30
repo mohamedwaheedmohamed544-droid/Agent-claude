@@ -120,6 +120,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMobileOpen(true)} approvals={pending?.approvals ?? []} reloadApprovals={reloadPending} />
+        {session.account && session.account.status !== "active" && <AccountBanner account={session.account} />}
         {session.emergencyStop && <EmergencyBanner />}
         {session.deletionScheduledFor && <DeletionBanner at={session.deletionScheduledFor} />}
         <BudgetBanner />
@@ -308,6 +309,20 @@ function UserMenu() {
         <span className="block truncate text-[11.5px] text-fg-3">{session.user.email}</span>
       </span>
       <button onClick={logout} className="rounded-lg p-1.5 text-fg-3 hover:bg-surface-2 hover:text-fg" title={t("shell.signOut")} aria-label={t("shell.signOut")}><LogOut className="size-4" /></button>
+    </div>
+  );
+}
+
+/** Account state set by the platform: trial end, payment overdue, or suspended/cancelled (read-only). */
+function AccountBanner({ account }: { account: NonNullable<ReturnType<typeof useApp>["session"]["account"]> }) {
+  const { t, locale } = useApp();
+  const blocked = account.status === "suspended" || account.status === "cancelled";
+  const date = account.trialEndsAt ? new Intl.DateTimeFormat(locale === "ar" ? "ar" : "en", { dateStyle: "medium" }).format(new Date(account.trialEndsAt)) : "";
+  return (
+    <div role={blocked ? "alert" : "status"} data-testid="account-banner"
+      className={cx("border-b px-4 py-2.5 text-center text-[13px] font-medium",
+        blocked ? "border-danger/30 bg-danger-soft text-danger" : account.status === "past_due" ? "border-warning/30 bg-warning-soft text-warning" : "border-border bg-surface-2 text-fg-2")}>
+      {t(`account.banner.${account.status}`, { date })}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
+import { assertAccountActive } from "./platform/accounts";
 import { cookies } from "next/headers";
 import { ZodError } from "zod";
 import { query } from "./db";
@@ -170,7 +171,11 @@ export function userRoute(handler: Handler<UserContext>, opts: { rate?: RateOpts
  * Authenticated, workspace-scoped route. Every query in the handler MUST filter on ctx.workspaceId.
  * minRole defaults to 'viewer' for GET and 'member' for mutations.
  */
-export function workspaceRoute(handler: Handler<WorkspaceContext>, opts: { minRole?: Role; rate?: RateOpts } = {}) {
+/**
+ * `allowWhenSuspended`: the route may write while the account is suspended or cancelled (data export, deletion request,
+ * stopping work, read-only searches). Every other write is refused with account_suspended; reads always work.
+ */
+export function workspaceRoute(handler: Handler<WorkspaceContext>, opts: { minRole?: Role; rate?: RateOpts; allowWhenSuspended?: boolean } = {}) {
   return async (req: NextRequest, args: RouteArgs) => {
     const started = Date.now();
     const rid = requestId(req);
@@ -185,6 +190,7 @@ export function workspaceRoute(handler: Handler<WorkspaceContext>, opts: { minRo
       wsId = workspaceId;
       const min = opts.minRole ?? (req.method === "GET" ? "viewer" : "member");
       if (ROLE_RANK[role] < ROLE_RANK[min]) throw forbidden();
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !opts.allowWhenSuspended) await assertAccountActive(workspaceId);
       await applyRate(opts.rate ?? { limit: 240, windowSec: 60, bucket: "ws-default" }, `u:${user.id}`, new URL(req.url).pathname);
       const res = toResponse(await handler({ req, ip: clientIp(req), user, workspaceId, role, params: (await args?.params) ?? {} }));
       status = res.status;

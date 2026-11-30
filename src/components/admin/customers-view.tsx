@@ -7,11 +7,13 @@ import { useApp } from "@/components/providers";
 import { Badge, Button, Card, ErrorState, Input, PageHeader, Skeleton, Table, Td, Th } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
+import { ACCOUNT_TONE } from "./account-status-card";
 
 export interface Usage { costUsd: number; tokens: number; requests: number }
 interface Customer {
   kind: "organization" | "workspace"; id: string; name: string; createdAt: string; owner: { name: string; email: string } | null;
   workspaces: number; members: number; tasks: number; activeAgents: number; lastActivityAt: string | null; deletionScheduled: number;
+  account: { status: string };
   usage30d?: Usage;
 }
 
@@ -55,6 +57,7 @@ export function CustomersView() {
                     <Link href={`/admin/customers/${c.kind}/${c.id}`} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{c.name}</bdi></Link>
                     <span className="mt-0.5 flex flex-wrap gap-1.5">
                       <Badge tone={c.kind === "organization" ? "accent" : "neutral"}>{t(`adm.cust.kind.${c.kind}`)}</Badge>
+                      {c.account.status !== "active" && <Badge tone={ACCOUNT_TONE[c.account.status] ?? "neutral"}>{t(`adm.acct.status.${c.account.status}`)}</Badge>}
                       {c.deletionScheduled > 0 && <Badge tone="danger">{t("adm.cust.deletion")}</Badge>}
                     </span>
                   </Td>

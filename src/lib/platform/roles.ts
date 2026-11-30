@@ -23,6 +23,7 @@ export const PLATFORM_PERMISSIONS = {
   "platform.overview.view": ["owner", "support", "finance", "readonly"],
   "platform.registry.view": ["owner", "support", "readonly"],
   "platform.registry.manage": ["owner"],
+  "platform.accounts.manage": ["owner", "finance"],
 } as const satisfies Record<string, readonly PlatformRole[]>;
 export type PlatformPermission = keyof typeof PLATFORM_PERMISSIONS;
 

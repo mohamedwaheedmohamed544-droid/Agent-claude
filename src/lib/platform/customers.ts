@@ -15,6 +15,7 @@ export interface CustomerRow {
   owner: { name: string; email: string } | null;
   workspaces: number; members: number; tasks: number; activeAgents: number;
   lastActivityAt: Date | null; deletionScheduled: number;
+  account: { status: string; reason: string | null; trialEndsAt: Date | null; updatedAt: Date | null };
   usage30d?: CustomerUsage;
 }
 
@@ -44,6 +45,7 @@ function aggregates(includeUsage: boolean) {
 type Row = {
   kind: CustomerKind; id: string; name: string; created_at: Date; owner_name: string | null; owner_email: string | null;
   workspaces: number; members: number; tasks: number; active_agents: number; last_activity_at: Date | null; deletion_scheduled: number;
+  account_status: string | null; account_reason: string | null; trial_ends_at: Date | null; account_updated_at: Date | null;
   usage_30d?: { costUsd: number; tokens: string | number; requests: number };
 };
 
@@ -53,6 +55,7 @@ function toCustomer(r: Row): CustomerRow {
     owner: r.owner_email ? { name: r.owner_name ?? "", email: r.owner_email } : null,
     workspaces: r.workspaces, members: r.members, tasks: r.tasks, activeAgents: r.active_agents,
     lastActivityAt: r.last_activity_at, deletionScheduled: r.deletion_scheduled,
+    account: { status: r.account_status ?? "active", reason: r.account_reason, trialEndsAt: r.trial_ends_at, updatedAt: r.account_updated_at },
     ...(r.usage_30d ? { usage30d: { costUsd: Number(r.usage_30d.costUsd), tokens: Number(r.usage_30d.tokens), requests: r.usage_30d.requests } } : {}),
   };
 }
@@ -63,11 +66,14 @@ export async function listCustomers(opts: { q?: string | null; page?: number; pa
   const page = Math.max(opts.page ?? 1, 1);
   const q = opts.q?.trim() ? `%${opts.q.trim().replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
   const filtered = `
-    SELECT c.*, u.name AS owner_name, u.email AS owner_email FROM (${CUSTOMERS}) c LEFT JOIN users u ON u.id = c.owner_id
+    SELECT c.*, u.name AS owner_name, u.email AS owner_email,
+           a.status AS account_status, a.reason AS account_reason, a.trial_ends_at, a.updated_at AS account_updated_at
+      FROM (${CUSTOMERS}) c LEFT JOIN users u ON u.id = c.owner_id
+      LEFT JOIN customer_accounts a ON a.kind = c.kind AND a.customer_id = c.id
      WHERE ($1::text IS NULL OR c.name ILIKE $1 OR u.email ILIKE $1)`;
   const total = (await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM (${filtered}) f`, [q]))!.n;
   const rows = await query<Row>(
-    `SELECT c.kind, c.id, c.name, c.created_at, c.owner_name, c.owner_email, ${aggregates(opts.includeUsage)}
+    `SELECT c.kind, c.id, c.name, c.created_at, c.owner_name, c.owner_email, c.account_status, c.account_reason, c.trial_ends_at, c.account_updated_at, ${aggregates(opts.includeUsage)}
        FROM (${filtered} ORDER BY c.created_at DESC, c.id LIMIT $2 OFFSET $3) c
       ORDER BY c.created_at DESC, c.id`,
     [q, pageSize, (page - 1) * pageSize]);
@@ -88,8 +94,11 @@ export interface CustomerDetail extends CustomerRow {
 /** One customer's structure and counts (no content). null if it does not exist. */
 export async function getCustomer(kind: CustomerKind, id: string, includeUsage: boolean): Promise<CustomerDetail | null> {
   const head = await queryOne<Row>(
-    `SELECT c.kind, c.id, c.name, c.created_at, u.name AS owner_name, u.email AS owner_email, ${aggregates(includeUsage)}
-       FROM (${CUSTOMERS}) c LEFT JOIN users u ON u.id = c.owner_id WHERE c.kind = $1 AND c.id = $2`, [kind, id]);
+    `SELECT c.kind, c.id, c.name, c.created_at, u.name AS owner_name, u.email AS owner_email,
+            a.status AS account_status, a.reason AS account_reason, a.trial_ends_at, a.updated_at AS account_updated_at, ${aggregates(includeUsage)}
+       FROM (${CUSTOMERS}) c LEFT JOIN users u ON u.id = c.owner_id
+       LEFT JOIN customer_accounts a ON a.kind = c.kind AND a.customer_id = c.id
+      WHERE c.kind = $1 AND c.id = $2`, [kind, id]);
   if (!head) return null;
   const wsFilter = kind === "organization" ? "w.organization_id = $1" : "w.id = $1 AND w.organization_id IS NULL";
   const workspaces = await query<{

@@ -7,6 +7,7 @@
  * (so schedules fire within ~20 s while anyone has Nexus open, even on Vercel Hobby's daily cron).
  */
 import { getMembership } from "../auth/session";
+import { isAccountBlocked } from "../platform/accounts";
 import { z } from "zod";
 import { query, queryOne, transaction } from "../db";
 import { badRequest, forbidden, notFound } from "../errors";
@@ -154,6 +155,10 @@ const DUE_COLS = "id, workspace_id, created_by, title, prompt, frequency, weekda
 
 /** Starts one run of a schedule as its creator. Returns the task id (null for a direct answer). */
 async function startRun(s: DueRow, trigger: "schedule" | "manual"): Promise<string | null> {
+  if (await isAccountBlocked(s.workspace_id)) {
+    await query("UPDATE scheduled_tasks SET last_error=$2, updated_at=now() WHERE id=$1", [s.id, "Skipped: this account is suspended."]);
+    return null;
+  }
   const access = await getMembership(s.created_by, s.workspace_id);
   const locale = (await queryOne<{ locale: "en" | "ar" }>("SELECT locale FROM users WHERE id=$1", [s.created_by]))?.locale ?? "en";
   const member = access ? { role: access.role, locale } : null;

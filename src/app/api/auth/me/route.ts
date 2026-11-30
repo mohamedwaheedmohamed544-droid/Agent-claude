@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { cookies } from "next/headers";
+import { accountForSession } from "@/lib/platform/accounts";
 import { readJson, userRoute } from "@/lib/api";
 import { query } from "@/lib/db";
 import { WORKSPACE_COOKIE, getMembership, listMemberships } from "@/lib/auth/session";
@@ -17,6 +18,7 @@ export const GET = userRoute(async ({ user }) => {
     workspaces: memberships,
     currentWorkspace: current,
     emergencyStop: settings?.emergencyStop ?? false,
+    account: current ? await accountForSession(current.workspaceId) : null,
     deletionScheduledFor: current ? (await deletionStatus(current.workspaceId))?.scheduledFor ?? null : null,
   };
 });

@@ -19,4 +19,4 @@ export const POST = workspaceRoute(async ({ req, workspaceId, user }) => {
   return {
     hits: hits.map((h) => ({ fileId: h.fileId, filename: h.filename, chunkIndex: h.chunkIndex, content: h.content, score: h.score, metadata: h.metadata })),
   };
-}, { minRole: "viewer", rate: { limit: 60, windowSec: 60, bucket: "knowledge-search" } });
+}, { minRole: "viewer", rate: { limit: 60, windowSec: 60, bucket: "knowledge-search" }, allowWhenSuspended: true }); // a read
