@@ -45,8 +45,9 @@ never see it.
 | --- | --- |
 | Customer (no platform role) | 404 for every `/admin` page and 403 from `/api/admin/*`; nothing is recorded |
 | Platform role, session without two-step verification | Only a notice asking them to turn it on and sign in again |
-| `owner` | Overview, Customers, Audit log, Platform roles, Encryption keys |
-| `support`, `finance`, `readonly` | Overview (platform-wide totals) and Customers (money figures for `finance` only) |
+| `owner` | Overview, Customers, Platform health, Audit log, Platform roles, Encryption keys |
+| `support`, `readonly` | Overview, Customers (no money figures), Platform health (no encryption keys) |
+| `finance` | Overview, Customers (with money figures) |
 
 - Every page and every `/api/admin/*` route checks the permission **on the server** (`page-guard.ts`, `guard.ts`). The
   menu only hides what the role cannot open; opening a page directly shows "Not available for your role".
@@ -75,6 +76,27 @@ Phase 1 step 5. A read-only view of the customers, for every platform role.
   A test plants a secret string in all of these and checks it appears in no response.
 - Opening a customer's detail page is written to the platform audit log (`platform.customer.viewed`).
 - Endpoints: `GET /api/admin/customers?q=&page=`, `GET /api/admin/customers/:kind/:id` (`kind` = organization | workspace).
+
+## Platform health (`/admin/health`)
+
+Phase 1 step 6. Infrastructure and platform-wide signals, for `owner`, `support` and `readonly` (not `finance`).
+
+- **Last 24 hours:** tasks completed and failed, AI calls, failed AI calls and AI cost, across all customers.
+- **AI providers (platform keys):** for each provider, whether its key is present, whether it answers, and whether
+  the default models are available, independent of any workspace's AI policy. "Re-check" bypasses the cache.
+- **Task queue (all customers):** running, planned, waiting for approval, paused, stalled, and how many customers
+  have stalled tasks.
+- **Database:** latency, PostgreSQL and pgvector versions, migrations applied, size, open connections.
+- **Server errors (24 hours):** by route and status, with how many customers were affected.
+- **Configuration:** which deployment settings are present (never their values), plus runtime (Node.js, environment,
+  region). **Encryption keys** summary for owners only (the API omits it for other roles).
+- Endpoint: `GET /api/admin/platform-health` (`?refresh=1` re-checks providers).
+
+**Moved out of the customer's workspace health** (`/api/admin/health`, Analytics → System health): the database
+server details, deployment configuration, runtime and encryption keys. Workspace admins keep what concerns their
+workspace: whether the platform answers, their AI models and providers under their policy, their task queue, their
+server errors and their reliability. The stalled-task hint no longer tells customers to check `CRON_SECRET`; that
+advice is now shown to platform staff.
 
 ## Two-step verification (required for platform roles)
 

@@ -25,7 +25,7 @@ test.describe("Security hardening", () => {
     expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(403);
     const health = await ctx.get("/api/admin/health");
     expect(health.status()).toBe(200);
-    expect((await health.json()).encryption).toBeNull();
+    expect((await health.json()).encryption ?? null).toBeNull(); // encryption status lives in the platform console only
   });
 
   test("changing the password signs out other sessions, and the old password stops working", async ({ baseURL }) => {

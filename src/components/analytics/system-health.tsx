@@ -8,17 +8,17 @@ import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useFormat } from "./format";
 
+export interface DbHealth { ok: boolean; latencyMs: number; version?: string; vector?: string | null; migrations?: number; size?: string; connections?: number }
 interface Health {
-  database: { ok: boolean; latencyMs: number; version: string; vector: string | null; migrations: number; size: string };
+  database: DbHealth;
   ai: {
     mode: "mock" | "live"; checked: boolean; error?: string; models: Array<{ role: string; model: string | null; available: boolean | null }>;
     providers?: Array<{ provider: string; label: string; approved: boolean; configured: boolean; reachable: boolean | null; error: string | null; classificationCeiling: string; models: Array<{ tier: string; model: string; available: boolean | null }> }>;
   };
   queue: { running: number; planned: number; waitingApproval: number; paused: number; stalled: number };
   recentServerErrors: Array<{ route: string; status: number; n: number }>;
-  configuration: Record<string, boolean>;
-  runtime: { node: string; region: string | null; env: string | null };
 }
+export type Runtime = { node: string; region: string | null; env: string | null };
 
 /** Required for a working deployment vs. optional (feature-specific). Values are never shown — only presence. */
 const REQUIRED = new Set(["DATABASE_URL", "NEXUS_ENCRYPTION_KEY"]);
@@ -63,15 +63,13 @@ export function SystemHealth() {
           {data.ai.providers && <ProvidersCard providers={data.ai.providers} />}
           <QueueCard q={data.queue} />
           <ErrorsCard rows={data.recentServerErrors} />
-          <ConfigCard cfg={data.configuration} />
-          <RuntimeCard rt={data.runtime} />
         </div>
       )}
     </section>
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+export function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b border-border py-2 last:border-0">
       <dt className="text-[13px] text-fg-3">{label}</dt>
@@ -80,7 +78,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function DatabaseCard({ db }: { db: Health["database"] }) {
+export function DatabaseCard({ db }: { db: DbHealth }) {
   const { t } = useApp();
   const f = useFormat();
   return (
@@ -89,16 +87,19 @@ function DatabaseCard({ db }: { db: Health["database"] }) {
         actions={<Badge tone={db.ok ? "success" : "danger"} dot>{db.ok ? t("analytics.health.ok") : t("status.error")}</Badge>} />
       <dl className="px-5 pb-4">
         <Row label={t("analytics.health.latency")}><span className={cx("tabular-nums", db.latencyMs > 500 && "text-warning")}>{f.ms(db.latencyMs)}</span></Row>
-        <Row label={t("analytics.health.pgVersion")}><span dir="ltr">PostgreSQL {db.version}</span></Row>
-        <Row label="pgvector">{db.vector ? <Badge tone="success">v{db.vector}</Badge> : <Badge tone="danger">{t("analytics.health.notInstalled")}</Badge>}</Row>
-        <Row label={t("analytics.health.migrations")}><span className="tabular-nums">{f.num(db.migrations)}</span></Row>
-        <Row label={t("analytics.health.size")}><span dir="ltr">{db.size}</span></Row>
+        {db.version !== undefined && <>
+          <Row label={t("analytics.health.pgVersion")}><span dir="ltr">PostgreSQL {db.version}</span></Row>
+          <Row label="pgvector">{db.vector ? <Badge tone="success">v{db.vector}</Badge> : <Badge tone="danger">{t("analytics.health.notInstalled")}</Badge>}</Row>
+          <Row label={t("analytics.health.migrations")}><span className="tabular-nums">{f.num(db.migrations ?? 0)}</span></Row>
+          <Row label={t("analytics.health.size")}><span dir="ltr">{db.size}</span></Row>
+        </>}
+        {db.connections !== undefined && <Row label={t("adm.health.connections")}><span className="tabular-nums">{f.num(db.connections)}</span></Row>}
       </dl>
     </Card>
   );
 }
 
-function Availability({ v }: { v: boolean | null }) {
+export function Availability({ v }: { v: boolean | null }) {
   const { t } = useApp();
   if (v === true) return <span className="inline-flex items-center gap-1 text-success"><CheckCircle2 className="size-4" aria-hidden />{t("analytics.health.available")}</span>;
   if (v === false) return <span className="inline-flex items-center gap-1 text-danger"><XCircle className="size-4" aria-hidden />{t("analytics.health.unavailable")}</span>;
@@ -233,7 +234,7 @@ function ErrorsCard({ rows }: { rows: Health["recentServerErrors"] }) {
   );
 }
 
-function ConfigCard({ cfg }: { cfg: Health["configuration"] }) {
+export function ConfigCard({ cfg }: { cfg: Record<string, boolean> }) {
   const { t } = useApp();
   const entries = Object.entries(cfg);
   const missingRequired = entries.filter(([k, v]) => !v && REQUIRED.has(k)).map(([k]) => k);
@@ -267,7 +268,7 @@ function ConfigCard({ cfg }: { cfg: Health["configuration"] }) {
   );
 }
 
-function RuntimeCard({ rt }: { rt: Health["runtime"] }) {
+export function RuntimeCard({ rt }: { rt: Runtime }) {
   const { t } = useApp();
   return (
     <Card>
