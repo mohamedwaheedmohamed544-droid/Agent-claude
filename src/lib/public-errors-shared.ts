@@ -12,6 +12,7 @@ export const PUBLIC_MESSAGES: Record<string, string> = {
   rate_limited: "The AI service is busy right now. The task will try again shortly.",
   no_approved_provider: "No approved AI provider may process this data. An admin can review the AI policy in Settings.",
   provider_not_allowed: "This agent's AI provider is not allowed by the workspace AI policy. An admin can change the agent or the policy.",
+  account_suspended: "This account is suspended, so nothing new can run. You can still view and export your data.",
   model_not_allowed: "The AI model for this step is not available on this platform. An admin can choose another model for the agent.",
   no_capable_model: "No approved AI model supports what this task needs. An admin can review the AI models in Settings.",
   model_capability_missing: "The AI model chosen for this agent cannot do what this task needs. An admin can choose another model for the agent.",

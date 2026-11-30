@@ -8,7 +8,7 @@ workspace content.
 | --- | --- |
 | `owner` | Everything below, plus the audit log, platform roles, encryption keys and changing models & tools |
 | `support` | Overview, customers (without money figures), platform health, models & tools (view only) |
-| `finance` | Overview, customers with usage and cost |
+| `finance` | Overview, customers with usage and cost, account states |
 | `readonly` | Same views as `support`, no actions |
 
 The exact permission matrix is in `src/lib/platform/roles.ts` (`PLATFORM_PERMISSIONS`). Server code checks permissions
@@ -45,9 +45,9 @@ never see it.
 | --- | --- |
 | Customer (no platform role) | 404 for every `/admin` page and 403 from `/api/admin/*`; nothing is recorded |
 | Platform role, session without two-step verification | Only a notice asking them to turn it on and sign in again |
-| `owner` | Overview, Customers, Platform health, Models & tools, Audit log, Platform roles, Encryption keys |
+| `owner` | Overview, Customers (incl. account states), Platform health, Models & tools, Audit log, Platform roles, Encryption keys |
 | `support`, `readonly` | Overview, Customers (no money figures), Platform health (no encryption keys), Models & tools (view only) |
-| `finance` | Overview, Customers (with money figures) |
+| `finance` | Overview, Customers (with money figures), change account states |
 
 - Every page and every `/api/admin/*` route checks the permission **on the server** (`page-guard.ts`, `guard.ts`). The
   menu only hides what the role cannot open; opening a page directly shows "Not available for your role".
@@ -120,6 +120,29 @@ with a reason, recorded in the platform audit log.
   platform switch. A tool turned off here is unavailable to every agent (the executor already enforced
   `tool_registry.enabled`; this step adds the API and screen to change it).
 - Endpoints: `GET /api/admin/registry`, `PUT /api/admin/registry/ai-policy`, `POST /api/admin/registry/tools/:name`.
+
+## Account states (customer detail → Account state)
+
+Phase 1 step 8. Each customer (organization, or workspace in no organization) has a state; no record means `active`,
+so existing customers are unaffected (migration 029, `customer_accounts`). `owner` and `finance` change it, always
+with a reason; every change goes to the platform audit log (before/after, tasks paused) and to each of the customer's
+workspace activity logs.
+
+| State | Customer experience |
+| --- | --- |
+| `active` | Normal |
+| `trial` (needs an end date) | Normal, with a banner showing the trial end date |
+| `past_due` | Normal, with a warning banner |
+| `suspended` / `cancelled` | Read-only: they can sign in, view and export data, request deletion, pause/cancel tasks and engage the emergency stop. Nothing new runs. Nothing is deleted. |
+
+What "nothing new runs" covers: every workspace write API (except the ones above), task creation, resuming or retrying
+tasks, every AI call (including cached answers and web search), every tool call, and scheduled runs (skipped with
+"Skipped: this account is suspended.", keeping their timing). Suspending also asks every planned or running task to
+pause; a step interrupted mid-way returns to pending, exactly like an emergency stop. Reactivating restores everything;
+customers resume their paused tasks themselves.
+
+The state is read through a 10-second cache per workspace, so a change applies within 10 seconds on other server
+instances (immediately on the one that made it). Endpoint: `PUT /api/admin/customers/:kind/:id/status`.
 
 ## Two-step verification (required for platform roles)
 

@@ -7,10 +7,12 @@ import { Alert, Badge, Card, CardHeader, ErrorState, PageHeader, Skeleton, Stat,
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
 import { useMoney, type Usage } from "./customers-view";
+import { AccountStatusCard, type AccountInfo } from "./account-status-card";
 
 interface Detail {
   kind: "organization" | "workspace"; id: string; name: string; createdAt: string; owner: { name: string; email: string } | null;
   workspaces: number; members: number; tasks: number; activeAgents: number; lastActivityAt: string | null; deletionScheduled: number;
+  account: AccountInfo;
   usage30d?: Usage;
   workspaceList: Array<{
     id: string; name: string; createdAt: string; deletionScheduledFor: string | null; members: number; activeAgents: number;
@@ -20,7 +22,7 @@ interface Detail {
   usageByProvider30d?: Array<{ provider: string; costUsd: number; tokens: number; requests: number }>;
 }
 
-export function CustomerDetailView({ kind, id }: { kind: string; id: string }) {
+export function CustomerDetailView({ kind, id, canManageAccount = false }: { kind: string; id: string; canManageAccount?: boolean }) {
   const { t, locale } = useApp();
   const fmt = useDate();
   const money = useMoney();
@@ -40,6 +42,7 @@ export function CustomerDetailView({ kind, id }: { kind: string; id: string }) {
         {data.owner && <span className="ms-2">· {t("adm.cust.owner")}: {data.owner.name} (<bdi>{data.owner.email}</bdi>)</span>}
       </>} />
       <p className="text-[12.5px] text-fg-3">{t("adm.cust.viewNote")}</p>
+      <AccountStatusCard kind={data.kind} id={data.id} account={data.account} canManage={canManageAccount} onChanged={reload} />
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="customer-stats">
         <Stat label={t("adm.cust.workspaces")} value={data.workspaces} />
         <Stat label={t("adm.cust.members")} value={data.members} />

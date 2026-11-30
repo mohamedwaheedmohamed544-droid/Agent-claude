@@ -1,5 +1,6 @@
 import { integrationAllowed } from "./policy";
 import { DEFAULT_CLEARANCE } from "../security/classification";
+import { assertAccountActive } from "../platform/accounts";
 import { ZodError } from "zod";
 import { query, queryOne, transaction } from "../db";
 import { audit } from "../audit";
@@ -81,6 +82,7 @@ export async function executeTool(
   }
   const settings = await getWorkspaceSettings(ctx.workspaceId);
   if (settings.emergencyStop) throw new EmergencyStopError();
+  await assertAccountActive(ctx.workspaceId);
   if (settings.disabledTools.includes(name) || !(await globallyEnabledTools()).has(name)) {
     return { status: "blocked", error: `Tool "${name}" is disabled in this workspace` };
   }

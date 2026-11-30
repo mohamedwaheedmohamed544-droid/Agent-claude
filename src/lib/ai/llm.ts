@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { query } from "../db";
+import { assertAccountActive } from "../platform/accounts";
 import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings } from "../settings";
@@ -153,6 +154,7 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
   if (!ttl) return callModel(req);
   const settings = await getWorkspaceSettings(req.ctx.workspaceId);
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  await assertAccountActive(req.ctx.workspaceId); // also blocks answers served from the cache
   if (settings.optimizer.mode === "off") return callModel(req);
   const tier = req.tier ?? "standard";
   // Unrecognised classification labels are never cached (they cannot be checked against the policy).
@@ -182,6 +184,7 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
 async function callModel(req: ChatRequest): Promise<ChatResult> {
   const settings = await getWorkspaceSettings(req.ctx.workspaceId);
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  await assertAccountActive(req.ctx.workspaceId);
   await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
   const tier = req.tier ?? "standard";
   const decision = await route({

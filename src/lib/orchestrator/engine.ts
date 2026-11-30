@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { query, queryOne, transaction } from "../db";
+import { assertAccountActive, isAccountBlocked } from "../platform/accounts";
 import type { PoolClient } from "pg";
 import { audit } from "../audit";
 import { AppError } from "../errors";
@@ -46,6 +47,7 @@ export async function createTaskFromPlan(p: {
   workspaceId: string; userId: string | null; conversationId: string | null; objective: string; plan: Plan; parentTaskId?: string | null;
   workflow?: { id: string; version: number } | null;
 }): Promise<string> {
+  await assertAccountActive(p.workspaceId); // a suspended or cancelled account starts no new work
   const taskId = await transaction(async (c) => {
     const t = await queryOne<{ id: string }>(
       `INSERT INTO tasks(workspace_id, conversation_id, parent_task_id, created_by, title, objective, status, mode, plan, workflow_id, workflow_version)
@@ -326,7 +328,7 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
       await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "waiting_approval", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: `Waiting for approval: ${e.toolName}`, payload: { approvalId: e.approvalId, tool: e.toolName } });
       return;
     }
-    if (e instanceof EmergencyStopError || (e instanceof AppError && e.code === "emergency_stop")) {
+    if (e instanceof EmergencyStopError || (e instanceof AppError && (e.code === "emergency_stop" || e.code === "account_suspended"))) {
       await query("UPDATE task_steps SET status='pending', attempts=GREATEST(attempts-1,0), updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
       return;
     }
@@ -584,7 +586,8 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
         return "cancelled";
       }
       const settings = await getWorkspaceSettings(task.workspace_id);
-      if (task.pause_requested || settings.emergencyStop) {
+      // A suspended or cancelled account pauses work the same way an emergency stop does.
+      if (task.pause_requested || settings.emergencyStop || (await isAccountBlocked(task.workspace_id))) {
         if (!(await setTaskStatusFenced(taskId, owner, "paused"))) return "locked";
         await refreshPresence(task.workspace_id).catch(() => {});
         return "paused";
@@ -694,10 +697,12 @@ export async function controlTask(workspaceId: string, taskId: string, action: "
     if (t.status !== "paused") throw new AppError(409, "conflict", "Only paused tasks can be resumed");
     const settings = await getWorkspaceSettings(workspaceId);
     if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active");
+    await assertAccountActive(workspaceId);
     await query("UPDATE tasks SET pause_requested=false, status='running', updated_at=now() WHERE id=$1", [taskId]);
     next = "running";
     kickTask(taskId);
   } else if (action === "retry") {
+    await assertAccountActive(workspaceId);
     if (t.status !== "failed") throw new AppError(409, "conflict", "Only failed tasks can be retried");
     await query("UPDATE task_steps SET status='pending', attempts=0, error=NULL, next_attempt_at=NULL, completed_at=NULL WHERE task_id=$1 AND status IN ('failed','cancelled')", [taskId]);
     await query("UPDATE tasks SET status='running', error=NULL, completed_at=NULL, cancel_requested=false, pause_requested=false, updated_at=now() WHERE id=$1", [taskId]);
