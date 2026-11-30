@@ -6,6 +6,8 @@
 import { query, queryOne, transaction } from "../db";
 import { AppError } from "../errors";
 import { audit } from "../audit";
+import { platformAudit } from "../platform/audit";
+import { getPlatformRole } from "../platform/role-store";
 
 export const MAX_FAILURES = 5;
 export const LOCK_MINUTES = 15;
@@ -43,6 +45,9 @@ export async function recordLoginFailure(email: string, ip?: string | null): Pro
     const u = await queryOne<{ id: string; last_workspace_id: string | null }>("SELECT id, last_workspace_id FROM users WHERE email=$1", [e]);
     await audit({ workspaceId: u?.last_workspace_id ?? null, userId: u?.id ?? null, actorType: "system", action: "auth.account_locked",
       metadata: { email: e, minutes: LOCK_MINUTES }, ip });
+    if (u && (await getPlatformRole(u.id)) !== null) {
+      await platformAudit({ actorLabel: "system", action: "platform.account.locked", targetType: "user", targetId: u.id, metadata: { minutes: LOCK_MINUTES }, ip });
+    }
   }
   return locked;
 }

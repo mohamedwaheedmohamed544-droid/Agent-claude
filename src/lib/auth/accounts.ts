@@ -3,6 +3,7 @@ import { conflict, forbidden } from "../errors";
 import { acceptInvitation } from "../invitations";
 import { createWorkspace } from "./session";
 import { lockPlatformRoles } from "../platform/role-store";
+import { platformAudit } from "../platform/audit";
 import type { Queryable } from "../db";
 
 /** Grants the platform owner role to the bootstrap email's account if the platform has no owner yet. Caller holds the lock. */
@@ -11,6 +12,8 @@ async function bootstrapOwner(userId: string, email: string, c: Queryable): Prom
   if (!bootstrap || email.trim().toLowerCase() !== bootstrap) return false;
   if (await queryOne("SELECT 1 FROM platform_roles WHERE role='owner' LIMIT 1", [], c)) return false;
   await queryOne("INSERT INTO platform_roles(user_id, role) VALUES ($1,'owner')", [userId], c);
+  await platformAudit({ actorLabel: "bootstrap", action: "platform.role.granted", targetType: "user", targetId: userId,
+    reason: "NEXUS_PLATFORM_OWNER_EMAIL bootstrap", metadata: { from: null, to: "owner", email } }, c);
   return true;
 }
 

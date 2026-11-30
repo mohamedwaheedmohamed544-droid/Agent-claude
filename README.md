@@ -48,7 +48,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:3000 and create an account (you become owner of your workspace). To get platform-owner access, set `NEXUS_PLATFORM_OWNER_EMAIL` before signing up, or grant it afterwards with `npx tsx scripts/platform-role.ts grant <email> owner` (see [docs/PLATFORM_ROLES.md](docs/PLATFORM_ROLES.md)).
+Open http://localhost:3000 and create an account (you become owner of your workspace). To get platform-owner access, set `NEXUS_PLATFORM_OWNER_EMAIL` before signing up, or grant it afterwards with `npx tsx scripts/platform-role.ts grant <email> owner --reason "first owner"` (see [docs/PLATFORM_ROLES.md](docs/PLATFORM_ROLES.md)).
 
 ### Environment variables
 
