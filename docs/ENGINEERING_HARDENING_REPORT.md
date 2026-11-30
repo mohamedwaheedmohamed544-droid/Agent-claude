@@ -117,3 +117,55 @@ All results below were executed in this environment and their output was read. E
 4. **Daily cron**: recovery of a crashed runner waits for the next poll, approval or the daily tick.
 5. **Dependencies:** `postcss` (bundled in Next) has a high-severity advisory. It is build-time only, and the fix requires Next 16, which should be a separate upgrade. A `uuid` advisory (moderate, via `exceljs`): the suggested fix is a downgrade and was not applied.
 6. **Anthropic SDK retries** (2) apply per attempt; in the worst case a timeout plus retries can still reach the function limit, in which case lease recovery resumes the task.
+
+---
+
+## Final Hardening Continuation – November 2026
+
+Branch `engineering/hardening-final-fixes`, created from `engineering/security-reliability-hardening` at `036837b`. It targets the hardening branch, not `main`. Nothing was deployed.
+
+### A. Request body size enforcement — **verified fix**
+
+| | |
+|---|---|
+| Original issue | `readJson()` (`src/lib/api.ts`) called `req.text()`, which buffers the **whole** body before checking size, then compared `text.length` (UTF-16 code units, not bytes) to the limit. A chunked or understated-`Content-Length` request could push an arbitrarily large body into memory, and multibyte text (e.g. Arabic, 2 bytes per character) was allowed up to twice the intended byte limit. |
+| Root cause | Size check after full buffering, measured in characters. |
+| Fix | New `readBodyText(req, maxBytes)`. A declared `Content-Length` above the limit returns 413 before any byte is read; a malformed one is a 400. The declared value is not trusted: the body is streamed and **bytes** are counted, and the stream is cancelled the moment the count passes the limit. Chunks are decoded once at the end, so a multibyte character split across chunks decodes correctly. A client disconnect or read error is a 400, not a 500. `readJson()` keeps its contract: empty body → `{}`, malformed JSON → `SyntaxError` (→ 400 `bad_request`), oversized → the existing 413 `payload_too_large`. All 64 call sites are unchanged. |
+| Related fix | The workflow webhook (`api/hooks/workflows/[triggerId]`) swallowed **every** body error with `.catch(() => ({}))`, so an oversized body silently started the workflow with no inputs. Now only non-JSON bodies are treated as "no inputs" (the documented behaviour); oversized or unreadable bodies are refused. |
+| Files | `src/lib/api.ts`, `src/app/api/hooks/workflows/[triggerId]/route.ts` |
+| Tests | `tests/request-body.test.ts` (9): body exactly at the limit / one byte over; multibyte UTF-8 (88 bytes vs 48 characters, plus a character split across chunks); missing Content-Length with early stop (stream cancelled after fewer than 10 of 100 chunks); understated Content-Length; oversized declared Content-Length (0 chunks read); malformed Content-Length values; empty body; malformed JSON; stream failure; the standard 413/400 error format through the route wrapper. |
+| Limitation | `api/files` (multipart upload) still uses `req.formData()`, which buffers the body. It pre-checks `Content-Length`, and Vercel caps request bodies at 4.5 MB, but a streaming multipart limit is not implemented. Out of scope here; listed as a follow-up. |
+
+### B. AI cache classification and provider policy — **verified fix**
+
+| | |
+|---|---|
+| Original issue | `llm_cache` stored a classification but `cacheGet()` never checked it, and the cache key ignored classification, the agent's model pin and the AI policy. An answer cached under one policy kept being served after an admin removed the provider, lowered its classification ceiling or changed the routing policy, and a pinned agent could receive another provider's answer. |
+| Root cause | Cache identity and lookup were policy-blind. |
+| Fix (reuses the existing policy system: `settings.ai` and `security/classification`) | (1) The key now also covers the normalised classification and the agent's provider/model pin. (2) Each entry stores `policy_hash`, a fingerprint of `settings.ai` and the Claude model settings (migration 024). (3) On lookup, an entry is served only if its classification matches, its policy fingerprint matches the current one, and the provider that produced it is still approved and still permitted for that classification (`permits(ceiling, level)`). (4) Anything else (missing or stale metadata, changed policy) is a miss and the entry is **deleted**, so the request goes through normal routing. (5) Unrecognised classification labels are never cached. Workspace scoping, TTLs (`planning` 7 days, `condition` 24 h), the "never cache calls with tools" rule and `cacheDrop` are unchanged. The cached content is never logged. |
+| Files | `src/lib/optimizer/cache.ts`, `src/lib/ai/llm.ts`, `db/migrations/024_cache_policy.sql` |
+| Tests | `tests/cache-governance.test.ts` (9): reuse under the same workspace, classification and policy; no reuse across workspaces; no reuse across classification levels; policy change → miss and the stale entry is replaced; pinned agent does not reuse another answer; unrecognised label not cached; pre-migration row (no fingerprint), stale fingerprint and missing classification → bypassed and deleted; a reason for every rejection; TTL and expiry unchanged; non-cacheable purposes not stored. **Negative check:** with validation disabled, 2 tests fail. The existing `optimizer.test.ts` cache tests still pass. |
+| Migration | `024_cache_policy.sql`: adds a nullable `policy_hash` column. Existing entries become one-time misses and are re-created; nothing but reusable cache entries is lost. Rollback in the file header. |
+
+### C. Capability-aware model routing — **verified fix, with documented limits**
+
+| | |
+|---|---|
+| Original issue | `registry()` (`src/lib/ai/router.ts`) set `tools: true, structured: true` on every model, and `route()` accepted `needsTools` / `needsStructured` but never used them. A tool-using agent step or a structured-output call could be routed (first choice or fallback) to a model that cannot do it, failing at the provider or silently returning unusable output. |
+| Fix | New capability registry `src/lib/ai/capabilities.ts`: prefix rules (longest match wins) with `true` / `false` / `null` (unknown) per capability, and a documented source for each family. Operators can correct or extend it without a code change through `NEXUS_MODEL_CAPABILITIES`; a malformed override is ignored and never widens capabilities. The router now: excludes providers with no capable model, recording the reason; uses the provider's nearest other tier when the tier's model lacks a capability, and says so in the routing reason; filters **every** candidate (same-provider fallbacks, the configured Claude fallback model and cross-provider fallbacks); returns a clear 422 `no_capable_model` when nothing qualifies; and refuses with 422 `model_capability_missing` when an agent is pinned to a model that lacks a required capability, rather than switching silently. When neither capability is required, ordering is unchanged (preference, cost or quality, health). |
+| Capability sources | **Anthropic:** tool use on every Claude model; structured outputs only on the models in Anthropic's current documented list (Fable 5 / 5.1 / 5.2, Mythos 5.x, Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.5, Sonnet 5, Haiku 5.5, Haiku 4.5, legacy Opus 4.5 / 4.1). **OpenAI / Google:** support as published by those providers for the listed families. Models not covered are **unknown**, so they are usable for plain text but never chosen for tool or structured work. |
+| Files | `src/lib/ai/capabilities.ts` (new), `src/lib/ai/router.ts`; test environments declare the mock LLM's capabilities (`tests/setup-env.ts`, `playwright.config.ts`); `.env.example` documents the override. |
+| Tests | `tests/model-capabilities.test.ts` (12): real registry entries (both / tools only / neither / unknown); unknown means unavailable when required; operator override, including a malformed one; no requirement → existing order preserved; `needsTools`; `needsStructured`; both requirements; same-provider tier substitution with the reason recorded; fallback candidates filtered; no compatible model → 422; pinned incapable model → 422; unknown-capability model excluded only when a capability is required. Existing router tests (`multi-provider.test.ts`, 24) still pass. |
+| Remaining risk | The capability table is maintained by hand. The OpenAI and Gemini entries were not checked against live accounts in this environment (no keys here). The Claude entries follow Anthropic's documented structured-outputs list, which omits some models that may in fact support it (e.g. Sonnet 4.6 / 4.5, Opus 4.7 / 4.6). Those are marked unknown, so a workspace that pins one of them for structured work gets a clear 422 instead of a silent failure, and can declare support with `NEXUS_MODEL_CAPABILITIES`. A follow-up could read capabilities live from each provider's models API. |
+
+### Validation (executed in this environment)
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit` | ✅ exit 0 |
+| `eslint src tests` | ✅ exit 0 |
+| Vitest (full) | ✅ **318 / 318**, 37 files (288 before this continuation; +30 new). One earlier full run had 1 failure in `optimizer.test.ts` "stops using a cheaper tier…": a **pre-existing** probabilistic test (15% exploration chosen by hashing a random step id), not touched by these changes. It passed 3/3 alone and the full suite then passed. Logged as a separate follow-up. |
+| `next build` | ✅ exit 0 |
+| Playwright (full) | E2E_CONT_PLACEHOLDER |
+
+Diff review: the changes are limited to the three areas plus the webhook body-handling fix, test environment declarations and documentation. No changes to orchestration, the 3D office, agent management, integrations or user-facing UI.

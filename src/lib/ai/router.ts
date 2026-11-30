@@ -16,6 +16,7 @@ import { AppError } from "../errors";
 import { permits, rank } from "../security/classification";
 import type { WorkspaceSettings } from "../settings";
 import { estimateCostUsd, modelForTier, resolveModels, type ModelTier } from "./models";
+import { capabilityGap, modelCapabilities } from "./capabilities";
 import { ADAPTERS, PROVIDERS, type ProviderId } from "./providers";
 
 /** Platform defaults per provider and tier; workspaces can override per provider (settings.ai.models). */
@@ -31,7 +32,8 @@ function platformModels(p: ProviderId, settings: WorkspaceSettings): Record<Mode
   try { return { ...defaults, ...(JSON.parse(process.env[envName] ?? "{}") as Partial<Record<ModelTier, string>>) }; } catch { return defaults; }
 }
 
-export interface RegistryModel { provider: ProviderId; tier: ModelTier; model: string; tools: boolean; structured: boolean; contextTokens: number; priceIn1k: number }
+/** tools / structured: true = supported, false = not, null = unknown (see capabilities.ts). */
+export interface RegistryModel { provider: ProviderId; tier: ModelTier; model: string; tools: boolean | null; structured: boolean | null; contextTokens: number; priceIn1k: number }
 
 /** The model registry for a workspace: every provider × tier with capabilities and an estimated price. */
 export function registry(settings: WorkspaceSettings): RegistryModel[] {
@@ -41,7 +43,7 @@ export function registry(settings: WorkspaceSettings): RegistryModel[] {
     const over = settings.ai.models[p] ?? {};
     for (const tier of ["fast", "standard", "advanced"] as const) {
       const model = over[tier] || base[tier];
-      out.push({ provider: p, tier, model, tools: true, structured: true, contextTokens: p === "google" ? 1_000_000 : p === "openai" ? 400_000 : 200_000,
+      out.push({ provider: p, tier, model, ...modelCapabilities(model), contextTokens: p === "google" ? 1_000_000 : p === "openai" ? 400_000 : 200_000,
         priceIn1k: estimateCostUsd(model, 1000, 1000) });
     }
   }
@@ -118,7 +120,45 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
 
   const reg = registry(r.settings);
   const sig = await signals(r.workspaceId);
-  const modelFor = (p: ProviderId) => (p === pinned && r.agentModel) || (!pinned && p === "anthropic" && r.agentModel) || reg.find((m) => m.provider === p && m.tier === r.tier)!.model;
+  const needs = { needsTools: r.needsTools, needsStructured: r.needsStructured };
+  const capable = (model: string) => !capabilityGap(model, needs);
+  // The agent's chosen model applies to its pinned provider (or, legacy, to Anthropic when no provider is pinned).
+  const agentModelFor = (p: ProviderId) => (p === pinned && r.agentModel) || (!pinned && p === "anthropic" && r.agentModel) || null;
+  if (pinned && r.agentModel && !capable(r.agentModel)) {
+    throw new AppError(422, "model_capability_missing",
+      `This agent is set to use ${r.agentModel}, but ${capabilityGap(r.agentModel, needs)}. Choose a model that supports what this task needs.`);
+  }
+  /**
+   * The model for a provider at the requested tier — or, if that model lacks a required capability, the provider's
+   * nearest other tier that has it. null = the provider has no capable model and is excluded.
+   */
+  const tierOrder: Record<ModelTier, ModelTier[]> = { fast: ["fast", "standard", "advanced"], standard: ["standard", "advanced", "fast"], advanced: ["advanced", "standard", "fast"] };
+  const modelChoice = new Map<ProviderId, string | null>();
+  const resolveModel = (p: ProviderId): string | null => {
+    if (modelChoice.has(p)) return modelChoice.get(p)!;
+    const preferred = agentModelFor(p);
+    let choice: string | null = preferred && capable(preferred) ? preferred : null;
+    for (const t of tierOrder[r.tier]) {
+      if (choice) break;
+      const m = reg.find((x) => x.provider === p && x.tier === t)?.model;
+      if (m && capable(m)) choice = m;
+    }
+    modelChoice.set(p, choice);
+    return choice;
+  };
+  if (r.needsTools || r.needsStructured) {
+    allowed = allowed.filter((p) => {
+      if (resolveModel(p)) return true;
+      const m = agentModelFor(p) || reg.find((x) => x.provider === p && x.tier === r.tier)?.model || "";
+      excluded.push({ provider: p, reason: `no configured model supports this request (${capabilityGap(m, needs) ?? "capability unavailable"})` });
+      return false;
+    });
+    if (!allowed.length) {
+      throw new AppError(422, "no_capable_model",
+        `No approved AI model can handle this request (it needs ${[r.needsTools && "tool calls", r.needsStructured && "structured output"].filter(Boolean).join(" and ")}). ${excluded.map((e) => `${ADAPTERS[e.provider].label}: ${e.reason}`).join("; ")}.`);
+    }
+  }
+  const modelFor = (p: ProviderId) => resolveModel(p) ?? reg.find((m) => m.provider === p && m.tier === r.tier)!.model;
   const score = (p: ProviderId) => sig.quality.get(`${p}:${modelFor(p)}`) ?? 0.75;
   const price = (p: ProviderId) => estimateCostUsd(modelFor(p), 1000, 1000) || Number.MAX_SAFE_INTEGER;
 
@@ -132,14 +172,19 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   });
 
   const candidates: Candidate[] = [];
-  const add = (p: ProviderId, model: string, reason: string) => { if (model && !candidates.some((c) => c.provider === p && c.model === model)) candidates.push({ provider: p, model, reason }); };
+  // Every candidate, fallbacks included, must have the capabilities the request needs.
+  const add = (p: ProviderId, model: string, reason: string) => { if (model && capable(model) && !candidates.some((c) => c.provider === p && c.model === model)) candidates.push({ provider: p, model, reason }); };
   const first = ordered[0];
-  add(first, modelFor(first), `${ai.routing} routing; ${r.tier} tier; ${level} data allowed for ${ADAPTERS[first].label}${pinned ? "; agent policy" : ""}`);
+  const substituted = (p: ProviderId) => {
+    const wanted = agentModelFor(p) || reg.find((m) => m.provider === p && m.tier === r.tier)!.model;
+    return wanted !== modelFor(p) ? `; ${capabilityGap(wanted, needs)}, using ${modelFor(p)}` : "";
+  };
+  add(first, modelFor(first), `${ai.routing} routing; ${r.tier} tier; ${level} data allowed for ${ADAPTERS[first].label}${pinned ? "; agent policy" : ""}${substituted(first)}`);
   // Same-provider fallbacks: the configured fallback model (Anthropic) and the provider's other tiers.
   if (first === "anthropic") add("anthropic", resolveModels(r.settings).fallback ?? "", "configured fallback model");
   for (const t of ["standard", "advanced", "fast"] as const) add(first, reg.find((m) => m.provider === first && m.tier === t)!.model, "same-provider fallback");
   if (ai.fallback === "approved_providers" && !pinned) {
-    for (const p of ordered.slice(1)) add(p, modelFor(p), `fallback to approved provider ${ADAPTERS[p].label}`);
+    for (const p of ordered.slice(1)) add(p, modelFor(p), `fallback to approved provider ${ADAPTERS[p].label}${substituted(p)}`);
   }
 
   // Health: push open-circuit models to the end (still usable if nothing else works).

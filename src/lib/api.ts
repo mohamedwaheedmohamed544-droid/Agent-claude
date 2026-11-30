@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { cookies } from "next/headers";
 import { ZodError } from "zod";
 import { query } from "./db";
-import { AppError, forbidden, unauthorized } from "./errors";
+import { AppError, badRequest, forbidden, unauthorized } from "./errors";
 import { rateLimit } from "./security/rate-limit";
 import { redactSecrets } from "./security/crypto";
 import {
@@ -203,8 +203,55 @@ export function hasRole(role: Role, min: Role) {
   return ROLE_RANK[role] >= ROLE_RANK[min];
 }
 
+const payloadTooLarge = () => new AppError(413, "payload_too_large", "Request body too large");
+
+/**
+ * Reads a request body as UTF-8 text, never holding more than `maxBytes` bytes.
+ *
+ * - A declared Content-Length above the limit is refused before any byte is read. A malformed one is a 400.
+ * - The declared length is not trusted: bytes are counted while streaming (bytes, not JavaScript characters), and the
+ *   stream is cancelled as soon as the count passes the limit, so a missing or understated Content-Length (e.g. chunked
+ *   transfer) cannot push an oversized body into memory.
+ * - A client that disconnects or a body that cannot be read is a 400, not a 500.
+ * Invalid UTF-8 sequences are replaced (U+FFFD), as Request.text() does.
+ */
+export async function readBodyText(req: Request, maxBytes: number): Promise<string> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null) {
+    const v = declared.trim();
+    if (!/^\d{1,15}$/.test(v)) throw badRequest("Invalid Content-Length header");
+    if (Number(v) > maxBytes) throw payloadTooLarge();
+  }
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw payloadTooLarge();
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    if (e instanceof AppError) throw e;
+    await reader.cancel().catch(() => {});
+    throw badRequest("The request body could not be read");
+  } finally {
+    try { reader.releaseLock(); } catch { /* already released */ }
+  }
+  if (chunks.length === 0) return "";
+  const bytes = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+/** Reads and parses a JSON body (empty body → {}). Malformed JSON surfaces as SyntaxError (→ 400 "Malformed JSON body"). */
 export async function readJson<T = unknown>(req: NextRequest, maxBytes = 256 * 1024): Promise<T> {
-  const text = await req.text();
-  if (text.length > maxBytes) throw new AppError(413, "payload_too_large", "Request body too large");
+  const text = await readBodyText(req, maxBytes);
   return (text ? JSON.parse(text) : {}) as T;
 }

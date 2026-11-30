@@ -1,0 +1,102 @@
+/**
+ * Request body limits: enforced on actual bytes while streaming, independent of Content-Length.
+ */
+import { describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { publicRoute, readBodyText, readJson } from "@/lib/api";
+
+const URL_ = "http://localhost/api/test-body";
+
+/** A request whose body is streamed in the given chunks, with an optional (possibly false) Content-Length. */
+function streamed(chunks: Uint8Array[], contentLength?: string, opts: { failAfter?: number } = {}) {
+  let i = 0;
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(ctrl) {
+      if (opts.failAfter !== undefined && i >= opts.failAfter) { ctrl.error(new Error("connection reset")); return; }
+      if (i < chunks.length) { pulled++; ctrl.enqueue(chunks[i++]); } else ctrl.close();
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 }); // pull only when the reader asks
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (contentLength !== undefined) headers["content-length"] = contentLength;
+  const req = new Request(URL_, { method: "POST", body, headers, duplex: "half" } as RequestInit);
+  return { req, state: () => ({ pulled, cancelled }) };
+}
+const enc = (s: string) => new TextEncoder().encode(s);
+const json = (n: number) => `"${"a".repeat(n - 2)}"`; // a JSON string literal of exactly n bytes
+
+describe("readBodyText / readJson byte limits", () => {
+  it("accepts a body exactly at the limit and refuses one byte more", async () => {
+    expect(await readJson(new NextRequest(URL_, { method: "POST", body: json(100) }), 100)).toBe("a".repeat(98));
+    await expect(readJson(new NextRequest(URL_, { method: "POST", body: json(101) }), 100)).rejects.toMatchObject({ status: 413, code: "payload_too_large" });
+  });
+
+  it("counts UTF-8 bytes, not characters", async () => {
+    const arabic = "م".repeat(40); // 40 characters, 80 bytes
+    const body = JSON.stringify({ t: arabic }); // 8 + 80 bytes = 88 bytes, 48 characters
+    expect(new TextEncoder().encode(body).byteLength).toBe(88);
+    await expect(readJson(new NextRequest(URL_, { method: "POST", body }), 60)).rejects.toMatchObject({ status: 413 });
+    expect(await readJson(new NextRequest(URL_, { method: "POST", body }), 88)).toEqual({ t: arabic });
+    // A multibyte character split across chunks is decoded correctly.
+    const b = enc(body);
+    const { req } = streamed([b.slice(0, 9), b.slice(9)]);
+    expect(await readJson(req as NextRequest, 88)).toEqual({ t: arabic });
+  });
+
+  it("enforces the limit without Content-Length and stops reading early", async () => {
+    const chunk = enc("x".repeat(64));
+    const { req, state } = streamed(Array.from({ length: 100 }, () => chunk));
+    await expect(readBodyText(req, 200)).rejects.toMatchObject({ status: 413 });
+    expect(state().cancelled).toBe(true);
+    expect(state().pulled).toBeLessThan(10); // did not drain the remaining ~6 KB
+  });
+
+  it("does not trust an understated Content-Length", async () => {
+    const { req, state } = streamed([enc("y".repeat(150)), enc("y".repeat(150))], "10");
+    await expect(readBodyText(req, 200)).rejects.toMatchObject({ status: 413 });
+    expect(state().cancelled).toBe(true);
+  });
+
+  it("refuses an oversized declared Content-Length before reading", async () => {
+    const { req, state } = streamed([enc("{}")], "999999999");
+    await expect(readBodyText(req, 1000)).rejects.toMatchObject({ status: 413, code: "payload_too_large" });
+    expect(state().pulled).toBe(0);
+  });
+
+  it("rejects a malformed Content-Length", async () => {
+    for (const v of ["abc", "-5", "1e3", "12 34"]) {
+      const { req } = streamed([enc("{}")], v);
+      await expect(readBodyText(req, 1000)).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    }
+  });
+
+  it("treats an empty body as {} and malformed JSON as a SyntaxError", async () => {
+    expect(await readJson(new NextRequest(URL_, { method: "POST" }))).toEqual({});
+    expect(await readJson(new NextRequest(URL_, { method: "POST", body: "" }))).toEqual({});
+    await expect(readJson(new NextRequest(URL_, { method: "POST", body: "{bad" }))).rejects.toBeInstanceOf(SyntaxError);
+  });
+
+  it("turns a stream failure into a 400, not a crash", async () => {
+    const { req } = streamed([enc('{"a":'), enc("1}")], undefined, { failAfter: 1 });
+    await expect(readBodyText(req, 1000)).rejects.toMatchObject({ status: 400, message: "The request body could not be read" });
+  });
+});
+
+describe("Through the route wrapper (standard error format)", () => {
+  const route = publicRoute(async ({ req }) => ({ got: await readJson(req, 50) }), { csrf: false });
+  const call = (body: string) => route(new NextRequest(URL_, { method: "POST", body }), { params: Promise.resolve({}) });
+
+  it("returns 413 payload_too_large, 400 for malformed JSON, and 200 within the limit", async () => {
+    const big = await call(JSON.stringify({ t: "z".repeat(100) }));
+    expect(big.status).toBe(413);
+    expect((await big.json()).error).toMatchObject({ code: "payload_too_large", message: "Request body too large" });
+    const bad = await call("{oops");
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.code).toBe("bad_request");
+    const ok = await call('{"a":1}');
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ got: { a: 1 } });
+  });
+});

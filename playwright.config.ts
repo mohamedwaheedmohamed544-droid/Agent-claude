@@ -40,6 +40,7 @@ export default defineConfig({
       NEXUS_LLM_PROVIDER: "mock",
       NEXUS_ALLOW_MOCK: "1",
       ANTHROPIC_MODEL: "mock-model",
+      NEXUS_MODEL_CAPABILITIES: JSON.stringify({ "mock-model": { tools: true, structured: true } }),
       NEXUS_ENCRYPTION_KEY: "e2e-only-key-not-for-production",
       CRON_SECRET: "e2e-cron-secret",
       NEXUS_TASK_BUDGET_MS: "60000",
