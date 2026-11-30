@@ -45,8 +45,8 @@ never see it.
 | --- | --- |
 | Customer (no platform role) | 404 for every `/admin` page and 403 from `/api/admin/*`; nothing is recorded |
 | Platform role, session without two-step verification | Only a notice asking them to turn it on and sign in again |
-| `owner` | Overview, Audit log, Platform roles, Encryption keys |
-| `support`, `finance`, `readonly` | Overview (platform-wide totals) |
+| `owner` | Overview, Customers, Audit log, Platform roles, Encryption keys |
+| `support`, `finance`, `readonly` | Overview (platform-wide totals) and Customers (money figures for `finance` only) |
 
 - Every page and every `/api/admin/*` route checks the permission **on the server** (`page-guard.ts`, `guard.ts`). The
   menu only hides what the role cannot open; opening a page directly shows "Not available for your role".
@@ -57,6 +57,24 @@ never see it.
   **Encryption keys** (key status and re-encryption, moved here from the API-only endpoint).
 - New endpoints: `GET /api/admin/overview`, `GET/POST /api/admin/roles`, `DELETE /api/admin/roles/:userId`.
   The console shows totals only; it does not open customer content.
+
+## Customers & Tenants (`/admin/customers`)
+
+Phase 1 step 5. A read-only view of the customers, for every platform role.
+
+- **A customer** is an organization (with its workspaces), or a workspace that belongs to no organization (shown as its
+  own customer; no data is migrated).
+- **List:** search by name or owner email, 25 per page. For each customer: type, owner, workspaces, distinct members,
+  tasks, last activity (latest task update), and whether a workspace deletion is scheduled.
+- **Detail:** workspaces (members, active agents, tasks by status, connected integrations as provider + status), the
+  people with their role and how they have access (organization or workspace).
+- **Money:** 30-day AI cost, tokens and requests (per customer, per workspace, per provider) are returned only to roles
+  with `platform.usage.view` (owner, finance). Support and read-only get the same pages without these figures; the API
+  omits them, not just the interface.
+- **Never returned:** task titles or text, conversations, messages, files, memory, integration account labels or tokens.
+  A test plants a secret string in all of these and checks it appears in no response.
+- Opening a customer's detail page is written to the platform audit log (`platform.customer.viewed`).
+- Endpoints: `GET /api/admin/customers?q=&page=`, `GET /api/admin/customers/:kind/:id` (`kind` = organization | workspace).
 
 ## Two-step verification (required for platform roles)
 

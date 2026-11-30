@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
-import { ArrowLeft, KeyRound, LayoutDashboard, ScrollText, ShieldAlert, Users } from "lucide-react";
+import { ArrowLeft, Building2, KeyRound, LayoutDashboard, ScrollText, ShieldAlert, Users } from "lucide-react";
 import { useApp } from "@/components/providers";
 import { Alert, Badge, Button, cx } from "@/components/ui";
 import { hasPlatformPermission, type PlatformPermission, type PlatformRole } from "@/lib/platform/roles";
 
 const NAV: Array<{ href: string; key: string; icon: typeof LayoutDashboard; permission: PlatformPermission }> = [
   { href: "/admin", key: "adm.nav.overview", icon: LayoutDashboard, permission: "platform.overview.view" },
+  { href: "/admin/customers", key: "adm.nav.customers", icon: Building2, permission: "platform.customers.view" },
   { href: "/admin/audit", key: "adm.nav.audit", icon: ScrollText, permission: "platform.audit.view" },
   { href: "/admin/roles", key: "adm.nav.roles", icon: Users, permission: "platform.roles.manage" },
   { href: "/admin/security", key: "adm.nav.security", icon: KeyRound, permission: "platform.encryption.view" },
