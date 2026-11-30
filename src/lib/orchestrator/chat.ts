@@ -1,6 +1,7 @@
 import { query, queryOne } from "../db";
 import { badRequest, notFound } from "../errors";
 import { searchMemory } from "../memory/store";
+import { publicError } from "../public-errors";
 import { redactSecrets } from "../security/crypto";
 import { createTaskFromPlan, kickTask } from "./engine";
 import { assignableAgents } from "../agents/store";
@@ -94,10 +95,10 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
       memoryContext: memories.map((m) => m.content), roster, locale: input.locale,
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const pub = e instanceof PlanValidationError ? { code: "plan_invalid", message: e.message } : publicError(e);
     await queryOne(
       `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, metadata) VALUES ($1,$2,'assistant',$3,'orchestrator',$4) RETURNING id`,
-      [conversationId, input.workspaceId, `I couldn't plan this request: ${redactSecrets(msg).slice(0, 300)}`, { kind: "error" }],
+      [conversationId, input.workspaceId, `I couldn't plan this request: ${pub.message}`, { kind: "error", code: pub.code }],
     );
     if (e instanceof PlanValidationError) throw badRequest(e.message);
     throw e;

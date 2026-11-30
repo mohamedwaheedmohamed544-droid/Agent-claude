@@ -126,18 +126,29 @@ function DeletionBanner({ at }: { at: string }) {
   );
 }
 
-/** Admins see a banner when any AI budget is near its limit or used up (Product Master V1.1 §9 usage alerts). */
+type BudgetLineView = { state: "ok" | "warning" | "exceeded"; pct: number; spentUsd: number; limitUsd: number; period: "day" | "month" };
+
+/**
+ * Everyone sees a banner when an AI budget is near its limit (the alert threshold, 80% by default) or used up, before
+ * work starts failing (Product Master V1.1 §9 usage alerts). Admins get a link to raise the budget; members are told
+ * who can. When a budget is used up, failed tasks can be retried from their page once it is raised or resets.
+ */
 function BudgetBanner() {
   const { t, can } = useApp();
   const admin = can("admin");
-  const { data } = useApi<{ budgets: Array<{ state: "ok" | "warning" | "exceeded" }> }>(admin ? "/api/budgets" : null, { intervalMs: 300_000 });
-  const states = data?.budgets.map((b) => b.state) ?? [];
-  const level = states.includes("exceeded") ? "exceeded" : states.includes("warning") ? "warning" : null;
-  if (!level) return null;
+  const { data } = useApi<{ budgets: BudgetLineView[] }>("/api/budgets", { intervalMs: 300_000 });
+  const lines = data?.budgets ?? [];
+  const worst = [...lines].sort((a, b) => b.pct - a.pct)[0];
+  const level = lines.some((b) => b.state === "exceeded") ? "exceeded" : lines.some((b) => b.state === "warning") ? "warning" : null;
+  if (!level || !worst) return null;
+  const vars = { pct: Math.min(100, Math.round(worst.pct)), spent: worst.spentUsd.toFixed(2), limit: worst.limitUsd.toFixed(2), period: t(`budgets.banner.period.${worst.period}`) };
   return (
     <div role="status" className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px] sm:px-6", level === "exceeded" ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
-      <span className="font-medium">{t(`budgets.banner.${level}`)}</span>
-      <Link href="/settings#budgets" className="underline underline-offset-2">{t("budgets.banner.review")}</Link>
+      <span className="font-medium">{t(`budgets.banner.${level}.detail`, vars)}</span>
+      {level === "exceeded" && <span>{t("budgets.banner.retryHint")}</span>}
+      {admin
+        ? <Link href="/settings#budgets" className="underline underline-offset-2">{t("budgets.banner.review")}</Link>
+        : <span>{t("budgets.banner.askAdmin")}</span>}
     </div>
   );
 }

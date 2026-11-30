@@ -7,6 +7,7 @@ import {
 import { api, ApiError } from "@/lib/client/api";
 import { useApp } from "@/components/providers";
 import { Markdown } from "@/components/markdown";
+import { errorText } from "@/components/error-text";
 import {
   Alert, AgentAvatar, AgentName, Badge, Button, Dialog, RiskBadge, StatusBadge, cx,
 } from "@/components/ui";
@@ -202,7 +203,7 @@ export function StepDetail({ step, execs, artifactSizes, full }: { step: TaskSte
 
       {step.error?.message && (
         <Alert tone={step.status === "failed" ? "danger" : "warning"} title={step.error.recoverable && step.status !== "failed" ? t("tasks.retrying") : t("tasks.stepError")}>
-          <span dir="auto">{step.error.message}</span>
+          <span dir="auto">{errorText(t, step.error.message, step.error.code)}</span>
         </Alert>
       )}
 
@@ -322,7 +323,7 @@ export function aggregateSources(steps: TaskStep[]): Source[] {
 export function TaskErrorAlert({ data }: { data: TaskDetail }) {
   const { t } = useApp();
   if (data.task.status !== "failed" || !data.task.error?.message) return null;
-  return <Alert tone="danger" title={t("tasks.failedTitle")}><span dir="auto">{data.task.error.message}</span></Alert>;
+  return <Alert tone="danger" title={t("tasks.failedTitle")}><span dir="auto">{errorText(t, data.task.error.message, data.task.error.code)}</span></Alert>;
 }
 
 export function WaitingHint({ status }: { status: string }) {

@@ -181,6 +181,8 @@ export interface MeetingMessage {
 export interface MeetingDetail extends MeetingSummary {
   /** Why the meeting failed (safe message from the task step), if it did. */
   error: string | null;
+  /** Stable error code for translation (see src/lib/public-errors-shared.ts). */
+  errorCode?: string | null;
   agenda: string[];
   summary: string | null;
   decisions: string[];
