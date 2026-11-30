@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
-import { CappedByteBuffer, publicRoute, readBodyText, readJson } from "@/lib/api";
+import { BODY_INITIAL_BYTES, CappedByteBuffer, publicRoute, readBodyText, readJson } from "@/lib/api";
 
 const URL_ = "http://localhost/api/test-body";
 
@@ -141,5 +141,55 @@ describe("Byte buffer bound", () => {
     expect(await readJson(req as NextRequest, bytes.length)).toEqual(JSON.parse(text));
     const over = streamed([enc('{"a":1}')], "5000"); // declared larger than the real body (still within the limit)
     expect(await readJson(over.req as NextRequest, 10_000)).toEqual({ a: 1 });
+  });
+});
+
+describe("Allocation is driven by received bytes, not Content-Length", () => {
+  /** Records the sizes of byte buffers allocated with `new Uint8Array(n)` while `fn` runs. */
+  async function allocations<T>(fn: () => Promise<T>): Promise<{ result: T; sizes: number[] }> {
+    const Original = globalThis.Uint8Array;
+    const sizes: number[] = [];
+    class Recording extends Original {
+      constructor(...args: unknown[]) {
+        if (typeof args[0] === "number") sizes.push(args[0]);
+        super(...(args as [ArrayBuffer]));
+      }
+    }
+    globalThis.Uint8Array = Recording as unknown as Uint8ArrayConstructor;
+    try {
+      return { result: await fn(), sizes };
+    } finally {
+      globalThis.Uint8Array = Original;
+    }
+  }
+
+  it("an overstated but valid Content-Length does not trigger a large initial allocation", async () => {
+    const max = 4 * 1024 * 1024;
+    const { req } = streamed([enc('{"a":1}')], String(max)); // declares 4 MB, sends 7 bytes
+    const { result, sizes } = await allocations(() => readJson(req as NextRequest, max));
+    expect(result).toEqual({ a: 1 });
+    expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(BODY_INITIAL_BYTES);
+  });
+
+  it("grows only as bytes arrive and never beyond the limit", async () => {
+    const max = 200_000;
+    const chunk = enc("x".repeat(40_000));
+    const { req } = streamed([chunk, chunk, chunk, chunk, chunk], String(max)); // exactly 200,000 bytes
+    const { result, sizes } = await allocations(() => readBodyText(req, max));
+    expect(result.length).toBe(200_000);
+    expect(Math.max(...sizes)).toBe(max);
+    expect(sizes.every((n) => n <= max)).toBe(true);
+  });
+
+  it("a growth step keeps old < new ≤ cap, so the old/new overlap stays below 2 × cap", () => {
+    const cap = 100_000;
+    const b = new CappedByteBuffer(cap, 1_000);
+    b.append(new Uint8Array(99_000)); // one large chunk: capacity jumps to exactly what is needed
+    expect(b.capacity).toBe(99_000);
+    const old = b.capacity;
+    b.append(new Uint8Array(1_000)); // nearly full buffer grows to the cap: the worst-case overlap
+    expect(b.capacity).toBe(cap);
+    expect(old + b.capacity).toBeLessThan(2 * cap);
+    expect(old + b.capacity).toBeGreaterThan(1.5 * cap); // why the earlier "≤ 1.5 × maxBytes" claim was wrong
   });
 });

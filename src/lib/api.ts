@@ -206,6 +206,13 @@ export function hasRole(role: Role, min: Role) {
 const payloadTooLarge = () => new AppError(413, "payload_too_large", "Request body too large");
 
 /**
+ * Initial body buffer size. Fixed and small on purpose: it is never taken from Content-Length, so a client cannot make
+ * the server allocate up to the limit by declaring a large length and sending a few bytes. Growth follows the bytes
+ * actually received.
+ */
+export const BODY_INITIAL_BYTES = 16 * 1024;
+
+/**
  * Growable byte buffer whose capacity never exceeds `cap`. Used by readBodyText to hold the raw body in one contiguous
  * allocation (no per-chunk fragments, no concatenation pass). Exported for tests.
  */
@@ -243,28 +250,30 @@ export class CappedByteBuffer {
  * - A client that disconnects or a body that cannot be read is a 400, not a 500.
  * - Decoding matches Request.text(): one UTF-8 decode of the whole body, invalid sequences replaced with U+FFFD.
  *
- * Memory (what this code controls; the JavaScript runtime decides when released memory is actually reclaimed):
- * - Raw bytes are copied into a single buffer whose capacity never exceeds `maxBytes`. It starts at the declared
- *   Content-Length (when valid) or 16 KB and doubles as needed, so while it grows the old and new buffers briefly
- *   coexist (≤ 1.5 × `maxBytes`). Plus the one chunk currently being read, whose size the runtime sets (typically
- *   16–64 KB); the chunk that crosses the limit is discarded and the stream cancelled.
+ * Memory (allocations this code makes; the JavaScript runtime decides when released memory is actually reclaimed):
+ * - Raw bytes are copied into a single buffer whose capacity never exceeds `maxBytes`. It starts at
+ *   min(BODY_INITIAL_BYTES, `maxBytes`) — never at the declared Content-Length — and grows only as received bytes
+ *   require: to max(needed, 2 × current, 1 KB), capped at `maxBytes`. During a growth step the old buffer is still referenced
+ *   while the new one is filled; since old < new ≤ `maxBytes`, that overlap is below 2 × `maxBytes` (it approaches that
+ *   only when a nearly full buffer grows to the cap). Plus the one chunk currently being read, whose size the runtime
+ *   sets (typically 16–64 KB); the chunk that crosses the limit is discarded and the stream cancelled.
  * - The text is decoded once from that buffer (no fragments, no join). During the decode the buffer (≤ `maxBytes`)
  *   and the resulting string coexist; the string holds at most `maxBytes` UTF-16 code units, i.e. ≤ `maxBytes` bytes
- *   for Latin-1 text and ≤ 2 × `maxBytes` bytes otherwise. Realistic peak attributable to this function:
- *   about 3 × `maxBytes` plus one chunk. After it returns, only the string remains referenced.
+ *   for Latin-1 text and ≤ 2 × `maxBytes` bytes otherwise. Peak of these allocations: the larger of
+ *   the growth overlap (< 2 × `maxBytes` + one chunk) and the decode step (≤ 3 × `maxBytes`), i.e. ≤ 3 × `maxBytes`
+ *   plus one chunk. After it returns, only the string remains referenced. This is an allocation bound, not a heap
+ *   guarantee.
  */
 export async function readBodyText(req: Request, maxBytes: number): Promise<string> {
   const declared = req.headers.get("content-length");
-  let declaredBytes: number | null = null;
   if (declared !== null) {
     const v = declared.trim();
     if (!/^\d{1,15}$/.test(v)) throw badRequest("Invalid Content-Length header");
-    declaredBytes = Number(v);
-    if (declaredBytes > maxBytes) throw payloadTooLarge();
+    if (Number(v) > maxBytes) throw payloadTooLarge();
   }
   if (!req.body) return "";
   const reader = req.body.getReader();
-  const body = new CappedByteBuffer(maxBytes, declaredBytes ?? 16 * 1024);
+  const body = new CappedByteBuffer(maxBytes, BODY_INITIAL_BYTES); // never sized from the (untrusted) Content-Length
   try {
     for (;;) {
       const { done, value } = await reader.read();
