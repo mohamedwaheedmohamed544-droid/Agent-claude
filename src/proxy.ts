@@ -3,10 +3,10 @@ import { NextResponse, type NextRequest } from "next/server";
 const PUBLIC_PAGES = ["/login", "/signup"];
 
 /**
- * Edge gate for pages: redirects visitors without a session cookie to /login.
+ * Proxy gate for pages: redirects visitors without a session cookie to /login.
  * Real session validation happens server-side on every API call and page data fetch.
  */
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const hasSession = Boolean(req.cookies.get("nexus_session")?.value);
   // Invitation links work whether or not the visitor is signed in.

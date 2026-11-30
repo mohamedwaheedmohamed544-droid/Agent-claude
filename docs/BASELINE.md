@@ -79,7 +79,7 @@ advisory-locked, checksum-verified).
 | Prompt-injection containment (unforgeable `<untrusted_data>` blocks + structural controls) | `security/untrusted.ts`, `security.test.ts` |
 | Secrets: AES-256-GCM for OAuth tokens, redaction in logs/audit/outputs, secrets rejected from memory | `security/crypto.ts`, `security.test.ts` |
 | CSRF: Origin / Sec-Fetch-Site check on all mutations + SameSite=Lax | `api.ts`, e2e |
-| Security headers (CSP, frame-ancestors none, HSTS, nosniff) | `middleware.ts`, e2e |
+| Security headers (CSP, frame-ancestors none, HSTS, nosniff) | `next.config.ts`, e2e |
 | Rate limits on login, signup, uploads, meetings | `security/rate-limit.ts` |
 | Health endpoints report configuration presence only | e2e `health` test |
 

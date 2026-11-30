@@ -21,7 +21,7 @@ Scope: code quality, security and functionality of the whole platform, with a fo
 | Rate limiting | Sign-up limiter triggered during the audit (5 per 10 min per IP) as designed. | OK |
 | **Memory governance** | Any member could approve agent-proposed memories (including lessons from feedback, which change agent behavior) and edit or delete memories created by others. | **Fixed**: approval is admin-only; members change only memories they created or their personal ones (server-enforced, UI aligned). Tests: `tests/memory-permissions.test.ts`. |
 | Encrypted secrets | Versioned keys, rotation, no secrets in exports (tested). | OK |
-| Dependencies (`npm audit --omit=dev`) | PostCSS inside Next.js (high): only processes the project's own CSS at build time, not attacker input; fix needs Next.js 16 (major upgrade). uuid inside exceljs (moderate): affects v3/v5/v6 with a caller-supplied buffer; suggested fix downgrades exceljs. | Low exploitability; Next.js 16 upgrade recommended as a separate change |
+| Dependencies (`npm audit --omit=dev`) | PostCSS inside Next.js (high): only processes the project's own CSS at build time, not attacker input; fix needs Next.js 16 (major upgrade). uuid inside exceljs (moderate): affects v3/v5/v6 with a caller-supplied buffer; suggested fix downgrades exceljs. | Low exploitability. PostCSS resolved 2026-11-30 by upgrading to Next.js 16.4.6; the uuid/exceljs advisory remains (fix would downgrade exceljs) |
 
 ## 3. Organizations (walk-through in a real browser with owner, admin and plain member)
 
