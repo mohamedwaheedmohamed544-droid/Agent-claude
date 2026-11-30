@@ -41,8 +41,11 @@ export async function recordLoginFailure(email: string, ip?: string | null): Pro
     await query("UPDATE login_failures SET failures=0, locked_until=now() + make_interval(mins => $2) WHERE email=$1", [e, LOCK_MINUTES], c);
     return true;
   });
+  if (Math.random() < 0.02) await pruneLoginFailures();
   if (locked) {
     const u = await queryOne<{ id: string; last_workspace_id: string | null }>("SELECT id, last_workspace_id FROM users WHERE email=$1", [e]);
+    // Pending second-step challenges die with the lock, so they cannot be used once it expires either.
+    if (u) await query("DELETE FROM mfa_challenges WHERE user_id=$1", [u.id]);
     await audit({ workspaceId: u?.last_workspace_id ?? null, userId: u?.id ?? null, actorType: "system", action: "auth.account_locked",
       metadata: { email: e, minutes: LOCK_MINUTES }, ip });
     if (u && (await getPlatformRole(u.id)) !== null) {
@@ -50,6 +53,11 @@ export async function recordLoginFailure(email: string, ip?: string | null): Pro
     }
   }
   return locked;
+}
+
+/** Removes rows that no longer affect anything (unknown emails would otherwise accumulate). */
+export async function pruneLoginFailures(): Promise<number> {
+  return (await query("DELETE FROM login_failures WHERE last_failed_at < now() - interval '1 day' AND (locked_until IS NULL OR locked_until < now()) RETURNING 1")).length;
 }
 
 export async function clearLoginFailures(email: string): Promise<void> {

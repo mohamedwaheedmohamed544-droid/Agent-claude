@@ -119,3 +119,5 @@ Reading it:
 - CLI: `npx tsx scripts/platform-role.ts audit [limit]` prints the latest entries and the integrity result
   (exit code 3 if the chain is broken).
 - The CLI now requires `--reason "<why>"` for `grant` and `revoke`.
+- `scripts/platform-role.ts unlock <email> --reason "<why>"` lifts a sign-in lockout at once (recorded as
+  `platform.account.unlocked`). Use it when someone keeps an account locked by guessing its password.
