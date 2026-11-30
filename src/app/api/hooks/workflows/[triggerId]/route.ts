@@ -11,7 +11,8 @@ export const dynamic = "force-dynamic";
  */
 export const POST = publicRoute(async ({ req, params, ip }) => {
   const secret = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() || req.headers.get("x-nexus-secret")?.trim() || null;
-  const body = await readJson(req, 32_000).catch(() => ({}));
+  // A non-JSON body is treated as "no inputs" (some senders post plain pings); an oversized or unreadable body is refused.
+  const body = await readJson(req, 32_000).catch((e) => { if (e instanceof SyntaxError) return {}; throw e; });
   const r = await fireTrigger({ triggerId: params.triggerId, secret, body, ip });
   return Response.json({ accepted: true, taskId: r.taskId }, { status: 202 });
 }, { csrf: false, rate: { limit: 30, windowSec: 60, bucket: "workflow-hook" } });
