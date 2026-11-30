@@ -122,7 +122,13 @@ describe("Learning from real runs", () => {
     const u = await makeUser();
     const agent = (await getAgent(u.workspaceId, "analytics"))!;
     expect(TIERS.indexOf(agent.tier)).toBeGreaterThan(0);
+    // Give every tier between `fast` and the configured tier enough (equally weak) evidence, so none is eligible for
+    // exploration: otherwise ~EXPLORE_RATE of runs would try e.g. `standard` instead of reverting to the configured tier.
+    const between = TIERS.slice(1, TIERS.indexOf(agent.tier));
     for (let i = 0; i < 12; i++) {
+      for (const tier of between) {
+        await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics',$2,$3,$4)", [u.workspaceId, tier, agent.tier, i < 6]);
+      }
       await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics','fast',$2,$3)", [u.workspaceId, agent.tier, i < 6]);
       await query("INSERT INTO optimizer_observations(workspace_id, agent_slug, tier, configured_tier, success) VALUES ($1,'analytics',$2,$2,true)", [u.workspaceId, agent.tier]);
     }
