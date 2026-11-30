@@ -59,6 +59,15 @@ export function hasEncryptionKey(): boolean {
   return Boolean(process.env.NEXUS_ENCRYPTION_KEY);
 }
 
+/**
+ * True when NEXUS_ENCRYPTION_KEY is 32 random bytes (base64), as recommended. Any other value still works (it is
+ * hashed into a key) but is only as strong as the passphrase, so status pages warn about it.
+ */
+export function currentKeyIsRaw256(): boolean {
+  const raw = process.env.NEXUS_ENCRYPTION_KEY ?? "";
+  return Buffer.from(raw, "base64").length === 32;
+}
+
 /** Key id of the current key (safe to show: a truncated one-way fingerprint). */
 export function currentKeyId(): string {
   return currentKey().id;
@@ -108,14 +117,24 @@ export function isCurrent(payload: string): boolean {
   return ciphertextKeyId(payload) === currentKey().id;
 }
 
+/**
+ * Credential shapes removed from text before it is persisted (memory, logs, errors, tool outputs). Regex redaction is a
+ * last line of defence, not the primary control: secrets are never placed in prompts, responses or logs by design.
+ */
 const SECRET_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, // Authorization header values
+  /\b(?:api[_-]?key|apikey|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd)\b\s*["']?\s*[:=]\s*["']?[^\s"',;]{8,}/gi,
+  /AIza[0-9A-Za-z_-]{30,}/g, // Google API keys
+  /\bpat-(?:na|eu|ap)\d-[0-9a-f-]{20,}/gi, // HubSpot private app tokens
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe
   /sk-[A-Za-z0-9_-]{16,}/g,
   /(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /xox[baprs]-[A-Za-z0-9-]{10,}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /postgres(?:ql)?:\/\/[^\s"']+/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b(?:mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s"']+/g,
 ];
 
 /** Strip anything that looks like a credential. Used before persisting memory, logs and errors. */

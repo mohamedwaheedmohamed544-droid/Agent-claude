@@ -7,9 +7,10 @@ import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } f
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
 import { enforceBudgets } from "../budgets";
-import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cachePut } from "../optimizer/cache";
+import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyFingerprint } from "../optimizer/cache";
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
+import { providerTimeoutMs } from "./providers/types";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
 export type ChatMessage = Anthropic.Beta.BetaMessageParam;
@@ -87,7 +88,7 @@ export function isEmbeddingConfigured(): boolean {
 let client: Anthropic | null = null;
 export function anthropic(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) throw unavailable("ANTHROPIC_API_KEY is not configured");
-  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: 10 * 60 * 1000 });
+  if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: providerTimeoutMs() });
   return client;
 }
 
@@ -153,8 +154,13 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   if (settings.optimizer.mode === "off") return callModel(req);
   const tier = req.tier ?? "standard";
-  const key = cacheKey({ purpose: req.ctx.purpose, tier, system: req.system, messages: req.messages, jsonSchema: req.jsonSchema });
-  const hit = await cacheGet(req.ctx.workspaceId, key);
+  // Unrecognised classification labels are never cached (they cannot be checked against the policy).
+  const level = cacheLevel(req.classification);
+  if (!level) return callModel(req);
+  const check = { classification: level, policyHash: policyFingerprint(settings), ai: settings.ai };
+  const key = cacheKey({ purpose: req.ctx.purpose, tier, system: req.system, messages: req.messages, jsonSchema: req.jsonSchema,
+    classification: level, provider: req.provider ?? null, model: req.modelOverride ?? null });
+  const hit = await cacheGet(req.ctx.workspaceId, key, check);
   if (hit) {
     await recordUsage(req.ctx, `cache:${hit.model}`, 0, 0, 0, true, undefined, 0, { provider: hit.provider as ProviderId, reason: "reused an identical earlier decision (runtime cache)" });
     await logEvent(req.ctx.workspaceId, "cache_hit", { agentSlug: req.ctx.agentSlug, purpose: req.ctx.purpose, tokensSaved: hit.promptTokens + hit.completionTokens, usdSaved: hit.costUsd });
@@ -167,7 +173,7 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
   const res = await callModel(req);
   if (res.stopReason !== "refusal" && res.content) {
     await cachePut(req.ctx.workspaceId, key, req.ctx.purpose, { content: res.content, model: res.model, provider: res.provider,
-      promptTokens: res.usage.promptTokens, completionTokens: res.usage.completionTokens, costUsd: res.usage.costUsd, classification: req.classification });
+      promptTokens: res.usage.promptTokens, completionTokens: res.usage.completionTokens, costUsd: res.usage.costUsd, classification: level, policyHash: check.policyHash });
   }
   return { ...res, cacheKey: key };
 }

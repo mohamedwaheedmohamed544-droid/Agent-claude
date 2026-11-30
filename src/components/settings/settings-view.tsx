@@ -6,6 +6,7 @@ import { ErrorState, LoadingBlock, PageHeader, Tabs } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { useApi } from "@/lib/client/hooks";
 import { ProfileSection } from "./profile-section";
+import { SecurityCard } from "./security-card";
 import { MembersSection, WorkspaceSection } from "./workspace-section";
 import { AutonomySection } from "./autonomy-section";
 import { ToolsSection } from "./tools-section";
@@ -44,7 +45,7 @@ export function SettingsView() {
 
   const needsSettings = tab !== "profile";
   const body = () => {
-    if (tab === "profile") return <ProfileSection />;
+    if (tab === "profile") return <div className="space-y-6"><ProfileSection /><SecurityCard /></div>;
     if (tab === "emergency") return <EmergencySection onChanged={reload} />;
     if (settings.error && !settings.data) return <ErrorState error={settings.error} onRetry={settings.reload} />;
     if (!settings.data) return <LoadingBlock rows={4} />;

@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, IBM_Plex_Sans_Arabic } from "next/font/google";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { dirOf, normalizeLocale } from "@/i18n";
 import "./globals.css";
 
@@ -22,10 +22,11 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('nexus-theme')|
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const locale = normalizeLocale((await cookies()).get("nexus_locale")?.value);
+  const nonce = (await headers()).get("x-nonce") ?? undefined; // per-request CSP nonce from src/middleware.ts
   return (
     <html lang={locale} dir={dirOf(locale)} data-theme="light" suppressHydrationWarning className={`${inter.variable} ${arabic.variable}`}>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body className="antialiased">{children}</body>
     </html>

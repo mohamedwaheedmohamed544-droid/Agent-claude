@@ -367,6 +367,7 @@ const proposeMemory = defineTool({
 
 const updateWorkItem = defineTool({
   name: "update_work_item",
+  repeatSafe: true,
   description: "Modify an existing work item (status, priority, due date, assignee, title). Requires approval per workspace policy.",
   category: "operations",
   riskLevel: 3,

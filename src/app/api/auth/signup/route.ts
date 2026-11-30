@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { publicRoute, readJson } from "@/lib/api";
-import { queryOne, transaction } from "@/lib/db";
+import { queryOne } from "@/lib/db";
+import { createAccount } from "@/lib/auth/accounts";
 import { audit } from "@/lib/audit";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { hashPassword, passwordPolicyError } from "@/lib/auth/password";
-import { createSession, createWorkspace, setSessionCookie } from "@/lib/auth/session";
+import { createSession, setSessionCookie } from "@/lib/auth/session";
 import { QuickAnswersSchema } from "@/lib/onboarding/schema";
 import { saveQuickAnswers } from "@/lib/onboarding/store";
-import { acceptInvitation } from "@/lib/invitations";
 
 const Body = z.object({
   name: z.string().trim().min(1).max(120),
@@ -36,20 +36,9 @@ export const POST = publicRoute(async ({ req, ip }) => {
   if (exists) throw conflict("An account with this email already exists");
   const hash = await hashPassword(body.password);
 
-  const { userId, workspaceId } = await transaction(async (c) => {
-    const first = !(await queryOne("SELECT 1 FROM users LIMIT 1", [], c));
-    const u = await queryOne<{ id: string }>(
-      "INSERT INTO users(email, name, password_hash, locale, is_platform_admin) VALUES ($1,$2,$3,$4,$5) RETURNING id",
-      [body.email, body.name, hash, body.locale ?? "en", first], c,
-    );
-    if (body.inviteToken) {
-      // Joins the inviting company's workspace; rolls back the whole sign-up if the invitation is not valid for this email.
-      const joined = await acceptInvitation({ token: body.inviteToken, userId: u!.id, userEmail: body.email, ip }, c);
-      return { userId: u!.id, workspaceId: joined.workspaceId };
-    }
-    const ws = await createWorkspace(u!.id, body.onboarding?.companyName ?? body.workspaceName ?? `${body.name.split(" ")[0]}'s Workspace`, c);
-    await queryOne("UPDATE users SET last_workspace_id=$2 WHERE id=$1", [u!.id, ws], c);
-    return { userId: u!.id, workspaceId: ws };
+  const { userId, workspaceId } = await createAccount({
+    email: body.email, name: body.name, passwordHash: hash, locale: body.locale ?? "en", inviteToken: body.inviteToken, ip,
+    workspaceName: body.onboarding?.companyName ?? body.workspaceName ?? `${body.name.split(" ")[0]}'s Workspace`,
   });
   const s = await createSession(userId, { ip, userAgent: req.headers.get("user-agent") });
   await setSessionCookie(s.token, s.expires);

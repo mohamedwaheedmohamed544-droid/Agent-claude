@@ -3,7 +3,7 @@ import { runDueSchedules } from "@/lib/schedules/store";
 import { workspaceRoute } from "@/lib/api";
 import { listApprovals } from "@/lib/approvals";
 
-const STATUSES = new Set(["pending", "approved", "rejected", "expired", "executed", "superseded"]);
+const STATUSES = new Set(["pending", "approved", "executing", "executed", "failed", "rejected", "expired", "superseded"]);
 
 export const GET = workspaceRoute(async ({ req, workspaceId }) => {
   // The app polls this every 20 s; use it to start due scheduled tasks after the response is sent.

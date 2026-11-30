@@ -3,23 +3,56 @@ import { NextResponse, type NextRequest } from "next/server";
 const PUBLIC_PAGES = ["/login", "/signup"];
 
 /**
- * Edge gate for pages: redirects visitors without a session cookie to /login.
+ * Content-Security-Policy with a per-request nonce (no 'unsafe-inline' for scripts in production). Next.js reads the
+ * nonce from the request's CSP header and applies it to its own scripts; the root layout applies it to the theme
+ * script; 'strict-dynamic' lets those trusted scripts load the app's chunks. Styles keep 'unsafe-inline' (React style
+ * attributes and the 3D office rely on inline styles; style injection is far less dangerous than script injection).
+ */
+export function contentSecurityPolicy(nonce: string, dev = process.env.NODE_ENV === "development"): string {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+}
+
+function withCsp(res: NextResponse, csp: string): NextResponse {
+  res.headers.set("Content-Security-Policy", csp);
+  return res;
+}
+
+/**
+ * Edge gate for pages: redirects visitors without a session cookie to /login, and sets the nonce CSP.
  * Real session validation happens server-side on every API call and page data fetch.
  */
 export function middleware(req: NextRequest) {
+  const nonce = btoa(crypto.randomUUID());
+  const csp = contentSecurityPolicy(nonce);
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
+  const next = () => withCsp(NextResponse.next({ request: { headers: requestHeaders } }), csp);
   const { pathname } = req.nextUrl;
   const hasSession = Boolean(req.cookies.get("nexus_session")?.value);
   // Invitation links work whether or not the visitor is signed in.
-  if (pathname.startsWith("/invite/")) return NextResponse.next();
+  if (pathname.startsWith("/invite/")) return next();
   if (PUBLIC_PAGES.some((p) => pathname.startsWith(p))) {
-    return hasSession ? NextResponse.redirect(new URL("/", req.url)) : NextResponse.next();
+    return hasSession ? NextResponse.redirect(new URL("/", req.url)) : next();
   }
   if (!hasSession) {
     const url = new URL("/login", req.url);
     if (pathname !== "/") url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
-  return NextResponse.next();
+  return next();
 }
 
 export const config = {

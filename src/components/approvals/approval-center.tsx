@@ -8,7 +8,7 @@ import { Card, EmptyState, ErrorState, Select, Skeleton, Tabs } from "@/componen
 import type { Approval } from "@/components/tasks/types";
 import { ApprovalCard } from "./approval-card";
 
-const HISTORY = ["approved", "rejected", "executed", "expired", "superseded"] as const;
+const HISTORY = ["approved", "executing", "executed", "failed", "rejected", "expired", "superseded"] as const;
 
 export function ApprovalCenter() {
   const { t } = useApp();

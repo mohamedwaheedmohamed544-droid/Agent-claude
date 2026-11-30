@@ -18,6 +18,7 @@ export default defineConfig({
   projects: [
     { name: "api", testMatch: /api\.spec\.ts/ },
     { name: "tenancy", testMatch: /tenancy\.spec\.ts/ },
+    { name: "hardening", testMatch: /hardening\.spec\.ts/ },
     { name: "organizations", testMatch: /organizations\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "data", testMatch: /data\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "learning", testMatch: /learning\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
@@ -39,6 +40,7 @@ export default defineConfig({
       NEXUS_LLM_PROVIDER: "mock",
       NEXUS_ALLOW_MOCK: "1",
       ANTHROPIC_MODEL: "mock-model",
+      NEXUS_MODEL_CAPABILITIES: JSON.stringify({ "mock-model": { tools: true, structured: true } }),
       NEXUS_ENCRYPTION_KEY: "e2e-only-key-not-for-production",
       CRON_SECRET: "e2e-cron-secret",
       NEXUS_TASK_BUDGET_MS: "60000",

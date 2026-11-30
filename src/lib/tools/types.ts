@@ -52,6 +52,13 @@ export interface ToolDefinition<I = any> {
   internal?: boolean;
   /** Needs a person every time (e.g. asking a question). Safe at any risk ceiling because nothing happens without them. */
   alwaysAsk?: boolean;
+  /**
+   * The effect is safe to repeat with the same idempotency key: the external provider de-duplicates it (calendar
+   * event ids, Drive file ids, HubSpot email uniqueness) or the effect is internal and transactional. When true, an
+   * attempt interrupted by a crash or timeout is retried automatically with the same key; when false (email, webhooks)
+   * the outcome is recorded as unknown and a person must verify before it can run again.
+   */
+  repeatSafe?: boolean;
   preview?: (input: I) => ApprovalPreview;
   handler: (input: I, ctx: ToolContext) => Promise<unknown>;
 }

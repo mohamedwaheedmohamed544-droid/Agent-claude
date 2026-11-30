@@ -3,7 +3,7 @@
  * conversation to contents/parts (functionCall / functionResponse), function declarations (schemas reduced to
  * the subset Gemini accepts) and JSON output. Verified against a local fake of the API in tests.
  */
-import { ProviderError, readError, textBlocks, type ChatMessage, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
+import { ProviderError, providerTimeoutMs, readError, readJson, textBlocks, type ChatMessage, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
 
 const base = () => (process.env.GOOGLE_AI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
 const key = () => process.env.GEMINI_API_KEY ?? "";
@@ -86,18 +86,18 @@ export const googleAdapter: ProviderAdapter = {
     try {
       res = await fetch(`${base()}/models/${encodeURIComponent(req.model)}:generateContent`, {
         method: "POST", headers: { "x-goog-api-key": key(), "content-type": "application/json" },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(10 * 60 * 1000),
+        body: JSON.stringify(body), signal: AbortSignal.timeout(providerTimeoutMs()),
       });
     } catch (e) {
       throw new ProviderError("google", "retryable", `Gemini request failed: ${(e as Error).message}`);
     }
     if (!res.ok) { const e = await readError(res); throw classify(res.status, e.message, e.code); }
-    const j = await res.json() as {
+    const j = await readJson<{
       modelVersion?: string;
       candidates?: Array<{ finishReason?: string; content?: { parts?: Part[] } }>;
       promptFeedback?: { blockReason?: string };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number; thoughtsTokenCount?: number };
-    };
+    }>("google", res);
     const cand = j.candidates?.[0];
     const parts = cand?.content?.parts ?? [];
     const text = parts.filter((p) => typeof p.text === "string").map((p) => p.text).join("") || null;
