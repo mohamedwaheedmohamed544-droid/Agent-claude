@@ -78,6 +78,14 @@ describe("readBodyText / readJson byte limits", () => {
     await expect(readJson(new NextRequest(URL_, { method: "POST", body: "{bad" }))).rejects.toBeInstanceOf(SyntaxError);
   });
 
+  it("decodes invalid and truncated UTF-8 exactly like Request.text()", async () => {
+    const bytes = new Uint8Array([0x22, 0xd9, 0x85, 0xff, 0x22, 0xd9]); // "م<invalid>" + truncated sequence
+    const expected = await new Request(URL_, { method: "POST", body: bytes }).text();
+    const { req } = streamed([bytes.slice(0, 2), bytes.slice(2, 4), bytes.slice(4)]);
+    expect(await readBodyText(req, 100)).toBe(expected);
+    expect(expected).toContain("\uFFFD");
+  });
+
   it("turns a stream failure into a 400, not a crash", async () => {
     const { req } = streamed([enc('{"a":'), enc("1}")], undefined, { failAfter: 1 });
     await expect(readBodyText(req, 1000)).rejects.toMatchObject({ status: 400, message: "The request body could not be read" });

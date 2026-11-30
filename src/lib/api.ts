@@ -206,14 +206,20 @@ export function hasRole(role: Role, min: Role) {
 const payloadTooLarge = () => new AppError(413, "payload_too_large", "Request body too large");
 
 /**
- * Reads a request body as UTF-8 text, never holding more than `maxBytes` bytes.
+ * Reads a request body as UTF-8 text, refusing bodies larger than `maxBytes` bytes.
  *
  * - A declared Content-Length above the limit is refused before any byte is read. A malformed one is a 400.
  * - The declared length is not trusted: bytes are counted while streaming (bytes, not JavaScript characters), and the
  *   stream is cancelled as soon as the count passes the limit, so a missing or understated Content-Length (e.g. chunked
  *   transfer) cannot push an oversized body into memory.
  * - A client that disconnects or a body that cannot be read is a 400, not a 500.
- * Invalid UTF-8 sequences are replaced (U+FFFD), as Request.text() does.
+ *
+ * Memory: each chunk is decoded as it arrives and then released, so raw request bytes are never accumulated. At most
+ * one chunk is held at a time; its size is set by the runtime (typically 16–64 KB), and the chunk that crosses the limit
+ * is discarded without being decoded. The decoded text never exceeds `maxBytes` UTF-8 bytes of input; as a JavaScript
+ * string it occupies up to 2 × `maxBytes` bytes (UTF-16), which is inherent to returning a string.
+ * Invalid UTF-8 sequences are replaced (U+FFFD), as Request.text() does; a character split across chunks is decoded
+ * correctly.
  */
 export async function readBodyText(req: Request, maxBytes: number): Promise<string> {
   const declared = req.headers.get("content-length");
@@ -224,7 +230,8 @@ export async function readBodyText(req: Request, maxBytes: number): Promise<stri
   }
   if (!req.body) return "";
   const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const decoder = new TextDecoder("utf-8");
+  const parts: string[] = [];
   let total = 0;
   try {
     for (;;) {
@@ -236,7 +243,7 @@ export async function readBodyText(req: Request, maxBytes: number): Promise<stri
         await reader.cancel().catch(() => {});
         throw payloadTooLarge();
       }
-      chunks.push(value);
+      parts.push(decoder.decode(value, { stream: true }));
     }
   } catch (e) {
     if (e instanceof AppError) throw e;
@@ -245,9 +252,8 @@ export async function readBodyText(req: Request, maxBytes: number): Promise<stri
   } finally {
     try { reader.releaseLock(); } catch { /* already released */ }
   }
-  if (chunks.length === 0) return "";
-  const bytes = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
-  return new TextDecoder("utf-8").decode(bytes);
+  parts.push(decoder.decode()); // flush a trailing incomplete sequence (→ U+FFFD)
+  return parts.join("");
 }
 
 /** Reads and parses a JSON body (empty body → {}). Malformed JSON surfaces as SyntaxError (→ 400 "Malformed JSON body"). */

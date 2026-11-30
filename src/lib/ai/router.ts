@@ -124,7 +124,11 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   const capable = (model: string) => !capabilityGap(model, needs);
   // The agent's chosen model applies to its pinned provider (or, legacy, to Anthropic when no provider is pinned).
   const agentModelFor = (p: ProviderId) => (p === pinned && r.agentModel) || (!pinned && p === "anthropic" && r.agentModel) || null;
-  if (pinned && r.agentModel && !capable(r.agentModel)) {
+  // An explicit model pin is honoured as chosen: if it lacks a capability this request needs, refuse rather than
+  // substitute another model. The pin is in force when its provider is pinned, or (legacy model-only pin) when
+  // Anthropic is among the providers allowed for this request; otherwise it never applied, as before.
+  const pinProvider: ProviderId | null = r.agentModel ? (pinned ?? (allowed.includes("anthropic") ? "anthropic" : null)) : null;
+  if (pinProvider && r.agentModel && !capable(r.agentModel)) {
     throw new AppError(422, "model_capability_missing",
       `This agent is set to use ${r.agentModel}, but ${capabilityGap(r.agentModel, needs)}. Choose a model that supports what this task needs.`);
   }
@@ -137,7 +141,8 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   const resolveModel = (p: ProviderId): string | null => {
     if (modelChoice.has(p)) return modelChoice.get(p)!;
     const preferred = agentModelFor(p);
-    let choice: string | null = preferred && capable(preferred) ? preferred : null;
+    if (preferred) { modelChoice.set(p, preferred); return preferred; } // explicit pin: verified capable above, never substituted
+    let choice: string | null = null;
     for (const t of tierOrder[r.tier]) {
       if (choice) break;
       const m = reg.find((x) => x.provider === p && x.tier === t)?.model;

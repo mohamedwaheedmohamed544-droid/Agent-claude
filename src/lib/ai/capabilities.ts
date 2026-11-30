@@ -58,18 +58,49 @@ const RULES: Array<[prefix: string, caps: ModelCapabilities]> = [
 
 const UNKNOWN: ModelCapabilities = { tools: null, structured: null };
 
+/**
+ * Override prefixes must name a model family or model: 3–100 characters, starting with a letter or digit, then letters,
+ * digits and . _ - : / @ only. This rejects "" and whitespace (which would match every model and grant capabilities
+ * to unknown models) and other junk.
+ */
+const PREFIX_RE = /^[a-z0-9][a-z0-9._:/@-]{2,99}$/i;
+
+/**
+ * Parses NEXUS_MODEL_CAPABILITIES. Only well-formed entries are kept: a valid prefix mapped to an object whose keys are
+ * limited to "tools" and "structured", each a boolean or null, with at least one key present. Invalid entries are
+ * dropped individually; malformed JSON or a non-object root drops everything. Nothing invalid can widen capabilities.
+ */
+export function parseCapabilityOverrides(raw: string | undefined): { entries: Array<[string, ModelCapabilities]>; rejected: number } {
+  if (!raw || !raw.trim()) return { entries: [], rejected: 0 };
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { entries: [], rejected: 1 }; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { entries: [], rejected: 1 };
+  const entries: Array<[string, ModelCapabilities]> = [];
+  let rejected = 0;
+  for (const [prefix, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const v = value as Record<string, unknown> | null;
+    const keys = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : null;
+    const okValue = (x: unknown) => x === undefined || x === null || typeof x === "boolean";
+    const valid = PREFIX_RE.test(prefix) && keys !== null && keys.length > 0
+      && keys.every((k) => k === "tools" || k === "structured") && okValue(v!.tools) && okValue(v!.structured);
+    if (!valid) { rejected++; continue; }
+    entries.push([prefix, {
+      tools: typeof v!.tools === "boolean" ? v!.tools : null,
+      structured: typeof v!.structured === "boolean" ? v!.structured : null,
+    }]);
+  }
+  return { entries, rejected };
+}
+
+let warnedFor: string | null = null;
 function overrides(env: Record<string, string | undefined>): Array<[string, ModelCapabilities]> {
   const raw = env.NEXUS_MODEL_CAPABILITIES;
-  if (!raw) return [];
-  try {
-    const obj = JSON.parse(raw) as Record<string, Partial<Record<"tools" | "structured", unknown>>>;
-    return Object.entries(obj).map(([prefix, c]) => [prefix, {
-      tools: typeof c?.tools === "boolean" ? c.tools : null,
-      structured: typeof c?.structured === "boolean" ? c.structured : null,
-    }]);
-  } catch {
-    return []; // a malformed override never widens capabilities
+  const { entries, rejected } = parseCapabilityOverrides(raw);
+  if (rejected && warnedFor !== raw) {
+    warnedFor = raw ?? null;
+    console.warn(`[ai] NEXUS_MODEL_CAPABILITIES: ignored ${rejected} invalid entr${rejected === 1 ? "y" : "ies"} (see capabilities.ts for the format)`);
   }
+  return entries;
 }
 
 /** Capabilities of a model id. Overrides win over built-in rules at equal prefix length. */

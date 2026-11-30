@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { route, registry, resetRouterSignals } from "@/lib/ai/router";
-import { capabilityGap, modelCapabilities } from "@/lib/ai/capabilities";
+import { capabilityGap, modelCapabilities, parseCapabilityOverrides } from "@/lib/ai/capabilities";
 import { parseSettings } from "@/lib/settings";
 import { makeUser } from "./helpers";
 
@@ -115,5 +115,99 @@ describe("Routing by capability", () => {
     expect(d.candidates.map((c) => c.model)).toEqual(["gemini-2.5-flash"]);
     const plain = await decide({ models: { openai: tiers("some-new-model"), google: tiers("gemini-2.5-flash") } }, {});
     expect(plain.candidates[0].model).toBe("some-new-model");
+  });
+});
+
+describe("Explicit agent model pins are never substituted", () => {
+  const anthropicToo = (models: Record<string, unknown>) => ({ approvedProviders: ["anthropic", "openai", "google"], models });
+
+  it("explicit provider + model lacking tools → 422 model_capability_missing", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    await expect(decide({ models: { openai: tiers("test-both") } }, { needsTools: true }, { agentProvider: "openai", agentModel: "test-structured-only" }))
+      .rejects.toMatchObject({ status: 422, code: "model_capability_missing" });
+  });
+
+  it("model-only pin (legacy: Anthropic) lacking tools → 422, not a silent switch to another Claude tier", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    // The Anthropic tier models (mock-model) are capable, so substitution would have been possible.
+    await expect(decide(anthropicToo({}), { needsTools: true }, { agentModel: "test-structured-only" }))
+      .rejects.toMatchObject({ status: 422, code: "model_capability_missing" });
+    await expect(decide(anthropicToo({}), { needsTools: true }, { agentProvider: "auto", agentModel: "test-structured-only" }))
+      .rejects.toMatchObject({ status: 422, code: "model_capability_missing" });
+  });
+
+  it("pinned model lacking structured output → 422", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    await expect(decide(anthropicToo({}), { needsStructured: true }, { agentModel: "test-tools-only" }))
+      .rejects.toMatchObject({ status: 422, code: "model_capability_missing" });
+    await expect(decide(anthropicToo({}), { needsStructured: true }, { agentModel: "claude-sonnet-4-5" })) // structured support unknown
+      .rejects.toMatchObject({ status: 422, code: "model_capability_missing" });
+  });
+
+  it("pinned model with every required capability is used as chosen", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    const legacy = await decide({ ...anthropicToo({}), preferredProvider: "anthropic" }, { needsTools: true, needsStructured: true }, { agentModel: "test-both" });
+    expect(legacy.candidates[0]).toMatchObject({ provider: "anthropic", model: "test-both" });
+    const explicit = await decide({ models: { openai: tiers("test-neither") } }, { needsTools: true }, { agentProvider: "openai", agentModel: "test-tools-only" });
+    expect(explicit.candidates[0]).toMatchObject({ provider: "openai", model: "test-tools-only" });
+  });
+
+  it("a model-only pin does not apply when Anthropic is not allowed for the request (unchanged behaviour)", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    const d = await decide({ models: { openai: tiers("test-both") } }, { needsTools: true }, { agentModel: "test-structured-only" });
+    expect(d.candidates[0]).toMatchObject({ provider: "openai", model: "test-both" });
+  });
+
+  it("without a pin, tier substitution still works", async () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = TEST_CAPS;
+    const d = await decide({ approvedProviders: ["openai"], models: { openai: { fast: "test-both", standard: "test-neither", advanced: "test-tools-only" } } }, { needsTools: true });
+    expect(d.candidates[0].model).toBe("test-tools-only");
+  });
+});
+
+describe("Capability override validation", () => {
+  it("rejects empty, whitespace-only and malformed prefixes, so they cannot grant capabilities to every model", () => {
+    for (const bad of ["", " ", "   ", "\t", "*", "a", "ab", " gpt-x", "gpt x", "model?", "-leading-dash", "x".repeat(101)]) {
+      const r = parseCapabilityOverrides(JSON.stringify({ [bad]: { tools: true, structured: true } }));
+      expect(r.entries, JSON.stringify(bad)).toEqual([]);
+      expect(r.rejected).toBe(1);
+      process.env.NEXUS_MODEL_CAPABILITIES = JSON.stringify({ [bad]: { tools: true, structured: true } });
+      expect(modelCapabilities("some-new-model")).toEqual({ tools: null, structured: null });
+    }
+  });
+
+  it("rejects invalid capability objects and keeps valid entries alongside them", () => {
+    const r = parseCapabilityOverrides(JSON.stringify({
+      "good-model": { tools: true },
+      "bad-value": { tools: "yes" },
+      "bad-key": { tools: true, admin: true },
+      "empty-object": {},
+      "not-object": true,
+      "array-value": [true],
+      "null-value": null,
+    }));
+    expect(r.entries).toEqual([["good-model", { tools: true, structured: null }]]);
+    expect(r.rejected).toBe(6);
+    expect(parseCapabilityOverrides("[1,2]")).toEqual({ entries: [], rejected: 1 });
+    expect(parseCapabilityOverrides("{not json")).toEqual({ entries: [], rejected: 1 });
+  });
+
+  it("malformed JSON leaves unknown models unknown and built-in entries intact", () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = "{not json";
+    expect(modelCapabilities("some-new-model")).toEqual({ tools: null, structured: null });
+    expect(modelCapabilities("gpt-5-mini")).toEqual({ tools: true, structured: true });
+  });
+
+  it("applies a valid model-specific override", () => {
+    process.env.NEXUS_MODEL_CAPABILITIES = JSON.stringify({ "acme-llm-2": { tools: true, structured: false } });
+    expect(modelCapabilities("acme-llm-2-0515")).toEqual({ tools: true, structured: false });
+    expect(modelCapabilities("acme-llm-3")).toEqual({ tools: null, structured: null });
+  });
+
+  it("a valid specific prefix overrides a broader built-in family rule (longest prefix wins)", () => {
+    expect(modelCapabilities("claude-sonnet-4-6")).toEqual({ tools: true, structured: null }); // built-in "claude-" family
+    process.env.NEXUS_MODEL_CAPABILITIES = JSON.stringify({ "claude-sonnet-4-6": { tools: true, structured: true } });
+    expect(modelCapabilities("claude-sonnet-4-6")).toEqual({ tools: true, structured: true });
+    expect(modelCapabilities("claude-sonnet-4-5")).toEqual({ tools: true, structured: null }); // unaffected
   });
 });
