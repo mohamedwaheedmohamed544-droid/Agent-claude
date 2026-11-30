@@ -52,7 +52,7 @@ test("owner: overview, grant and remove a role with a reason, audit trail, encry
   await page.getByRole("link", { name: "Platform console" }).click();
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByTestId("admin-counts")).toBeVisible();
-  await expect(page.getByText(/Audit log intact/)).toBeVisible();
+  await expect(page.getByText("Recent platform activity")).toBeVisible();
   for (const name of ["Overview", "Audit log", "Platform roles", "Encryption keys"]) await expect(page.getByRole("link", { name })).toBeVisible();
 
   await page.getByRole("link", { name: "Platform roles" }).click();
@@ -94,7 +94,7 @@ test("support role: overview only; other pages and APIs refused and recorded", a
   await page.goto("/admin");
   await expect(page.getByTestId("admin-counts")).toBeVisible();
   await expect(page.getByRole("link", { name: "Platform roles" })).toHaveCount(0);
-  await expect(page.getByText(/Audit log intact/)).toHaveCount(0); // audit is owner-only
+  await expect(page.getByText("Recent platform activity")).toHaveCount(0); // audit is owner-only
   await page.goto("/admin/roles");
   await expect(page.getByText("Not available for your role")).toBeVisible();
   expect((await page.request.get("/api/admin/roles")).status()).toBe(403);

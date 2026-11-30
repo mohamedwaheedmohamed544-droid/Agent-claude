@@ -51,7 +51,7 @@ export function AdminShell({ role, mfaRequired, children }: { role: PlatformRole
             })}
           </nav>
         )}
-        <div className="hidden px-3 pt-6 lg:block">
+        <div className="px-3 pb-3 lg:pb-0 lg:pt-6">
           <Link href="/" className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-white/60 hover:bg-white/10 hover:text-white">
             <ArrowLeft className="size-4 rtl:rotate-180" aria-hidden />{t("adm.backToWorkspace")}
           </Link>

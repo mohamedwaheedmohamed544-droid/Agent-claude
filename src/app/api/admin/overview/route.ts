@@ -2,11 +2,11 @@ import { userRoute } from "@/lib/api";
 import { queryOne } from "@/lib/db";
 import { authorizePlatform } from "@/lib/platform/guard";
 import { canUsePlatform } from "@/lib/platform/roles";
-import { listPlatformAudit, verifyPlatformAudit } from "@/lib/platform/audit";
+import { listPlatformAudit } from "@/lib/platform/audit";
 
 export const dynamic = "force-dynamic";
 
-/** Console home: platform-wide counts for every platform role; recent audit and integrity only for those who may read the audit log. */
+/** Console home: platform-wide counts for every platform role; recent audit entries only for those who may read the audit log. */
 export const GET = userRoute(async ({ user, ip }) => {
   await authorizePlatform(user, "platform.overview.view", { ip, route: "GET /api/admin/overview" });
   const counts = await queryOne<{ users: number; workspaces: number; organizations: number; platformUsers: number; activeSessions: number }>(
@@ -19,6 +19,7 @@ export const GET = userRoute(async ({ user, ip }) => {
   return {
     me: { role: user.platformRole, mfaVerified: user.mfaVerified },
     counts,
-    audit: auditAllowed ? { integrity: await verifyPlatformAudit(), recent: await listPlatformAudit({ limit: 8 }) } : null,
+    // Recent entries only: the full chain check reads the whole log, so it runs on demand from the Audit log page.
+    audit: auditAllowed ? { recent: await listPlatformAudit({ limit: 8 }) } : null,
   };
 });

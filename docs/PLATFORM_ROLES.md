@@ -52,7 +52,7 @@ never see it.
   menu only hides what the role cannot open; opening a page directly shows "Not available for your role".
 - Refusals of platform staff (pages and API) are written to the platform audit log.
 - Pages: **Overview** (accounts, workspaces, organizations, platform staff, active sessions; owners also see recent audit
-  entries and the integrity check), **Audit log** (filter, paging, integrity check), **Platform roles** (holders and
+  entries; the full integrity check runs on demand from the Audit log page, since it reads the whole log), **Audit log** (filter, paging, integrity check), **Platform roles** (holders and
   whether each has two-step verification on; grant, change or remove a role by email with a required reason),
   **Encryption keys** (key status and re-encryption, moved here from the API-only endpoint).
 - New endpoints: `GET /api/admin/overview`, `GET/POST /api/admin/roles`, `DELETE /api/admin/roles/:userId`.

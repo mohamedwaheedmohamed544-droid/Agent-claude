@@ -5,12 +5,12 @@ import { Building2, KeyRound, Landmark, ShieldCheck, Users } from "lucide-react"
 import { useApp } from "@/components/providers";
 import { Card, CardHeader, ErrorState, PageHeader, Skeleton, Stat } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
-import { AuditTable, IntegrityBanner, type AuditEntry, type Integrity } from "./audit-table";
+import { AuditTable, type AuditEntry } from "./audit-table";
 
 interface Overview {
   me: { role: string; mfaVerified: boolean };
   counts: { users: number; workspaces: number; organizations: number; platformUsers: number; activeSessions: number };
-  audit: { integrity: Integrity; recent: AuditEntry[] } | null;
+  audit: { recent: AuditEntry[] } | null;
 }
 
 export function OverviewView() {
@@ -32,7 +32,6 @@ export function OverviewView() {
       {data?.audit && (
         <Card>
           <CardHeader title={t("adm.ov.recent")} actions={<Link href="/admin/audit" className="text-sm font-medium text-accent hover:underline">{t("adm.ov.viewAll")}</Link>} />
-          <div className="px-5 pb-3"><IntegrityBanner integrity={data.audit.integrity} /></div>
           <AuditTable entries={data.audit.recent} />
         </Card>
       )}
