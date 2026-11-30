@@ -112,3 +112,34 @@ describe("Suspension", () => {
     expect(await newTask(u)).toMatch(/^[0-9a-f-]{36}$/);
   });
 });
+
+describe("External entry points", () => {
+  it("a workflow webhook for a suspended account is refused, records the reason and creates no task", async () => {
+    const { createWorkflow, setWorkflowStatus } = await import("@/lib/workflows/store");
+    const { createTrigger, fireTrigger } = await import("@/lib/workflows/triggers");
+    await ensureSystemAgents(true);
+    const u = await makeUser("Hook owner");
+    const definition = { inputs: [{ key: "company", label: "Company", required: true }], steps: [{ key: "r", agent: "research", title: "Research {{input.company}}", instruction: "Research {{input.company}}" }] };
+    const { workflow } = await createWorkflow({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", body: { name: "Lead intake", definition } });
+    await setWorkflowStatus({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", id: workflow.id, status: "published" });
+    const { trigger, secret } = await createTrigger({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", workflowId: workflow.id, name: "CRM", origin: "https://app.example" });
+    await set("workspace", u.workspaceId, "suspended");
+    await expect(fireTrigger({ triggerId: trigger.id, secret, body: { company: "ACME" } })).rejects.toMatchObject({ status: 403, code: "account_suspended" });
+    expect((await queryOne<{ last_error: string }>("SELECT last_error FROM workflow_triggers WHERE id=$1", [trigger.id]))!.last_error).toMatch(/suspended/);
+    expect(await query("SELECT 1 FROM tasks WHERE workspace_id=$1", [u.workspaceId])).toHaveLength(0);
+    await set("workspace", u.workspaceId, "active");
+    expect((await fireTrigger({ triggerId: trigger.id, secret, body: { company: "ACME" } })).taskId).toBeTruthy();
+  });
+
+  it("an account-state read error is not treated as active (fails closed)", async () => {
+    const u = await makeUser();
+    resetAccountStatusCache();
+    const db = await import("@/lib/db");
+    const { vi } = await import("vitest");
+    const spy = vi.spyOn(db, "queryOne").mockRejectedValueOnce(new Error("connection terminated"));
+    try {
+      await expect(assertAccountActive(u.workspaceId)).rejects.toThrow(/connection terminated/);
+      expect(spy).toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  });
+});
