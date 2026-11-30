@@ -50,16 +50,24 @@ export async function sendAgentMessage(m: {
   /** Collaboration protocol (Blueprint §7.3): business purpose, expected output, data classification, permission check. */
   purpose?: string | null; expectedOutput?: string | null; classification?: string | null;
   permission?: { allowed: boolean; clearance: string; level: string; reason?: string } | null;
+  /**
+   * Persist the message only while this runner still holds the step (task_steps.lease_owner = value, status running),
+   * checked in the same statement as the insert. Returns null and emits no events when the step was taken over.
+   */
+  requireStepOwner?: string | null;
 }): Promise<string | null> {
   try {
     const content = redactSecrets(m.content).slice(0, 4000);
     const row = await queryOne<{ id: string }>(
       `INSERT INTO agent_messages(workspace_id, task_id, step_id, meeting_id, from_agent, to_agent, kind, content, purpose, expected_output, data_classification, permission, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+        WHERE $14::text IS NULL OR EXISTS (SELECT 1 FROM task_steps WHERE id=$3 AND lease_owner=$14 AND status='running')
+       RETURNING id`,
       [m.workspaceId, m.taskId ?? null, m.stepId ?? null, m.meetingId ?? null, m.from, m.to, m.kind, content,
         m.purpose?.slice(0, 300) ?? null, m.expectedOutput?.slice(0, 500) ?? null, m.classification ?? "internal", m.permission ?? null,
-        m.permission && !m.permission.allowed ? "blocked" : "delivered"],
+        m.permission && !m.permission.allowed ? "blocked" : "delivered", m.requireStepOwner ?? null],
     );
+    if (!row) return null; // ownership-gated message: the step was taken over, nothing persisted or announced
     const brief = content.replace(/\s+/g, " ").slice(0, 160);
     await emitEvent({ workspaceId: m.workspaceId, agent: m.from, type: "message_sent", relatedAgent: m.to, taskId: m.taskId, stepId: m.stepId, meetingId: m.meetingId, summary: brief, payload: { messageId: row!.id, kind: m.kind } }, { refresh: false });
     await emitEvent({ workspaceId: m.workspaceId, agent: m.to, type: "message_received", relatedAgent: m.from, taskId: m.taskId, stepId: m.stepId, meetingId: m.meetingId, summary: brief, payload: { messageId: row!.id, kind: m.kind } }, { refresh: false });

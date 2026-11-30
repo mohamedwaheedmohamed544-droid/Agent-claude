@@ -1,11 +1,12 @@
 import { after } from "next/server";
 import { query, queryOne, transaction } from "../db";
+import type { PoolClient } from "pg";
 import { audit } from "../audit";
 import { AppError } from "../errors";
 import { chat, chatJson } from "../ai/llm";
 import { getAgent } from "../agents/store";
 import { endRuntimeSession, startRuntimeSession } from "../agents/runtime";
-import { runAgentStep, type Checkpoint, type StepResult } from "../agents/runner";
+import { runAgentStep, StepLeaseLostError, type Checkpoint, type StepResult } from "../agents/runner";
 import { ApprovalRequiredError, EmergencyStopError } from "../tools/executor";
 import { getWorkspaceSettings } from "../settings";
 import { randomToken, redactSecrets } from "../security/crypto";
@@ -99,15 +100,80 @@ async function release(taskId: string, owner: string) {
   await query("UPDATE tasks SET lock_owner=NULL, locked_until=NULL WHERE id=$1 AND lock_owner=$2", [taskId, owner]);
 }
 
-async function postCancelledMessage(taskId: string) {
+/**
+ * The runner no longer holds (or cannot confirm it holds) the task lease. Raised before task-level finalization so a
+ * stale runner stops instead of writing; caught by runTask, which then returns "locked" without further writes.
+ */
+class LeaseLostError extends Error {
+  constructor(public reason: "lost" | "unconfirmed") { super(`task lease ${reason}`); }
+}
+
+/**
+ * Background lease renewal for the whole run (steps, consolidation, finalization), not only step batches.
+ * `lost`: a renewal matched no row — another runner owns the task (confirmed loss).
+ * `unconfirmed`: a renewal failed with a database error — ownership is unknown until a renewal succeeds again.
+ */
+function startLeaseRenewal(taskId: string, owner: string) {
+  const state = { lost: false, unconfirmed: false, timer: null as ReturnType<typeof setInterval> | null };
+  state.timer = setInterval(() => {
+    heartbeat(taskId, owner).then(
+      (t) => { if (!t) state.lost = true; else state.unconfirmed = false; },
+      (e) => { state.unconfirmed = true; console.warn(`[engine] task ${taskId} lease renewal failed:`, redactSecrets((e as Error).message)); },
+    );
+  }, HEARTBEAT_MS);
+  return { state, stop: () => { if (state.timer) clearInterval(state.timer); } };
+}
+type LeaseState = ReturnType<typeof startLeaseRenewal>["state"];
+
+/**
+ * Confirms ownership right before task-level finalization: renews the lease synchronously. A database error or a
+ * renewal that matches no row raises LeaseLostError, so no terminal write, message, audit or event follows.
+ */
+async function confirmLease(taskId: string, owner: string, lease: LeaseState): Promise<TaskRow> {
+  if (lease.lost) throw new LeaseLostError("lost");
+  let t: TaskRow | null;
+  try {
+    t = await heartbeat(taskId, owner);
+  } catch {
+    lease.unconfirmed = true;
+    throw new LeaseLostError("unconfirmed");
+  }
+  if (!t) { lease.lost = true; throw new LeaseLostError("lost"); }
+  lease.unconfirmed = false;
+  return t;
+}
+
+const TERMINAL: TaskStatus[] = ["completed", "failed", "cancelled"];
+
+/**
+ * Fenced task status write for the runner: applies only while `owner` holds the lease (lock_owner = owner), and a
+ * terminal status never overwrites a task that is already terminal. Returns false when fenced off (nothing written).
+ */
+async function setTaskStatusFenced(
+  taskId: string, owner: string, status: TaskStatus, extra: { result?: string; summary?: string; error?: unknown } = {}, client?: PoolClient,
+): Promise<boolean> {
+  const terminal = TERMINAL.includes(status);
+  const row = await queryOne<{ id: string }>(
+    `UPDATE tasks SET status=$2, result=COALESCE($3,result), summary=COALESCE($4,summary), error=COALESCE($5,error),
+            completed_at = CASE WHEN $6 THEN now() ELSE completed_at END, updated_at=now()
+      WHERE id=$1 AND lock_owner=$7 AND status <> ALL($8::text[]) RETURNING id`,
+    [taskId, status, extra.result ?? null, extra.summary ?? null, extra.error ? JSON.stringify(extra.error) : null, terminal, owner, TERMINAL],
+    client,
+  );
+  return Boolean(row);
+}
+
+async function postCancelledMessage(taskId: string, client?: PoolClient) {
   await query(
     `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata)
      SELECT conversation_id, workspace_id, 'assistant', 'The task was cancelled.', 'orchestrator', id, '{"kind":"task_cancelled"}'::jsonb
        FROM tasks WHERE id=$1 AND conversation_id IS NOT NULL`,
     [taskId],
+    client,
   );
 }
 
+/** Unfenced status write, for user control actions on a task no runner holds (see controlTask). Runners use setTaskStatusFenced. */
 async function setTaskStatus(taskId: string, status: TaskStatus, extra: { result?: string; summary?: string; error?: unknown } = {}) {
   const terminal = ["completed", "failed", "cancelled"].includes(status);
   await query(
@@ -162,13 +228,27 @@ function incomingLevel(deps: StepRow[]): string {
 }
 
 /** Refuses to hand data to an agent cleared below its classification (checked before the agent sees anything). */
+/**
+ * Applies a step write fenced on task_steps.lease_owner and reports whether it took effect. Side effects that announce
+ * the write (audit records, agent messages, office events) must run only when this returns true, so a runner that lost
+ * the step never reports a result that was not saved.
+ */
+async function stepWrite(sql: string, params: unknown[], client?: PoolClient): Promise<boolean> {
+  return (await query<{ id: string }>(`${sql} RETURNING id`, params, client)).length > 0;
+}
+
+/** True while this runner still holds the step (used before announcing work that has not written anything yet). */
+async function holdsStep(step: StepRow): Promise<boolean> {
+  return Boolean(await queryOne("SELECT 1 FROM task_steps WHERE id=$1 AND lease_owner=$2 AND status='running'", [step.id, step.owner]));
+}
+
 async function blockHandoff(task: TaskRow, step: StepRow, agent: string, clearance: string, level: string) {
   const reason = `Blocked by data policy: this step would receive ${level} data, but ${agent} is cleared for ${clearance} data only.`;
+  if (!(await stepWrite("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3", [step.id, { message: reason, recoverable: false }, step.owner]))) return;
   await sendAgentMessage({ workspaceId: task.workspace_id, from: "orchestrator", to: agent, kind: "delegation", taskId: task.id, stepId: step.id,
     content: `${step.title}\n(not delivered)`, purpose: step.title, expectedOutput: step.expected_output, classification: level,
     permission: { allowed: false, clearance, level, reason } });
   await audit({ workspaceId: task.workspace_id, actorType: "system", action: "data.handoff_blocked", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, agent, clearance, level } });
-  await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3", [step.id, { message: reason, recoverable: false }, step.owner]);
 }
 
 async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<void> {
@@ -198,10 +278,11 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         inputs: deps.map((d) => ({ key: d.step_key, agent: d.agent_slug, title: d.title, output: d.output ?? "" })),
         classification: incoming,
       });
-      await query(
+      const saved = await stepWrite(
         `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
         [step.id, output, { sources: [], artifacts: [], toolCalls: [], meetingId, classification: incoming }, step.owner],
       );
+      if (!saved) return; // another runner holds the step: do not report this meeting's completion
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: "orchestrator", action: "meeting.completed", targetType: "meeting", targetId: meetingId, metadata: { taskId: task.id, participants: step.participants } });
       await announceCompletion(task, step, all, output);
       return;
@@ -210,7 +291,9 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
     if (!agent || !agent.runnable) throw new AppError(400, "agent_unavailable", `Agent ${step.agent_slug} is not available (archived or deleted)`);
     const clearance = agent.permissions.dataClearance ?? DEFAULT_CLEARANCE;
     if (!permits(clearance, incoming)) { await blockHandoff(task, step, step.agent_slug, clearance, incoming); return; }
-    await announceDelegation(task, step, { clearance, level: incoming });
+    // The delegation is persisted only while this runner holds the step (checked atomically with the insert); if the
+    // step was taken over, nothing is announced and the agent is not started.
+    if (!(await announceDelegation(task, step, { clearance, level: incoming }))) return;
     const sessionId = await startRuntimeSession(agent, task.id, step.id);
     let result: Awaited<ReturnType<typeof runAgentStep>>;
     try {
@@ -218,23 +301,27 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         workspaceId: task.workspace_id, userId: task.created_by, taskId: task.id, stepId: step.id, conversationId: task.conversation_id,
         objective: task.objective, title: step.title, instruction: step.input, expectedOutput: step.expected_output,
         dependencies: deps.map((d) => ({ key: d.step_key, agent: d.agent_slug, title: d.title, output: d.output ?? "" })),
+        leaseOwner: step.owner!,
       }, step.checkpoint);
       await endRuntimeSession(sessionId, "completed");
     } catch (err) {
-      await endRuntimeSession(sessionId, err instanceof ApprovalRequiredError || err instanceof EmergencyStopError ? "interrupted" : "failed");
+      await endRuntimeSession(sessionId, err instanceof ApprovalRequiredError || err instanceof EmergencyStopError || err instanceof StepLeaseLostError ? "interrupted" : "failed");
       throw err;
     }
     const level = maxLevel(result.meta.classification, incoming);
-    await query(
+    const saved = await stepWrite(
       `UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
       [step.id, result.output, { ...result.meta, classification: level }, step.owner],
     );
+    if (!saved) return; // another runner holds the step: its result, not this one, is reported
     await query("UPDATE generated_artifacts SET classification=$2 WHERE step_id=$1", [step.id, level]);
     await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.completed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, tools: result.meta.toolCalls.length } });
     await announceCompletion(task, step, all, result.output);
   } catch (e) {
+    // Another runner took the step over: it owns the step's state, events and outcome now. Write nothing.
+    if (e instanceof StepLeaseLostError) return;
     if (e instanceof ApprovalRequiredError) {
-      await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
+      if (!(await stepWrite("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]))) return;
       await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "waiting_approval", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: `Waiting for approval: ${e.toolName}`, payload: { approvalId: e.approvalId, tool: e.toolName } });
       return;
     }
@@ -251,10 +338,11 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         [step.id, { message, attempt: attempts, recoverable: true }, delay, step.owner],
       );
     } else {
-      await query(
+      const saved = await stepWrite(
         "UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
         [step.id, { message, attempt: attempts, recoverable: false }, step.owner],
       );
+      if (!saved) return; // another runner holds the step: do not report a failure that was not recorded
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.failed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, error: message } });
       const failedAgents = step.kind === "meeting" ? step.participants : [step.agent_slug];
       for (const a of failedAgents) {
@@ -280,11 +368,15 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
       reviewed: deps.map((d) => ({ title: d.title, agent: d.agent_slug, excerpt: (d.output ?? "").slice(0, 1500) })),
     };
     const { approvalHash } = await import("../tools/executor");
-    const row = await queryOne<{ id: string }>(
-      `INSERT INTO approvals(workspace_id, task_id, step_id, tool_name, risk_level, agent_slug, summary, destination, params, params_hash)
-       VALUES ($1,$2,$3,'human_review',3,'orchestrator',$4,NULL,$5,$6) RETURNING id`,
-      [task.workspace_id, task.id, step.id, `Review: ${step.title}`.slice(0, 1000), params, approvalHash("human_review", params)]);
-    await query("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner]);
+    // Park the step and open the review approval together, and only while this runner holds the step.
+    const row = await transaction(async (c) => {
+      if (!(await stepWrite("UPDATE task_steps SET status='waiting_approval', updated_at=now() WHERE id=$1 AND lease_owner=$2", [step.id, step.owner], c))) return null;
+      return queryOne<{ id: string }>(
+        `INSERT INTO approvals(workspace_id, task_id, step_id, tool_name, risk_level, agent_slug, summary, destination, params, params_hash)
+         VALUES ($1,$2,$3,'human_review',3,'orchestrator',$4,NULL,$5,$6) RETURNING id`,
+        [task.workspace_id, task.id, step.id, `Review: ${step.title}`.slice(0, 1000), params, approvalHash("human_review", params)], c);
+    });
+    if (!row) return;
     await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_requested", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: row!.id } });
     await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "waiting_approval", taskId: task.id, stepId: step.id, zone: "executive", summary: `Waiting for review: ${step.title}`, payload: { approvalId: row!.id, tool: "human_review" } });
     return;
@@ -294,39 +386,56 @@ async function runReviewStep(task: TaskRow, step: StepRow, deps: StepRow[], all:
     return;
   }
   if (a.status === "rejected") {
-    await query("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
+    const saved = await stepWrite("UPDATE task_steps SET status='failed', error=$2, completed_at=now(), updated_at=now() WHERE id=$1 AND lease_owner=$3",
       [step.id, { message: `Rejected in review${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? `: ${a.decision_note}` : ""}`, recoverable: false }, step.owner]);
+    if (!saved) return;
     await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_rejected", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
     return;
   }
-  // Approved: pass the reviewed work on so later steps build on exactly what was approved.
-  await query("UPDATE approvals SET status='executed', executed_at=now() WHERE id=$1 AND status='approved'", [a.id]);
+  // Approved: pass the reviewed work on so later steps build on exactly what was approved. The step completion and the
+  // approval's executed mark are saved together, and only while this runner holds the step.
   const reviewed = deps.map((d) => `### ${d.title}\n${d.output ?? ""}`).join("\n\n");
   const output = truncateToTokens(`Approved${a.reviewer ? ` by ${a.reviewer}` : ""}${a.decision_note ? ` — ${a.decision_note}` : ""}.\n\n${reviewed}`, 6000);
-  await query(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
-    [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id, classification: level }, step.owner]);
+  const saved = await transaction(async (c) => {
+    if (!(await stepWrite(`UPDATE task_steps SET status='completed', output=$2, output_meta=$3, error=NULL, completed_at=now(), updated_at=now() WHERE id=$1 AND status='running' AND lease_owner=$4`,
+      [step.id, output, { sources: [], artifacts: [], toolCalls: [], approvalId: a.id, classification: level }, step.owner], c))) return false;
+    await query("UPDATE approvals SET status='executed', executed_at=now() WHERE id=$1 AND status='approved'", [a.id], c);
+    return true;
+  });
+  if (!saved) return;
   await audit({ workspaceId: task.workspace_id, actorType: "system", action: "workflow.review_approved", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, approvalId: a.id } });
   await announceCompletion(task, step, all, output);
 }
 
 /** Orchestrator → specialist delegation (once per step, not repeated on resume after an approval). */
-async function announceDelegation(task: TaskRow, step: StepRow, check: { clearance: string; level: string }) {
+/**
+ * Returns false when this runner no longer holds the step (nothing announced; the caller must not start the agent).
+ * Event failures are logged and do not stop the step, as before.
+ */
+async function announceDelegation(task: TaskRow, step: StepRow, check: { clearance: string; level: string }): Promise<boolean> {
   try {
     const already = await queryOne("SELECT 1 FROM agent_messages WHERE step_id=$1 AND kind='delegation'", [step.id]);
     if (already) {
+      if (!(await holdsStep(step))) return false;
       await refreshPresence(task.workspace_id);
-      return;
+      return true;
     }
     const messageId = await sendAgentMessage({
       workspaceId: task.workspace_id, from: "orchestrator", to: step.agent_slug, kind: "delegation", taskId: task.id, stepId: step.id,
       content: `${step.title}\n${step.input}`, purpose: step.title, expectedOutput: step.expected_output, classification: check.level,
       permission: { allowed: true, clearance: check.clearance, level: check.level },
+      requireStepOwner: step.owner ?? null,
     });
+    if (!messageId) {
+      // Either the step was taken over (insert gated on ownership) or the message insert failed; only the former stops.
+      if (!(await holdsStep(step))) return false;
+    }
     await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "delegated", relatedAgent: step.agent_slug, taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title, payload: { messageId } }, { refresh: false });
     await emitEvent({ workspaceId: task.workspace_id, agent: step.agent_slug, type: "step_started", taskId: task.id, stepId: step.id, zone: await zoneOf(task.workspace_id, step.agent_slug), summary: step.title });
   } catch (e) {
     console.error("[office] delegation event failed:", (e as Error).message);
   }
+  return true;
 }
 
 /** Real hand-off of a step's output: to each dependent step's agent(s), and the result to the orchestrator. */
@@ -363,7 +472,8 @@ async function announceCompletion(task: TaskRow, step: StepRow, all: StepRow[], 
   }
 }
 
-async function consolidate(task: TaskRow, steps: StepRow[]): Promise<void> {
+/** Returns false when the lease was lost before the result could be persisted (nothing written, no message/audit/event). */
+async function consolidate(task: TaskRow, steps: StepRow[], owner: string, lease: LeaseState): Promise<boolean> {
   const done = steps.filter((s) => s.status === "completed");
   const metas = done.map((s) => (s.output_meta ?? {}) as Partial<StepResult["meta"]>);
   const sources = metas.flatMap((m) => m.sources ?? []).filter((s, i, a) => a.findIndex((x) => (x.url ?? x.fileId ?? x.title) === (s.url ?? s.fileId ?? s.title)) === i);
@@ -389,31 +499,48 @@ async function consolidate(task: TaskRow, steps: StepRow[]): Promise<void> {
   const agents = [...new Set(done.map((s) => s.agent_slug))];
   const skipped = steps.filter((s) => s.status === "skipped").length;
   const summary = `Completed ${done.length} step(s)${skipped ? `, skipped ${skipped}` : ""} using ${agents.join(", ") || "no agents"}; ${artifacts.length} deliverable(s), ${sources.length} source(s).`;
-  await setTaskStatus(task.id, "completed", { result, summary });
-  if (task.conversation_id) {
-    await query(
-      `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata) VALUES ($1,$2,'assistant',$3,$4,$5,$6)`,
-      [task.conversation_id, task.workspace_id, result, agents.length === 1 ? agents[0] : "orchestrator", task.id, { kind: "task_result", sources, artifacts, agents, summary }],
-    );
-    await query("UPDATE conversations SET updated_at=now() WHERE id=$1", [task.conversation_id]);
-  }
+  // The consolidation call may have taken longer than the lease: confirm ownership, then persist the completed state and
+  // the final message atomically. If another runner owns or already finalized the task, nothing is written.
+  await confirmLease(task.id, owner, lease);
+  const finalized = await transaction(async (c) => {
+    if (!(await setTaskStatusFenced(task.id, owner, "completed", { result, summary }, c))) return false;
+    if (task.conversation_id) {
+      await query(
+        `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata) VALUES ($1,$2,'assistant',$3,$4,$5,$6)`,
+        [task.conversation_id, task.workspace_id, result, agents.length === 1 ? agents[0] : "orchestrator", task.id, { kind: "task_result", sources, artifacts, agents, summary }],
+        c,
+      );
+      await query("UPDATE conversations SET updated_at=now() WHERE id=$1", [task.conversation_id], c);
+    }
+    return true;
+  });
+  if (!finalized) return false;
   await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: "orchestrator", action: "task.completed", targetType: "task", targetId: task.id, metadata: { summary } });
   await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "task_completed", taskId: task.id, zone: "executive", summary: task.title, payload: { agents, artifacts: artifacts.length } });
+  return true;
 }
 
-async function failTask(task: TaskRow, steps: StepRow[]) {
+/** Returns false when fenced off (lease lost or task already terminal): nothing written, no message/audit/event. */
+async function failTask(task: TaskRow, steps: StepRow[], owner: string, lease: LeaseState): Promise<boolean> {
   const failed = steps.filter((s) => s.status === "failed");
   const reason = failed.map((s) => `${s.title}: ${(s as unknown as { error?: { message?: string } }).error?.message ?? "failed"}`).join("; ") || "Task failed";
-  await query("UPDATE task_steps SET status='cancelled', updated_at=now() WHERE task_id=$1 AND status IN ('pending','waiting_approval')", [task.id]);
-  await setTaskStatus(task.id, "failed", { error: { message: reason } });
-  if (task.conversation_id) {
-    await query(
-      `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata) VALUES ($1,$2,'assistant',$3,'orchestrator',$4,$5)`,
-      [task.conversation_id, task.workspace_id, `The task could not be completed. ${reason}`, task.id, { kind: "task_failed" }],
-    );
-  }
+  await confirmLease(task.id, owner, lease);
+  const finalized = await transaction(async (c) => {
+    if (!(await setTaskStatusFenced(task.id, owner, "failed", { error: { message: reason } }, c))) return false;
+    await query("UPDATE task_steps SET status='cancelled', updated_at=now() WHERE task_id=$1 AND status IN ('pending','waiting_approval')", [task.id], c);
+    if (task.conversation_id) {
+      await query(
+        `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata) VALUES ($1,$2,'assistant',$3,'orchestrator',$4,$5)`,
+        [task.conversation_id, task.workspace_id, `The task could not be completed. ${reason}`, task.id, { kind: "task_failed" }],
+        c,
+      );
+    }
+    return true;
+  });
+  if (!finalized) return false;
   await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: "orchestrator", action: "task.failed", targetType: "task", targetId: task.id, metadata: { reason } });
   await emitEvent({ workspaceId: task.workspace_id, agent: "orchestrator", type: "task_failed", taskId: task.id, zone: "executive", summary: `${task.title}: ${reason.slice(0, 200)}` });
+  return true;
 }
 
 export type RunOutcome = "completed" | "failed" | "cancelled" | "paused" | "waiting_approval" | "yielded" | "locked";
@@ -428,6 +555,9 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
   const deadline = Date.now() + (opts.budgetMs ?? DEFAULT_BUDGET_MS);
   let task = await claim(taskId, owner);
   if (!task) return "locked";
+  // Renew the lease for the entire run: step execution, consolidation and finalization can each outlast LEASE_SECONDS.
+  const renewal = startLeaseRenewal(taskId, owner);
+  const lease = renewal.state;
   try {
     // Steps left 'running' by a dead runner are orphaned — requeue them (checkpoints make this safe).
     const orphaned = await query<{ id: string }>("UPDATE task_steps SET status='pending', lease_owner=NULL, updated_at=now() WHERE task_id=$1 AND status='running' RETURNING id", [taskId]);
@@ -435,76 +565,75 @@ export async function runTask(taskId: string, opts: { budgetMs?: number } = {}):
       await audit({ workspaceId: task.workspace_id, actorType: "system", action: "task.recovered", targetType: "task", targetId: taskId, metadata: { requeuedSteps: orphaned.length } });
     }
     for (;;) {
-      task = await heartbeat(taskId, owner);
-      if (!task) return "locked";
+      task = await confirmLease(taskId, owner, lease);
       if (task.cancel_requested) {
-        await query("UPDATE task_steps SET status='cancelled', updated_at=now() WHERE task_id=$1 AND status IN ('pending','running','waiting_approval')", [taskId]);
-        await query("UPDATE approvals SET status='expired', decided_at=now() WHERE task_id=$1 AND status='pending'", [taskId]);
-        await setTaskStatus(taskId, "cancelled");
-        await postCancelledMessage(taskId);
+        const cancelled = await transaction(async (c) => {
+          if (!(await setTaskStatusFenced(taskId, owner, "cancelled", {}, c))) return false;
+          await query("UPDATE task_steps SET status='cancelled', updated_at=now() WHERE task_id=$1 AND status IN ('pending','running','waiting_approval')", [taskId], c);
+          await query("UPDATE approvals SET status='expired', decided_at=now() WHERE task_id=$1 AND status='pending'", [taskId], c);
+          await query("UPDATE meetings SET status='cancelled', completed_at=now() WHERE task_id=$1 AND status='in_progress'", [taskId], c);
+          await postCancelledMessage(taskId, c);
+          return true;
+        });
+        if (!cancelled) return "locked";
         await audit({ workspaceId: task.workspace_id, actorType: "system", action: "task.cancelled", targetType: "task", targetId: taskId });
-        await query("UPDATE meetings SET status='cancelled', completed_at=now() WHERE task_id=$1 AND status='in_progress'", [taskId]);
         await refreshPresence(task.workspace_id).catch(() => {});
         return "cancelled";
       }
       const settings = await getWorkspaceSettings(task.workspace_id);
       if (task.pause_requested || settings.emergencyStop) {
-        await setTaskStatus(taskId, "paused");
+        if (!(await setTaskStatusFenced(taskId, owner, "paused"))) return "locked";
         await refreshPresence(task.workspace_id).catch(() => {});
         return "paused";
       }
       const steps = await loadSteps(taskId);
       const byId = new Map(steps.map((s) => [s.id, s]));
-      if (steps.some((s) => s.status === "failed")) { await failTask(task, steps); return "failed"; }
+      if (steps.some((s) => s.status === "failed")) return (await failTask(task, steps, owner, lease)) ? "failed" : "locked";
       const now = Date.now();
       const ready = steps.filter((s) => s.status === "pending" &&
         s.deps.every((d) => ["completed", "skipped"].includes(byId.get(d)?.status ?? "")) &&
         (!s.next_attempt_at || new Date(s.next_attempt_at).getTime() <= now));
       if (!ready.length) {
-        if (steps.every((s) => ["completed", "skipped"].includes(s.status))) { await consolidate(task, steps); return "completed"; }
+        if (steps.every((s) => ["completed", "skipped"].includes(s.status))) return (await consolidate(task, steps, owner, lease)) ? "completed" : "locked";
         if (steps.some((s) => s.status === "waiting_approval") && !steps.some((s) => s.status === "pending" && s.deps.every((d) => ["completed", "skipped"].includes(byId.get(d)?.status ?? "")))) {
-          await setTaskStatus(taskId, "waiting_approval");
-          return "waiting_approval";
+          return (await setTaskStatusFenced(taskId, owner, "waiting_approval")) ? "waiting_approval" : "locked";
         }
         const nextAt = Math.min(...steps.filter((s) => s.status === "pending" && s.next_attempt_at).map((s) => new Date(s.next_attempt_at!).getTime()));
         if (Number.isFinite(nextAt) && nextAt - Date.now() < deadline - Date.now() - 5_000) {
           await new Promise((r) => setTimeout(r, Math.max(250, nextAt - Date.now())));
           continue;
         }
-        if (steps.some((s) => s.status === "waiting_approval")) { await setTaskStatus(taskId, "waiting_approval"); return "waiting_approval"; }
+        if (steps.some((s) => s.status === "waiting_approval")) return (await setTaskStatusFenced(taskId, owner, "waiting_approval")) ? "waiting_approval" : "locked";
         return "yielded";
       }
       if (Date.now() > deadline) return "yielded";
-      if (task.status !== "running") await setTaskStatus(taskId, "running");
+      if (task.status !== "running" && !(await setTaskStatusFenced(taskId, owner, "running"))) return "locked";
       const batch = ready.slice(0, settings.maxParallelSteps);
       await query(
         "UPDATE task_steps SET status='running', lease_owner=$2, attempts=attempts+1, started_at=COALESCE(started_at, now()), updated_at=now() WHERE id = ANY($1::uuid[])",
         [batch.map((s) => s.id), owner],
       );
       for (const s of batch) s.owner = owner;
-      // Renew the lease while steps run: an LLM or tool call can outlast LEASE_SECONDS, and an expired lease would let
-      // another runner take over and run the same steps again.
-      let leaseLost = false;
-      const renew = setInterval(() => {
-        heartbeat(taskId, owner).then((t) => { if (!t) leaseLost = true; }, () => {});
-      }, HEARTBEAT_MS);
-      try {
-        await Promise.all(batch.map((s) => runStep(task!, s, steps)));
-      } finally {
-        clearInterval(renew);
-      }
-      if (leaseLost) return "locked";
+      // The lease keeps renewing in the background while steps run (startLeaseRenewal); step writes are fenced by
+      // task_steps.lease_owner, and a lease lost meanwhile stops the loop at the next confirmLease().
+      await Promise.all(batch.map((s) => runStep(task!, s, steps)));
+      if (lease.lost) return "locked";
     }
   } catch (e) {
+    if (e instanceof LeaseLostError) {
+      // Lost (another runner owns the task) or unconfirmed (database error): stop without writing anything further.
+      console.warn(`[engine] task ${taskId}: stopping, ${e.message}`);
+      return e.reason === "lost" ? "locked" : "yielded";
+    }
     const message = redactSecrets(e instanceof Error ? e.message : String(e));
     console.error(`[engine] task ${taskId} runner error:`, message);
     if (e instanceof AppError && !isRecoverable(e)) {
-      await setTaskStatus(taskId, "failed", { error: { message } });
-      return "failed";
+      return (await setTaskStatusFenced(taskId, owner, "failed", { error: { message } }).catch(() => false)) ? "failed" : "locked";
     }
     return "yielded";
   } finally {
-    await release(taskId, owner);
+    renewal.stop();
+    await release(taskId, owner).catch(() => {});
   }
 }
 
