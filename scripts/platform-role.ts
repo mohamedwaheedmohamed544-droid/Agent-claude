@@ -5,14 +5,15 @@
  *   Grant:   DATABASE_URL=... npx tsx scripts/platform-role.ts grant <email> <owner|support|finance|readonly> --reason "<why>"
  *   Revoke:  DATABASE_URL=... npx tsx scripts/platform-role.ts revoke <email> --reason "<why>"
  *   Audit:   DATABASE_URL=... npx tsx scripts/platform-role.ts audit [limit]     (latest entries + integrity check)
+ *   Unlock:  DATABASE_URL=... npx tsx scripts/platform-role.ts unlock <email> --reason "<why>"   (lifts a sign-in lockout)
  *
  * The user must already have an account. The last owner cannot be demoted or revoked. Every change is written to the
  * platform audit log (actor "cli") with the reason given.
  */
-import { queryOne } from "@/lib/db";
+import { query, queryOne, transaction } from "@/lib/db";
 import { grantPlatformRole, listPlatformRoles, revokePlatformRole } from "@/lib/platform/role-store";
 import { isPlatformRole, PLATFORM_ROLES } from "@/lib/platform/roles";
-import { listPlatformAudit, verifyPlatformAudit } from "@/lib/platform/audit";
+import { listPlatformAudit, platformAudit, verifyPlatformAudit } from "@/lib/platform/audit";
 
 async function userId(email: string) {
   const u = await queryOne<{ id: string }>("SELECT id FROM users WHERE email=$1", [email.trim().toLowerCase()]);
@@ -37,6 +38,16 @@ async function main() {
     needReason();
     await revokePlatformRole(await userId(email), { actorLabel: "cli", reason });
     console.log(`Revoked platform role of ${email}`);
+  } else if (cmd === "unlock" && email) {
+    // For an account kept locked by someone guessing its password (e.g. the owner's): lifts the lock now.
+    needReason();
+    const e = email.trim().toLowerCase();
+    const id = (await queryOne<{ id: string }>("SELECT id FROM users WHERE email=$1", [e]))?.id ?? null;
+    await transaction(async (c) => { // the unlock and its audit entry commit together
+      await query("DELETE FROM login_failures WHERE email=$1", [e], c);
+      await platformAudit({ actorLabel: "cli", action: "platform.account.unlocked", targetType: "user", targetId: id, reason, metadata: { email: e } }, c);
+    });
+    console.log(`Sign-in lockout lifted for ${e}`);
   } else if (cmd === "audit") {
     for (const e of (await listPlatformAudit({ limit: Number(email) || 20 })).reverse()) {
       console.log(`${e.occurredAt.toISOString()}  ${e.action.padEnd(32)} by ${e.actorLabel}${e.targetId ? `  target ${e.targetType}:${e.targetId}` : ""}${e.reason ? `  reason: ${e.reason}` : ""}`);
@@ -45,7 +56,7 @@ async function main() {
     console.log(v.ok ? `Integrity: OK (${v.checked} entries)` : `Integrity: FAILED at entry ${v.firstBadId}: ${v.problem}`);
     if (!v.ok) process.exitCode = 3;
   } else {
-    console.error(`Usage: list | grant <email> <${PLATFORM_ROLES.join("|")}> --reason "<why>" | revoke <email> --reason "<why>" | audit [limit]`);
+    console.error(`Usage: list | grant <email> <${PLATFORM_ROLES.join("|")}> --reason "<why>" | revoke <email> --reason "<why>" | unlock <email> --reason "<why>" | audit [limit]`);
     process.exitCode = 2;
   }
 }
