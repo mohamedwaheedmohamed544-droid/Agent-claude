@@ -8,13 +8,16 @@ import { deletionStatus } from "@/lib/data-lifecycle";
 import { AppError } from "@/lib/errors";
 import { registry, providerConfigured } from "@/lib/ai/router";
 import { ADAPTERS, PROVIDERS } from "@/lib/ai/providers";
+import { getPlatformAiPolicy } from "@/lib/platform/ai-policy";
 
 export const GET = workspaceRoute(async ({ workspaceId }) => {
   const settings = await getWorkspaceSettings(workspaceId);
   const ws = await queryOne<{ name: string }>("SELECT name FROM workspaces WHERE id=$1", [workspaceId]);
   const reg = registry(settings);
-  // Provider catalog for the AI policy screen: presence of a server key only, never its value.
-  const providers = PROVIDERS.map((p) => ({ id: p, label: ADAPTERS[p].label, configured: providerConfigured(p),
+  const platform = await getPlatformAiPolicy();
+  // Provider catalog for the AI policy screen: presence of a server key only, never its value; and whether the
+  // platform has disabled the provider (the workspace's approval is kept but has no effect while it is).
+  const providers = PROVIDERS.map((p) => ({ id: p, label: ADAPTERS[p].label, configured: providerConfigured(p), platformDisabled: platform.disabledProviders.includes(p),
     models: Object.fromEntries(reg.filter((m) => m.provider === p).map((m) => [m.tier, m.model])) }));
   return { workspaceName: ws?.name, settings, effectiveModels: resolveModels(settings), providers };
 });

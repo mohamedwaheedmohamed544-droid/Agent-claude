@@ -85,7 +85,7 @@ export function PlatformHealthView() {
             <CardHeader title={<span className="inline-flex items-center gap-2"><ServerCrash className="size-4 text-fg-3" aria-hidden />{t("adm.health.errors")}</span>} />
             {data.serverErrors24h.length === 0 ? <p className="px-5 pb-5 text-sm text-fg-3">{t("adm.health.noErrors")}</p> : (
               <Table>
-                <thead><tr><Th>Route</Th><Th>HTTP</Th><Th>#</Th><Th>{t("adm.health.affected")}</Th></tr></thead>
+                <thead><tr><Th>{t("adm.health.route")}</Th><Th>{t("adm.health.status")}</Th><Th>{t("adm.health.count")}</Th><Th>{t("adm.health.affected")}</Th></tr></thead>
                 <tbody>{data.serverErrors24h.map((e) => (
                   <tr key={`${e.route}-${e.status}`}><Td><bdi className="font-mono text-[12.5px]">{e.route}</bdi></Td><Td>{e.status}</Td><Td className="tabular-nums">{e.n}</Td><Td className="tabular-nums">{e.workspaces}</Td></tr>
                 ))}</tbody>

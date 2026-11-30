@@ -45,8 +45,8 @@ never see it.
 | --- | --- |
 | Customer (no platform role) | 404 for every `/admin` page and 403 from `/api/admin/*`; nothing is recorded |
 | Platform role, session without two-step verification | Only a notice asking them to turn it on and sign in again |
-| `owner` | Overview, Customers, Platform health, Audit log, Platform roles, Encryption keys |
-| `support`, `readonly` | Overview, Customers (no money figures), Platform health (no encryption keys) |
+| `owner` | Overview, Customers, Platform health, Models & tools, Audit log, Platform roles, Encryption keys |
+| `support`, `readonly` | Overview, Customers (no money figures), Platform health (no encryption keys), Models & tools (view only) |
 | `finance` | Overview, Customers (with money figures) |
 
 - Every page and every `/api/admin/*` route checks the permission **on the server** (`page-guard.ts`, `guard.ts`). The
@@ -97,6 +97,29 @@ server details, deployment configuration, runtime and encryption keys. Workspace
 workspace: whether the platform answers, their AI models and providers under their policy, their task queue, their
 server errors and their reliability. The stalled-task hint no longer tells customers to check `CRON_SECRET`; that
 advice is now shown to platform staff.
+
+## Models & tools (`/admin/registry`)
+
+Phase 1 step 7. What every customer may use. Viewable by `owner`, `support`, `readonly`; changed by `owner` only, always
+with a reason, recorded in the platform audit log.
+
+- **Platform AI policy** (`platform_ai_policy`, migration 028): AI providers disabled for the platform, and blocked
+  models (exact ids, or a prefix ending with `*`). It **narrows** each workspace's own AI policy and never widens it:
+  customers' saved settings are not rewritten, so re-enabling a provider restores their earlier choices. Disabling
+  every provider is refused (409).
+  - Enforced in the router (a disabled provider is excluded; a blocked model is skipped for the provider's next tier;
+    a provider whose models are all blocked is excluded; an agent pinned to a blocked model stops with
+    `model_not_allowed`), in the response cache (an answer from a withdrawn provider or model is not served), in model
+    evaluation, and in web search.
+  - Read through a 15-second in-process cache, refreshed immediately on the instance that made the change; other
+    instances pick it up within 15 seconds.
+  - Customers see "Unavailable on this platform" on a disabled provider in Settings → AI models.
+- **Default models:** the platform's default model per provider and tier, with tool-call and structured-output
+  support, and whether each is blocked.
+- **Tools:** every tool with its risk level, category, how many workspaces turned it off for themselves, and the
+  platform switch. A tool turned off here is unavailable to every agent (the executor already enforced
+  `tool_registry.enabled`; this step adds the API and screen to change it).
+- Endpoints: `GET /api/admin/registry`, `PUT /api/admin/registry/ai-policy`, `POST /api/admin/registry/tools/:name`.
 
 ## Two-step verification (required for platform roles)
 

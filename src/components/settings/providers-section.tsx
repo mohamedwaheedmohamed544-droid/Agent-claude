@@ -63,7 +63,8 @@ export function ProvidersSection({ data, onSaved }: { data: SettingsResponse; on
                   <div className="flex items-center gap-3">
                     <Switch checked={on} onChange={(v) => toggle(p.id, v)} disabled={!admin} label={t("settings.ai.approve", { name: p.label })} />
                     <span className="font-medium text-fg">{p.label}</span>
-                    {p.configured ? <Badge tone="success">{t("settings.ai.keyPresent")}</Badge> : <Badge tone="warning">{t("settings.ai.keyMissing")}</Badge>}
+                    {p.platformDisabled ? <Badge tone="danger">{t("settings.ai.platformDisabled")}</Badge>
+                      : p.configured ? <Badge tone="success">{t("settings.ai.keyPresent")}</Badge> : <Badge tone="warning">{t("settings.ai.keyMissing")}</Badge>}
                   </div>
                   <label className="flex items-center gap-2 text-[13px] text-fg-3">
                     {t("settings.ai.ceiling")}
@@ -73,7 +74,8 @@ export function ProvidersSection({ data, onSaved }: { data: SettingsResponse; on
                     </Select>
                   </label>
                 </div>
-                {on && !p.configured && <p className="mt-2 text-[12.5px] text-warning">{t("settings.ai.keyMissingHint")}</p>}
+                {on && p.platformDisabled && <p className="mt-2 text-[12.5px] text-danger">{t("settings.ai.platformDisabledHint")}</p>}
+                {on && !p.platformDisabled && !p.configured && <p className="mt-2 text-[12.5px] text-warning">{t("settings.ai.keyMissingHint")}</p>}
                 {on && (
                   <div className="mt-3 grid gap-3 sm:grid-cols-3">
                     {TIERS.map((tier) => (

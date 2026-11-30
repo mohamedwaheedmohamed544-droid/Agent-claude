@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { query } from "../db";
+import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
@@ -316,9 +317,17 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   if (!settings.ai.approvedProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
   }
+  const platform = await getPlatformAiPolicy();
+  if (platform.disabledProviders.includes("anthropic")) {
+    throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is disabled for the platform.");
+  }
+  // Web search calls Claude directly (not through the router), so the platform's blocked models are checked here.
+  const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
+  if (isModelBlocked(model, platform.blockedModels)) {
+    throw new AppError(403, "model_not_allowed", `Web search uses ${model}, which is not allowed on this platform.`);
+  }
   if (isMockMode()) return mockWebSearch(q);
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
-  const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];
   const sources: WebSearchResult["sources"] = [];
   let answer = "";

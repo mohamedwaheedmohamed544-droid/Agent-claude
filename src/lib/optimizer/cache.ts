@@ -13,6 +13,7 @@
  * deleted, so the request goes through normal routing.
  */
 import { createHash } from "node:crypto";
+import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { query, queryOne } from "../db";
 import { isLevel, permits, type Level } from "../security/classification";
 import type { WorkspaceSettings } from "../settings";
@@ -91,7 +92,9 @@ export async function cacheGet(workspaceId: string, key: string, check: CacheChe
     `SELECT response, model, provider, prompt_tokens, completion_tokens, cost_usd, classification, policy_hash
        FROM llm_cache WHERE workspace_id=$1 AND key_hash=$2 AND expires_at > now()`, [workspaceId, key]);
   if (!row) return null;
-  if (cacheEntryRejection(row, check)) {
+  // The platform policy can also withdraw a provider or a model after the answer was cached.
+  const platform = await getPlatformAiPolicy();
+  if (cacheEntryRejection(row, check) || platform.disabledProviders.includes(row.provider as never) || isModelBlocked(row.model, platform.blockedModels)) {
     await query("DELETE FROM llm_cache WHERE workspace_id=$1 AND key_hash=$2", [workspaceId, key]).catch(() => {});
     return null;
   }

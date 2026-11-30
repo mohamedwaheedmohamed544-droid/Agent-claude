@@ -38,7 +38,7 @@ export interface SettingsResponse {
   workspaceName: string;
   settings: WorkspaceSettings;
   effectiveModels: { primary: string | null; fallback: string | null; fast: string | null; advanced: string | null; embedding: string };
-  providers: Array<{ id: "anthropic" | "openai" | "google"; label: string; configured: boolean; models: Record<"fast" | "standard" | "advanced", string> }>;
+  providers: Array<{ id: "anthropic" | "openai" | "google"; label: string; configured: boolean; platformDisabled?: boolean; models: Record<"fast" | "standard" | "advanced", string> }>;
 }
 
 export type Feedback = { tone: "success" | "danger"; text: string } | null;

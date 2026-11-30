@@ -4,6 +4,7 @@
  * reachability are reported — never key values.
  */
 import { redactSecrets } from "../security/crypto";
+import { getPlatformAiPolicy } from "../platform/ai-policy";
 import type { WorkspaceSettings } from "../settings";
 import { ADAPTERS, PROVIDERS, type ProviderId } from "./providers";
 import { registry } from "./router";
@@ -12,6 +13,8 @@ export interface ProviderHealth {
   provider: ProviderId;
   label: string;
   approved: boolean;
+  /** Disabled for the whole platform (overrides the workspace approval). */
+  platformDisabled?: boolean;
   configured: boolean;
   reachable: boolean | null;
   error: string | null;
@@ -35,10 +38,11 @@ async function modelIds(p: ProviderId, force: boolean): Promise<{ ids: Set<strin
 export async function providerHealth(settings: WorkspaceSettings, force = false): Promise<ProviderHealth[]> {
   const mock = process.env.NEXUS_LLM_PROVIDER === "mock";
   const reg = registry(settings);
+  const platform = await getPlatformAiPolicy();
   return Promise.all(PROVIDERS.map(async (p) => {
     const configured = mock || ADAPTERS[p].configured();
     const tiers = reg.filter((m) => m.provider === p);
-    const base = { provider: p, label: ADAPTERS[p].label, approved: settings.ai.approvedProviders.includes(p), configured, classificationCeiling: settings.ai.classificationCeiling[p] };
+    const base = { provider: p, label: ADAPTERS[p].label, approved: settings.ai.approvedProviders.includes(p), configured, classificationCeiling: settings.ai.classificationCeiling[p], platformDisabled: platform.disabledProviders.includes(p) };
     if (mock) return { ...base, reachable: true, error: null, models: tiers.map((m) => ({ tier: m.tier, model: m.model, available: true })) };
     if (!configured) return { ...base, reachable: null, error: null, models: tiers.map((m) => ({ tier: m.tier, model: m.model, available: null })) };
     const { ids, error } = await modelIds(p, force);
