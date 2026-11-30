@@ -5,6 +5,7 @@
  * signal, so "quality" and "balanced" routing reflect measured behaviour, not price alone.
  */
 import { query, queryOne } from "../db";
+import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError } from "../errors";
 import { getWorkspaceSettings } from "../settings";
 import { chat, type ChatRequest, type ChatResult } from "./llm";
@@ -97,14 +98,19 @@ export interface EvalTarget { provider: ProviderId; model: string }
 /** Targets: the requested ones, or each approved + configured provider's model for the tier. Never an unapproved provider. */
 export async function evalTargets(workspaceId: string, tier: ModelTier, requested?: EvalTarget[]): Promise<EvalTarget[]> {
   const settings = await getWorkspaceSettings(workspaceId);
-  const allowed = PROVIDERS.filter((p) => settings.ai.approvedProviders.includes(p) && providerConfigured(p));
+  const platform = await getPlatformAiPolicy();
+  const allowed = PROVIDERS.filter((p) => settings.ai.approvedProviders.includes(p) && providerConfigured(p) && !platform.disabledProviders.includes(p));
   if (requested?.length) {
     const bad = requested.find((t) => !allowed.includes(t.provider));
-    if (bad) throw new AppError(403, "provider_not_allowed", `${ADAPTERS[bad.provider].label} is not approved for this workspace or has no server key.`);
+    if (bad) throw new AppError(403, "provider_not_allowed", `${ADAPTERS[bad.provider].label} is not approved for this workspace, is disabled for the platform, or has no server key.`);
+    const blockedTarget = requested.find((t) => isModelBlocked(t.model, platform.blockedModels));
+    if (blockedTarget) throw new AppError(403, "model_not_allowed", `${blockedTarget.model} is not allowed on this platform.`);
     return requested;
   }
   const reg = registry(settings);
-  return allowed.map((p) => ({ provider: p, model: reg.find((m) => m.provider === p && m.tier === tier)!.model }));
+  return allowed
+    .map((p) => ({ provider: p, model: reg.find((m) => m.provider === p && m.tier === tier)!.model }))
+    .filter((t) => !isModelBlocked(t.model, platform.blockedModels));
 }
 
 export async function runEvaluation(workspaceId: string, userId: string | null, targets: EvalTarget[]): Promise<string> {

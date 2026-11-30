@@ -18,6 +18,7 @@ import type { WorkspaceSettings } from "../settings";
 import { estimateCostUsd, modelForTier, resolveModels, type ModelTier } from "./models";
 import { capabilityGap, modelCapabilities } from "./capabilities";
 import { ADAPTERS, PROVIDERS, type ProviderId } from "./providers";
+import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 
 /** Platform defaults per provider and tier; workspaces can override per provider (settings.ai.models). */
 function platformModels(p: ProviderId, settings: WorkspaceSettings): Record<ModelTier, string> {
@@ -98,7 +99,11 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   const ai = r.settings.ai;
   const level = r.classification ?? "internal";
   const excluded: RouteDecision["excluded"] = [];
+  // The platform's AI policy narrows the workspace's: disabled providers and blocked models are never used.
+  const platform = await getPlatformAiPolicy();
+  const blocked = (model: string) => isModelBlocked(model, platform.blockedModels);
   let allowed = PROVIDERS.filter((p) => {
+    if (platform.disabledProviders.includes(p)) { excluded.push({ provider: p, reason: "disabled for the platform" }); return false; }
     if (!ai.approvedProviders.includes(p)) { excluded.push({ provider: p, reason: "not approved for this workspace" }); return false; }
     if (!providerConfigured(p)) { excluded.push({ provider: p, reason: "no API key configured on the server" }); return false; }
     if (!permits(ai.classificationCeiling[p], level)) { excluded.push({ provider: p, reason: `not allowed to receive ${level} data (ceiling: ${ai.classificationCeiling[p]})` }); return false; }
@@ -121,13 +126,17 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   const reg = registry(r.settings);
   const sig = await signals(r.workspaceId);
   const needs = { needsTools: r.needsTools, needsStructured: r.needsStructured };
-  const capable = (model: string) => !capabilityGap(model, needs);
+  const capable = (model: string) => !blocked(model) && !capabilityGap(model, needs);
   // The agent's chosen model applies to its pinned provider (or, legacy, to Anthropic when no provider is pinned).
   const agentModelFor = (p: ProviderId) => (p === pinned && r.agentModel) || (!pinned && p === "anthropic" && r.agentModel) || null;
   // An explicit model pin is honoured as chosen: if it lacks a capability this request needs, refuse rather than
   // substitute another model. The pin is in force when its provider is pinned, or (legacy model-only pin) when
   // Anthropic is among the providers allowed for this request; otherwise it never applied, as before.
   const pinProvider: ProviderId | null = r.agentModel ? (pinned ?? (allowed.includes("anthropic") ? "anthropic" : null)) : null;
+  if (pinProvider && r.agentModel && blocked(r.agentModel)) {
+    throw new AppError(403, "model_not_allowed",
+      `This agent is set to use ${r.agentModel}, which is not allowed on this platform. Choose another model for the agent.`);
+  }
   if (pinProvider && r.agentModel && !capable(r.agentModel)) {
     throw new AppError(422, "model_capability_missing",
       `This agent is set to use ${r.agentModel}, but ${capabilityGap(r.agentModel, needs)}. Choose a model that supports what this task needs.`);
@@ -151,14 +160,20 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
     modelChoice.set(p, choice);
     return choice;
   };
-  if (r.needsTools || r.needsStructured) {
+  if (r.needsTools || r.needsStructured || platform.blockedModels.length) {
     allowed = allowed.filter((p) => {
       if (resolveModel(p)) return true;
       const m = agentModelFor(p) || reg.find((x) => x.provider === p && x.tier === r.tier)?.model || "";
-      excluded.push({ provider: p, reason: `no configured model supports this request (${capabilityGap(m, needs) ?? "capability unavailable"})` });
+      excluded.push({ provider: p, reason: blocked(m) && !capabilityGap(m, needs)
+        ? "all of its models are blocked on this platform"
+        : `no configured model supports this request (${capabilityGap(m, needs) ?? "its models are blocked on this platform"})` });
       return false;
     });
     if (!allowed.length) {
+      if (!r.needsTools && !r.needsStructured) {
+        throw new AppError(403, "model_not_allowed",
+          `No approved AI model is allowed on this platform for this request. ${excluded.map((e) => `${ADAPTERS[e.provider].label}: ${e.reason}`).join("; ")}.`);
+      }
       throw new AppError(422, "no_capable_model",
         `No approved AI model can handle this request (it needs ${[r.needsTools && "tool calls", r.needsStructured && "structured output"].filter(Boolean).join(" and ")}). ${excluded.map((e) => `${ADAPTERS[e.provider].label}: ${e.reason}`).join("; ")}.`);
     }
