@@ -7,7 +7,7 @@
  *  - finance:  customer, usage and billing visibility.
  *  - readonly: customer and platform-health visibility, no actions.
  */
-import { forbidden } from "../errors";
+import { AppError, forbidden } from "../errors";
 
 export const PLATFORM_ROLES = ["owner", "support", "finance", "readonly"] as const;
 export type PlatformRole = (typeof PLATFORM_ROLES)[number];
@@ -30,7 +30,13 @@ export function hasPlatformPermission(role: PlatformRole | null | undefined, per
   return !!role && (PLATFORM_PERMISSIONS[permission] as readonly PlatformRole[]).includes(role);
 }
 
-/** Throws 403 unless the user's platform role grants the permission. */
-export function requirePlatformPermission(user: { platformRole: PlatformRole | null }, permission: PlatformPermission): void {
+/** Platform permissions are only usable from a session that completed two-step verification. */
+export function canUsePlatform(user: { platformRole: PlatformRole | null; mfaVerified: boolean }, permission: PlatformPermission): boolean {
+  return hasPlatformPermission(user.platformRole, permission) && user.mfaVerified;
+}
+
+/** Throws 403 unless the user's platform role grants the permission and this session passed two-step verification. */
+export function requirePlatformPermission(user: { platformRole: PlatformRole | null; mfaVerified: boolean }, permission: PlatformPermission): void {
   if (!hasPlatformPermission(user.platformRole, permission)) throw forbidden("Platform administrators only");
+  if (!user.mfaVerified) throw new AppError(403, "mfa_required", "Turn on two-step verification and sign in with it to use platform administration.");
 }

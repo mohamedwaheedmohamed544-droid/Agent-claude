@@ -10,11 +10,15 @@ import { query, transaction } from "../db";
 import { audit } from "../audit";
 import { ciphertextKeyId, currentKeyId, currentKeyIsRaw256, decryptSecret, encryptSecret, hasEncryptionKey, previousKeys } from "./crypto";
 
-export const ENCRYPTED_COLUMNS: Array<{ table: string; column: string; pk: string; workspaceColumn: string }> = [
+/** workspaceColumn null = platform-level rows (not counted or re-encrypted when a single workspace is requested). */
+export const ENCRYPTED_COLUMNS: Array<{ table: string; column: string; pk: string; workspaceColumn: string | null }> = [
   { table: "integrations", column: "encrypted_tokens", pk: "id", workspaceColumn: "workspace_id" },
+  { table: "user_mfa", column: "secret_enc", pk: "user_id", workspaceColumn: null },
 ];
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+const scope = (c: { workspaceColumn: string | null }, n: number) =>
+  c.workspaceColumn ? `($${n}::uuid IS NULL OR ${ident(c.workspaceColumn)} = $${n})` : `$${n}::uuid IS NULL`;
 
 export interface KeyStatus {
   configured: boolean;
@@ -39,7 +43,7 @@ export async function keyStatus(opts: { workspaceId?: string } = {}): Promise<Ke
     const rows = await query<{ kid: string | null; n: number }>(
       `SELECT CASE WHEN split_part(${ident(c.column)}, '.', 1) = 'v2' THEN split_part(${ident(c.column)}, '.', 2)
                    WHEN split_part(${ident(c.column)}, '.', 1) = 'v1' THEN 'legacy' ELSE 'unrecognised' END AS kid, count(*)::int AS n
-         FROM ${ident(c.table)} WHERE ${ident(c.column)} IS NOT NULL AND ($1::uuid IS NULL OR ${ident(c.workspaceColumn)} = $1) GROUP BY 1`, [opts.workspaceId ?? null]);
+         FROM ${ident(c.table)} WHERE ${ident(c.column)} IS NOT NULL AND ${scope(c, 1)} GROUP BY 1`, [opts.workspaceId ?? null]);
     for (const r of rows) byKey[r.kid ?? "unrecognised"] = (byKey[r.kid ?? "unrecognised"] ?? 0) + r.n;
   }
   const pending = Object.entries(byKey).filter(([k]) => k !== cur).reduce((s, [, n]) => s + n, 0);
@@ -64,7 +68,7 @@ export async function reencryptBatch(limit = 200, actor: { userId?: string | nul
       const batch = await transaction(async (tx) => {
         const rows = await query<{ pk: string; value: string }>(
           `SELECT ${ident(c.pk)}::text AS pk, ${ident(c.column)} AS value FROM ${ident(c.table)}
-            WHERE ${ident(c.column)} IS NOT NULL AND ${ident(c.pk)}::text > $1 AND ($4::uuid IS NULL OR ${ident(c.workspaceColumn)} = $4)
+            WHERE ${ident(c.column)} IS NOT NULL AND ${ident(c.pk)}::text > $1 AND ${scope(c, 4)}
               AND (split_part(${ident(c.column)}, '.', 1) = 'v1' OR (split_part(${ident(c.column)}, '.', 1) = 'v2' AND split_part(${ident(c.column)}, '.', 2) = ANY($2::text[])))
             ORDER BY ${ident(c.pk)}::text LIMIT $3 FOR UPDATE SKIP LOCKED`, [after, prev, Math.min(50, limit - reencrypted - failed), opts.workspaceId ?? null], tx);
         for (const r of rows) {
