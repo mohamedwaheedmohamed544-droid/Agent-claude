@@ -13,7 +13,7 @@ export const GET = userRoute(async ({ user }) => {
   const current = (wanted && (await getMembership(user.id, wanted))) || memberships[0] || null;
   const settings = current ? await getWorkspaceSettings(current.workspaceId) : null;
   return {
-    user: { id: user.id, email: user.email, name: user.name, locale: user.locale, theme: user.theme, isPlatformAdmin: user.isPlatformAdmin },
+    user: { id: user.id, email: user.email, name: user.name, locale: user.locale, theme: user.theme, isPlatformAdmin: user.isPlatformAdmin, platformRole: user.platformRole },
     workspaces: memberships,
     currentWorkspace: current,
     emergencyStop: settings?.emergencyStop ?? false,
