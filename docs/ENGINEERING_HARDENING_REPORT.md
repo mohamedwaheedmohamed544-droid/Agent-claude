@@ -180,6 +180,6 @@ Diff review: the changes are limited to the three areas plus the webhook body-ha
 
 Files changed in this follow-up: `src/lib/ai/router.ts`, `src/lib/ai/capabilities.ts`, `src/lib/api.ts`, `tests/model-capabilities.test.ts`, `tests/request-body.test.ts`, this report. No migrations.
 
-Validation for this follow-up (executed): `tsc` exit 0 · `eslint` exit 0 · Vitest **330 / 330** (37 files, exit 0; +12 tests) · `next build` exit 0 · Playwright: E2E_R_PLACEHOLDER
+Validation for this follow-up (executed): `tsc` exit 0 · `eslint` exit 0 · Vitest **330 / 330** (37 files, exit 0; +12 tests) · `next build` exit 0 · Playwright (full, production build) **42 / 42** passed (6.5 min, exit 0)
 
 Remaining limitations (unchanged): `api/files` multipart buffering (bounded by Vercel's 4.5 MB cap); the capability table is maintained by hand and has not been checked against live provider accounts; a model-only pin whose Claude model is not in Anthropic's documented structured-outputs list will now fail structured requests with a clear 422 until an operator declares support through `NEXUS_MODEL_CAPABILITIES`.
