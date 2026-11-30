@@ -166,6 +166,6 @@ Branch `engineering/hardening-final-fixes`, created from `engineering/security-r
 | `eslint src tests` | ✅ exit 0 |
 | Vitest (full) | ✅ **318 / 318**, 37 files (288 before this continuation; +30 new). One earlier full run had 1 failure in `optimizer.test.ts` "stops using a cheaper tier…": a **pre-existing** probabilistic test (15% exploration chosen by hashing a random step id), not touched by these changes. It passed 3/3 alone and the full suite then passed. Logged as a separate follow-up. |
 | `next build` | ✅ exit 0 |
-| Playwright (full) | E2E_CONT_PLACEHOLDER |
+| Playwright (full, production build) | ✅ **42 / 42** passed (7.6 min, exit 0), including tenancy, hardening (the webhook and body limits run through `api`/`workflows`) and the 3D office acceptance specs |
 
 Diff review: the changes are limited to the three areas plus the webhook body-handling fix, test environment declarations and documentation. No changes to orchestration, the 3D office, agent management, integrations or user-facing UI.
