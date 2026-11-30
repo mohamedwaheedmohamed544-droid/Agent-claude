@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
-import { publicRoute, readBodyText, readJson } from "@/lib/api";
+import { CappedByteBuffer, publicRoute, readBodyText, readJson } from "@/lib/api";
 
 const URL_ = "http://localhost/api/test-body";
 
@@ -106,5 +106,40 @@ describe("Through the route wrapper (standard error format)", () => {
     const ok = await call('{"a":1}');
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ got: { a: 1 } });
+  });
+});
+
+describe("Byte buffer bound", () => {
+  it("never allocates beyond the cap, preserves byte order while growing, and refuses to pass the cap", () => {
+    const cap = 10_000;
+    const b = new CappedByteBuffer(cap, 100);
+    let expected = 0;
+    for (let i = 0; i < 97; i++) {
+      const chunk = new Uint8Array(103).fill(i % 251);
+      b.append(chunk);
+      expected += 103;
+      expect(b.capacity).toBeLessThanOrEqual(cap);
+      expect(b.length).toBe(expected);
+    }
+    const bytes = b.bytes();
+    expect(bytes[0]).toBe(0);
+    expect(bytes[103 * 50]).toBe(50);
+    expect(bytes[bytes.length - 1]).toBe(96);
+    const room = cap - b.length;
+    b.append(new Uint8Array(room)); // exactly to the cap
+    expect(b.capacity).toBe(cap);
+    expect(() => b.append(new Uint8Array(1))).toThrowError(/too large/);
+    expect(new CappedByteBuffer(50, 1_000_000).capacity).toBe(50); // a declared length never allocates past the cap
+  });
+
+  it("reassembles many small chunks and handles an overstated Content-Length", async () => {
+    const text = JSON.stringify({ note: "تقرير شهري ".repeat(200) + "done" });
+    const bytes = enc(text);
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < bytes.length; i += 7) chunks.push(bytes.slice(i, i + 7)); // splits multibyte characters
+    const { req } = streamed(chunks);
+    expect(await readJson(req as NextRequest, bytes.length)).toEqual(JSON.parse(text));
+    const over = streamed([enc('{"a":1}')], "5000"); // declared larger than the real body (still within the limit)
+    expect(await readJson(over.req as NextRequest, 10_000)).toEqual({ a: 1 });
   });
 });

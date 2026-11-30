@@ -206,6 +206,34 @@ export function hasRole(role: Role, min: Role) {
 const payloadTooLarge = () => new AppError(413, "payload_too_large", "Request body too large");
 
 /**
+ * Growable byte buffer whose capacity never exceeds `cap`. Used by readBodyText to hold the raw body in one contiguous
+ * allocation (no per-chunk fragments, no concatenation pass). Exported for tests.
+ */
+export class CappedByteBuffer {
+  private buf: Uint8Array;
+  private len = 0;
+  constructor(private readonly cap: number, initial: number) {
+    this.buf = new Uint8Array(Math.max(0, Math.min(cap, initial)));
+  }
+  get length() { return this.len; }
+  get capacity() { return this.buf.byteLength; }
+  /** Appends `chunk`; the caller has already checked that the total stays within `cap`. */
+  append(chunk: Uint8Array) {
+    const need = this.len + chunk.byteLength;
+    if (need > this.cap) throw payloadTooLarge(); // defensive: never grow past the cap
+    if (need > this.buf.byteLength) {
+      const next = new Uint8Array(Math.min(this.cap, Math.max(need, this.buf.byteLength * 2, 1024)));
+      next.set(this.buf.subarray(0, this.len));
+      this.buf = next;
+    }
+    this.buf.set(chunk, this.len);
+    this.len = need;
+  }
+  /** A view of the bytes written (no copy). */
+  bytes(): Uint8Array { return this.buf.subarray(0, this.len); }
+}
+
+/**
  * Reads a request body as UTF-8 text, refusing bodies larger than `maxBytes` bytes.
  *
  * - A declared Content-Length above the limit is refused before any byte is read. A malformed one is a 400.
@@ -213,37 +241,40 @@ const payloadTooLarge = () => new AppError(413, "payload_too_large", "Request bo
  *   stream is cancelled as soon as the count passes the limit, so a missing or understated Content-Length (e.g. chunked
  *   transfer) cannot push an oversized body into memory.
  * - A client that disconnects or a body that cannot be read is a 400, not a 500.
+ * - Decoding matches Request.text(): one UTF-8 decode of the whole body, invalid sequences replaced with U+FFFD.
  *
- * Memory: each chunk is decoded as it arrives and then released, so raw request bytes are never accumulated. At most
- * one chunk is held at a time; its size is set by the runtime (typically 16–64 KB), and the chunk that crosses the limit
- * is discarded without being decoded. The decoded text never exceeds `maxBytes` UTF-8 bytes of input; as a JavaScript
- * string it occupies up to 2 × `maxBytes` bytes (UTF-16), which is inherent to returning a string.
- * Invalid UTF-8 sequences are replaced (U+FFFD), as Request.text() does; a character split across chunks is decoded
- * correctly.
+ * Memory (what this code controls; the JavaScript runtime decides when released memory is actually reclaimed):
+ * - Raw bytes are copied into a single buffer whose capacity never exceeds `maxBytes`. It starts at the declared
+ *   Content-Length (when valid) or 16 KB and doubles as needed, so while it grows the old and new buffers briefly
+ *   coexist (≤ 1.5 × `maxBytes`). Plus the one chunk currently being read, whose size the runtime sets (typically
+ *   16–64 KB); the chunk that crosses the limit is discarded and the stream cancelled.
+ * - The text is decoded once from that buffer (no fragments, no join). During the decode the buffer (≤ `maxBytes`)
+ *   and the resulting string coexist; the string holds at most `maxBytes` UTF-16 code units, i.e. ≤ `maxBytes` bytes
+ *   for Latin-1 text and ≤ 2 × `maxBytes` bytes otherwise. Realistic peak attributable to this function:
+ *   about 3 × `maxBytes` plus one chunk. After it returns, only the string remains referenced.
  */
 export async function readBodyText(req: Request, maxBytes: number): Promise<string> {
   const declared = req.headers.get("content-length");
+  let declaredBytes: number | null = null;
   if (declared !== null) {
     const v = declared.trim();
     if (!/^\d{1,15}$/.test(v)) throw badRequest("Invalid Content-Length header");
-    if (Number(v) > maxBytes) throw payloadTooLarge();
+    declaredBytes = Number(v);
+    if (declaredBytes > maxBytes) throw payloadTooLarge();
   }
   if (!req.body) return "";
   const reader = req.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  const parts: string[] = [];
-  let total = 0;
+  const body = new CappedByteBuffer(maxBytes, declaredBytes ?? 16 * 1024);
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!value?.byteLength) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
+      if (body.length + value.byteLength > maxBytes) {
         await reader.cancel().catch(() => {});
         throw payloadTooLarge();
       }
-      parts.push(decoder.decode(value, { stream: true }));
+      body.append(value);
     }
   } catch (e) {
     if (e instanceof AppError) throw e;
@@ -252,8 +283,7 @@ export async function readBodyText(req: Request, maxBytes: number): Promise<stri
   } finally {
     try { reader.releaseLock(); } catch { /* already released */ }
   }
-  parts.push(decoder.decode()); // flush a trailing incomplete sequence (→ U+FFFD)
-  return parts.join("");
+  return body.length ? new TextDecoder("utf-8").decode(body.bytes()) : "";
 }
 
 /** Reads and parses a JSON body (empty body → {}). Malformed JSON surfaces as SyntaxError (→ 400 "Malformed JSON body"). */
