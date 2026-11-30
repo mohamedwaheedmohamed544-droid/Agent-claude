@@ -54,6 +54,7 @@ Every issue below was checked against the current code before it was changed. Ea
 
 | Order | File | Contents | Data impact |
 |---|---|---|---|
+| 0 | `021a_dedupe_live_approvals.sql` | Added during the PR #2 pre-merge review. Marks older duplicate `approved` approvals for the same step and parameters as `expired`, keeping the newest. | Status-only, idempotent, no deletions. Required because 022's unique index would fail on such duplicates, which the old code could create. |
 | 1 | `022_execution_reliability.sql` | Approval states `executing`/`failed`, `claimed_at`, `attempts`; unique indexes (one pending per step, one live per action); `tool_executions` status `unknown`; `task_steps.lease_owner` | Additive. Pre-existing duplicate pending approvals (if any) are marked `superseded` before the unique index is built. |
 | 2 | `023_observability.sql` | `api_request_logs.request_id` + index; 5 foreign-key indexes | Additive. Index builds briefly block writes per table; deploy during low traffic. |
 
@@ -207,3 +208,13 @@ Remaining limitations (unchanged): `api/files` multipart buffering (bounded by V
 Files: `src/lib/api.ts`, `tests/request-body.test.ts`, this report.
 
 Validation (executed): `tsc` exit 0 · `eslint` exit 0 · Vitest **335 / 335** (37 files, exit 0) · `next build` exit 0 · Playwright (full, production build) **42 / 42** passed (7.1 min, exit 0)
+
+### Pre-merge review of PR #2 (migration safety on existing data) — **verified fix**
+
+| | |
+|---|---|
+| Finding | Migration 022 deduplicated *pending* approvals before creating `approvals_one_pending_per_step`, but not *approved* ones before creating the unique index `approvals_one_live_per_action (step_id, params_hash) WHERE status IN ('approved','executing')`. The old code allowed several approvals for the same step and exact parameters, and marked an approval `executed` before running it, so duplicate `approved` rows can exist in production. Each migration runs in a transaction, so data is safe, but the migration would fail and with it `npm run vercel-build`, blocking the production deployment. |
+| Reproduction | A database built from `main`'s migrations (001–021), seeded with two `approved` approvals for the same step and parameter hash: applying the branch's migrations failed with `could not create unique index "approvals_one_live_per_action"` (exit 1). |
+| Fix | New migration `021a_dedupe_live_approvals.sql`, which sorts before 022. It keeps the newest `approved` row per (step, parameters) and marks older duplicates `expired`, a status the pre-022 schema allows, so none can be executed later. Status-only, idempotent, no deletions. 022 itself is unchanged, so no checksum conflict arises for any database that may already have applied it; in that case 021a runs afterwards as a no-op. |
+| Verification | Same seeded database: 021a, 022, 023 and 024 applied (exit 0). The older duplicate became `expired`, the newest stayed `approved`, and an approval for different parameters was untouched. A second run applied nothing (idempotent). |
+| Validation (executed) | VALIDATION_PREMERGE_PLACEHOLDER |
