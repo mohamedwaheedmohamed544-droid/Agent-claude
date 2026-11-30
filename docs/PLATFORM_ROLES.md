@@ -6,10 +6,10 @@ workspace content.
 
 | Role | Can |
 | --- | --- |
-| `owner` | Everything below, plus managing platform roles and encryption keys |
-| `support` | View customers and platform health |
-| `finance` | View customers and usage |
-| `readonly` | View customers and platform health, no actions |
+| `owner` | Everything below, plus the audit log, platform roles, encryption keys and changing models & tools |
+| `support` | Overview, customers (without money figures), platform health, models & tools (view only) |
+| `finance` | Overview, customers with usage and cost |
+| `readonly` | Same views as `support`, no actions |
 
 The exact permission matrix is in `src/lib/platform/roles.ts` (`PLATFORM_PERMISSIONS`). Server code checks permissions
 with `requirePlatformPermission(user, "<permission>")`, never by comparing role names. A customer's `platformRole` is `null`.

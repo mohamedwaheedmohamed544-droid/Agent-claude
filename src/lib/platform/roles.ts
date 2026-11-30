@@ -2,10 +2,10 @@
  * Platform roles and permissions (Super Admin blueprint). A platform role is separate from workspace roles: it grants
  * access to operating the platform itself, never to a customer's workspace content. Checks are always server-side.
  *
- *  - owner:    everything, including managing platform roles and encryption keys.
- *  - support:  customer and platform-health visibility for support work.
- *  - finance:  customer, usage and billing visibility.
- *  - readonly: customer and platform-health visibility, no actions.
+ *  - owner:    everything, including the audit log, platform roles, encryption keys and the model/tool registry.
+ *  - support:  overview, customers (no money figures), platform health, registry (view only).
+ *  - finance:  overview, customers with usage and cost.
+ *  - readonly: the same views as support, no actions.
  */
 import { AppError, forbidden } from "../errors";
 
