@@ -25,6 +25,6 @@ describe("Platform owner bootstrap", () => {
     const out = execFileSync("npx", ["tsx", "--tsconfig", "tsconfig.json", "tests/fixtures/signup-race.ts"],
       { env: { ...process.env, DATABASE_URL: URL_, NEXUS_LLM_PROVIDER: "mock" }, encoding: "utf8" });
     const r = JSON.parse(out.trim().split("\n").pop()!);
-    expect(r).toMatchObject({ firstAccountAdmin: false, ownerEmails: ["race7@example.test"], secondBootstrapAdmin: false, created: 25, adminFlags: 1, adminsInDb: 1, dupOk: 1, dupConflicts: 9, dupOtherErrors: [] });
+    expect(r).toMatchObject({ firstAccountAdmin: false, bootstrapAuditEntries: 1, auditIntact: true, ownerEmails: ["race7@example.test"], secondBootstrapAdmin: false, created: 25, adminFlags: 1, adminsInDb: 1, dupOk: 1, dupConflicts: 9, dupOtherErrors: [] });
   }, 120_000);
 });

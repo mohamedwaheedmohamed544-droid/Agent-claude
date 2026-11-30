@@ -19,12 +19,13 @@ with `requirePlatformPermission(user, "<permission>")`, never by comparing role 
 Signing up first no longer makes anyone an administrator. Use one of:
 
 1. **Command line (recommended):** after the person has signed up,
-   `DATABASE_URL=... npx tsx scripts/platform-role.ts grant <email> owner`.
+   `DATABASE_URL=... npx tsx scripts/platform-role.ts grant <email> owner --reason "first owner"`.
 2. **Bootstrap email:** set `NEXUS_PLATFORM_OWNER_EMAIL` before that person signs up. The account created with that exact
    email (case-insensitive) becomes owner, only while the platform has no owner. Sign-up has no email verification, so
    remove the variable once the owner exists, and prefer option 1 on a public deployment.
 
-Other commands: `scripts/platform-role.ts list` and `scripts/platform-role.ts revoke <email>`.
+Other commands: `scripts/platform-role.ts list`, `scripts/platform-role.ts revoke <email> --reason "<why>"` and
+`scripts/platform-role.ts audit`.
 
 ## Guarantees
 
@@ -64,6 +65,36 @@ Five consecutive failed attempts for one email (wrong password or wrong MFA code
 so the lockout does not reveal which accounts exist. A successful sign-in clears the counter. Each lock is audited
 (`auth.account_locked`). The earlier per-email and per-IP rate limits still apply.
 
-## Not yet included
+## Platform audit log
 
-- Role changes are not yet written to an audit log. The platform audit log is Phase 1 step 3.
+Phase 1 step 3. Every platform-level action is recorded in `platform_audit_log`: who (user and email at the time, or
+`cli` / `bootstrap` / `system`), what, on which user or customer, why (reason), when and from which IP.
+
+| Action | Recorded when |
+| --- | --- |
+| `platform.role.granted` / `changed` / `revoked` | A platform role changes (API code, CLI or sign-up bootstrap), with before/after |
+| `platform.encryption.reencrypted` | An owner runs key re-encryption |
+| `platform.access.denied` | A user **with** a platform role is refused a platform endpoint (wrong role, or no MFA). Customers are not logged here |
+| `platform.mfa.enabled` / `recovery_codes_regenerated` | A platform user changes two-step verification |
+| `platform.session.started` | A platform user signs in with two-step verification |
+| `platform.account.locked` | A platform user's email is locked after failed sign-ins |
+
+Guarantees:
+
+- **Append-only:** database triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on the table.
+- **Tamper-evident:** each entry stores a SHA-256 hash of its content chained to the previous entry. `verifyPlatformAudit`
+  recomputes the chain and names the first entry that was edited, removed or forged, even if someone bypassed the
+  triggers with superuser rights.
+- **Atomic:** role changes write their entry in the same transaction, so a refused change leaves no entry and a recorded
+  change cannot be lost. Entries are serialized under an advisory lock to keep the chain linear.
+- No foreign keys: the history outlives deleted users and workspaces. Secrets in metadata are redacted.
+
+Reading it:
+
+- `GET /api/admin/audit` (owner role + MFA-verified session): newest first, `?before=<id>` for paging,
+  `?action=`, `?actor=<user id>`, `?verify=1` to include the integrity check.
+- CLI: `npx tsx scripts/platform-role.ts audit [limit]` prints the latest entries and the integrity result
+  (exit code 3 if the chain is broken).
+- The CLI now requires `--reason "<why>"` for `grant` and `revoke`.
+- `scripts/platform-role.ts unlock <email> --reason "<why>"` lifts a sign-in lockout at once (recorded as
+  `platform.account.unlocked`). Use it when someone keeps an account locked by guessing its password.

@@ -20,6 +20,7 @@ import { generateTotpSecret, matchTotp, otpauthUri } from "./totp";
 import { assertNotLocked, clearLoginFailures, recordLoginFailure } from "./lockout";
 import { createSession, PLATFORM_SESSION_HOURS } from "./session";
 import { getPlatformRole } from "../platform/role-store";
+import { platformAudit } from "../platform/audit";
 
 export const CHALLENGE_MINUTES = 5;
 export const CHALLENGE_MAX_ATTEMPTS = 5;
@@ -103,6 +104,9 @@ export async function confirmEnrollment(userId: string, code: string, currentTok
       await query(`UPDATE sessions SET mfa_verified=true${platform ? ", expires_at=LEAST(expires_at, now() + make_interval(hours => $3))" : ""} WHERE token_hash=$1 AND user_id=$2`,
         platform ? [tokenHash, userId, PLATFORM_SESSION_HOURS] : [tokenHash, userId], c);
     }
+    if ((await getPlatformRole(userId, c)) !== null) {
+      await platformAudit({ actorUserId: userId, action: "platform.mfa.enabled", targetType: "user", targetId: userId, metadata: { otherSessionsRevoked: revoked.length }, ip }, c);
+    }
     return { recoveryCodes: codes, otherSessionsRevoked: revoked.length };
   });
   await audit({ userId, actorType: "user", action: "auth.mfa_enabled", metadata: { otherSessionsRevoked: result.otherSessionsRevoked }, ip });
@@ -130,6 +134,9 @@ export async function regenerateRecoveryCodes(userId: string, code: string, ip?:
     const fresh = newRecoveryCodes();
     await query("DELETE FROM mfa_recovery_codes WHERE user_id=$1", [userId], c);
     for (const rc of fresh) await query("INSERT INTO mfa_recovery_codes(user_id, code_hash) VALUES ($1,$2)", [userId, hashRecovery(rc)], c);
+    if ((await getPlatformRole(userId, c)) !== null) {
+      await platformAudit({ actorUserId: userId, action: "platform.mfa.recovery_codes_regenerated", targetType: "user", targetId: userId, ip }, c);
+    }
     return fresh;
   });
   await audit({ userId, actorType: "user", action: "auth.mfa_recovery_regenerated", ip });
@@ -174,6 +181,8 @@ export async function completeChallenge(token: string, code: string, meta: { ip?
   }
   await clearLoginFailures(outcome.email);
   const session = await createSession(outcome.userId, meta, { mfaVerified: true });
+  const role = await getPlatformRole(outcome.userId);
+  if (role) await platformAudit({ actorUserId: outcome.userId, action: "platform.session.started", targetType: "user", targetId: outcome.userId, metadata: { role }, ip: meta.ip });
   await audit({ workspaceId: outcome.workspaceId, userId: outcome.userId, actorType: "user", action: "auth.login", metadata: { mfa: true }, ip: meta.ip });
   return { session, userId: outcome.userId };
 }

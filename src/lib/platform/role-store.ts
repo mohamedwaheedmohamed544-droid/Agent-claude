@@ -5,6 +5,10 @@
 import { query, queryOne, transaction, type Queryable } from "../db";
 import { badRequest, conflict, notFound } from "../errors";
 import { isPlatformRole, type PlatformRole } from "./roles";
+import { platformAudit } from "./audit";
+
+/** Who made a change and why; recorded in the platform audit log. */
+export interface ChangeContext { actorUserId?: string | null; actorLabel?: string; reason?: string | null; ip?: string | null }
 
 /** Same value as PLATFORM_SESSION_HOURS in auth/session.ts (not imported: session.ts imports this module). */
 const PLATFORM_SESSION_HOURS_FOR_ROLES = 12;
@@ -29,7 +33,7 @@ async function ownerCount(c: Queryable) {
 }
 
 /** Sets (or changes) a user's platform role. Demoting the last owner is refused. */
-export async function grantPlatformRole(a: { userId: string; role: PlatformRole; grantedBy: string | null }): Promise<void> {
+export async function grantPlatformRole(a: { userId: string; role: PlatformRole; grantedBy: string | null } & Omit<ChangeContext, "actorUserId">): Promise<void> {
   if (!isPlatformRole(a.role)) throw badRequest("Unknown platform role");
   await transaction(async (c) => {
     await lockPlatformRoles(c);
@@ -42,16 +46,19 @@ export async function grantPlatformRole(a: { userId: string; role: PlatformRole;
       [a.userId, a.role, a.grantedBy], c);
     // Sessions opened as a customer may last 30 days; platform access must not outlive the platform session lifetime.
     await query("UPDATE sessions SET expires_at = LEAST(expires_at, now() + make_interval(hours => $2)) WHERE user_id=$1", [a.userId, PLATFORM_SESSION_HOURS_FOR_ROLES], c);
+    await platformAudit({ actorUserId: a.grantedBy, actorLabel: a.actorLabel, action: current ? "platform.role.changed" : "platform.role.granted",
+      targetType: "user", targetId: a.userId, reason: a.reason, metadata: { from: current, to: a.role }, ip: a.ip }, c);
   });
 }
 
 /** Removes a user's platform role. Removing the last owner is refused. */
-export async function revokePlatformRole(userId: string): Promise<void> {
+export async function revokePlatformRole(userId: string, ctx: ChangeContext = {}): Promise<void> {
   await transaction(async (c) => {
     await lockPlatformRoles(c);
     const current = await getPlatformRole(userId, c);
     if (!current) return;
     if (current === "owner" && (await ownerCount(c)) <= 1) throw conflict("The platform must keep at least one owner");
     await query("DELETE FROM platform_roles WHERE user_id=$1", [userId], c);
+    await platformAudit({ ...ctx, action: "platform.role.revoked", targetType: "user", targetId: userId, metadata: { from: current } }, c);
   });
 }

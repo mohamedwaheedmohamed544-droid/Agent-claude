@@ -4,6 +4,7 @@
  */
 import { createAccount } from "@/lib/auth/accounts";
 import { query } from "@/lib/db";
+import { verifyPlatformAudit } from "@/lib/platform/audit";
 
 async function main() {
   if (!/test/i.test(new URL(process.env.DATABASE_URL!).pathname)) throw new Error("refusing: not a test database");
@@ -22,6 +23,8 @@ async function main() {
   const again = await createAccount({ email: "race7@example.test", name: "Again", passwordHash: "x", locale: "en", workspaceName: "A" });
   console.log(JSON.stringify({
     firstAccountAdmin: firstAccount.platformAdmin,
+    bootstrapAuditEntries: (await query("SELECT 1 FROM platform_audit_log WHERE action='platform.role.granted' AND actor_label='bootstrap'")).length,
+    auditIntact: (await verifyPlatformAudit()).ok,
     ownerEmails: ownerEmail.map((r) => r.email),
     secondBootstrapAdmin: again.platformAdmin,
     created: results.filter((r) => r.status === "fulfilled").length,
