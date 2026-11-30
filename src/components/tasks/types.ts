@@ -122,6 +122,8 @@ export interface TaskListItem {
   createdByName: string | null;
   stepCount: number;
   stepsDone: number;
+  /** Steps that completed with output (not skipped); a failed task with any is shown as partially completed. */
+  stepsCompleted?: number;
   agents: string[] | null;
   pendingApprovals: number;
 }

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Activity, Archive, Bot, CircleDot, Coffee, Power, PowerOff, Search, Users, X } from "lucide-react";
+import { Activity, AlertTriangle, Archive, Bot, CircleDot, Coffee, Power, PowerOff, Search, Users, X } from "lucide-react";
 import { Badge, Button, Card, EmptyState, ErrorState, Input, Select, Skeleton, Stat, cx } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
@@ -87,11 +87,12 @@ export function AgentList() {
             <Stat label={t("agents.counts.working")} value={c.working} icon={<Activity className="size-4" />} tone="accent" />
             <Stat label={t("agents.counts.idle")} value={c.idle} icon={<Coffee className="size-4" />} tone="neutral" />
             <Stat label={t("agents.counts.inMeetings")} value={c.inMeetings} icon={<CircleDot className="size-4" />} tone="info" />
+            {(c.error ?? 0) > 0 && <Stat label={t("agents.counts.error")} value={c.error ?? 0} icon={<AlertTriangle className="size-4" />} tone="danger" />}
             <Stat label={t("agents.counts.archived")} value={c.archived} icon={<Archive className="size-4" />} tone="neutral" />
           </div>
           <div className="flex flex-wrap gap-2 text-[12.5px]">
             <button type="button" onClick={() => setLifecycle("draft")} className="rounded-full focus-visible:outline-offset-2"><Badge tone="neutral">{t("agents.counts.draft", { n: c.draft })}</Badge></button>
-            <button type="button" onClick={() => setLifecycle("inactive")} className="rounded-full focus-visible:outline-offset-2"><Badge tone="warning">{t("agents.counts.inactive", { n: c.inactive })}</Badge></button>
+            <button type="button" onClick={() => setLifecycle("inactive")} className="rounded-full focus-visible:outline-offset-2"><Badge tone={c.inactive ? "warning" : "neutral"}>{t("agents.counts.inactive", { n: c.inactive })}</Badge></button>
           </div>
         </>
       ) : list.loading ? (

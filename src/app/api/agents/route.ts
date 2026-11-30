@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { countByGroup } from "@/lib/office/status-groups";
 import { readJson, workspaceRoute } from "@/lib/api";
 import { query } from "@/lib/db";
 import { createAgent, listAgentRecords, listDepartments, listSkills } from "@/lib/agents/registry";
@@ -36,6 +37,7 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
   const cur = new Map(current.map((c) => [c.agent, c]));
   const live = all.filter((a) => a.lifecycle !== "archived");
   const status = (slug: string) => pres.get(slug)?.status;
+  const groups = countByGroup(live.filter((a) => a.lifecycle === "active").map((a) => status(a.slug)));
   return {
     agents: agents.map((a) => ({
       ...a,
@@ -49,10 +51,13 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
     })),
     counts: {
       total: live.length,
+      // "active" = enabled (lifecycle). Live-status counts use the shared grouping over enabled agents, the same agents
+      // and definitions as the virtual office, so both pages agree.
       active: live.filter((a) => a.lifecycle === "active").length,
-      working: live.filter((a) => ["working", "thinking", "collaborating", "waiting"].includes(status(a.slug) ?? "")).length,
-      idle: live.filter((a) => a.lifecycle === "active" && status(a.slug) === "idle").length,
-      inMeetings: live.filter((a) => status(a.slug) === "meeting").length,
+      working: groups.working,
+      idle: groups.idle,
+      inMeetings: groups.meeting,
+      error: groups.error,
       inactive: live.filter((a) => a.lifecycle === "inactive").length,
       draft: live.filter((a) => a.lifecycle === "draft").length,
       archived: all.filter((a) => a.lifecycle === "archived").length,

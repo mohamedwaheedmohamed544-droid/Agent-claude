@@ -192,9 +192,11 @@ export interface MeetingDetail extends MeetingSummary {
 
 export interface OfficeDashboard {
   totalAgents: number;
+  /** Agents working right now (presenceGroup "working"); not the same as lifecycle "active"/enabled. */
   activeAgents: number;
   idleAgents: number;
   inMeetings: number;
+  errorAgents: number;
   runningTasks: number;
   completedTasks: number;
   pendingApprovals: number;

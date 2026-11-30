@@ -18,7 +18,8 @@ export const agents = {
     "agents.tab.office": "Office",
 
     "agents.counts.total": "Total agents",
-    "agents.counts.active": "Active",
+    "agents.counts.active": "Enabled",
+    "agents.counts.error": "Error",
     "agents.counts.working": "Working now",
     "agents.counts.idle": "Idle",
     "agents.counts.inMeetings": "In meetings",
@@ -61,7 +62,7 @@ export const agents = {
 
     "agents.bulk.label": "Bulk actions",
     "agents.bulk.selected": "{n} selected",
-    "agents.bulk.selectAll": "Select all ({n})",
+    "agents.bulk.selectAll": "Select all ({n}, excluding the orchestrator)",
     "agents.bulk.selectOne": "Select {name}",
     "agents.bulk.clear": "Clear selection",
     "agents.bulk.done.activate": "{n} agents activated.",
@@ -669,7 +670,8 @@ export const agents = {
     "agents.tab.office": "المكتب",
 
     "agents.counts.total": "إجمالي الوكلاء",
-    "agents.counts.active": "نشطون",
+    "agents.counts.active": "مفعّلون",
+    "agents.counts.error": "خطأ",
     "agents.counts.working": "يعملون الآن",
     "agents.counts.idle": "متفرغون",
     "agents.counts.inMeetings": "في اجتماعات",
@@ -712,7 +714,7 @@ export const agents = {
 
     "agents.bulk.label": "إجراءات جماعية",
     "agents.bulk.selected": "تم تحديد {n}",
-    "agents.bulk.selectAll": "تحديد الكل ({n})",
+    "agents.bulk.selectAll": "تحديد الكل ({n}، عدا المنسق)",
     "agents.bulk.selectOne": "تحديد {name}",
     "agents.bulk.clear": "إلغاء التحديد",
     "agents.bulk.done.activate": "تم تفعيل {n} من الوكلاء.",

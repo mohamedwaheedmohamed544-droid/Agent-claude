@@ -115,7 +115,7 @@ const STATUS_TONE: Record<string, Tone> = {
   failed: "danger", cancelled: "neutral", pending: "neutral", skipped: "neutral", approved: "success", rejected: "danger",
   expired: "neutral", executed: "success", superseded: "neutral", succeeded: "success", blocked: "danger", awaiting_approval: "warning",
   ready: "success", processing: "accent", connected: "success", disconnected: "neutral", error: "danger", active: "success",
-  proposed: "warning", archived: "neutral",
+  proposed: "warning", archived: "neutral", partial: "warning",
 };
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
