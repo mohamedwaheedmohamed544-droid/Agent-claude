@@ -48,8 +48,7 @@ export default defineConfig({
       NEXUS_TASK_BUDGET_MS: "60000",
       NEXUS_RATE_LIMIT_SCALE: "50",
       NEXUS_MOCK_DELAY_MS: "900",
-      // The admin panel's own domain: the platform is http://localhost:PORT, the panel http://127.0.0.1:PORT.
-      ADMIN_PANEL_HOST: `127.0.0.1:${PORT}`,
+      // The owner-only admin panel at /admin-panel.
       ADMIN_PANEL_USERNAME: "e2e-owner",
       ADMIN_PANEL_PASSWORD: "e2e-admin-password-2026",
     },

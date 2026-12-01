@@ -52,7 +52,7 @@ export function AdminLogin() {
     setBusy(true); setError(null);
     try {
       await api("/api/admin/auth/session", { body: { username, password } });
-      window.location.assign("/admin");
+      window.location.assign("/admin-panel");
     } catch (err) {
       setError(toMessage(err));
       setBusy(false);

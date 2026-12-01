@@ -54,7 +54,7 @@ export function CustomersView() {
               {data.customers.map((c) => (
                 <tr key={`${c.kind}:${c.id}`} data-testid="customer-row">
                   <Td>
-                    <Link href={`/admin/customers/${c.kind}/${c.id}`} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{c.name}</bdi></Link>
+                    <Link href={`/admin-panel/customers/${c.kind}/${c.id}`} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{c.name}</bdi></Link>
                     <span className="mt-0.5 flex flex-wrap gap-1.5">
                       <Badge tone={c.kind === "organization" ? "accent" : "neutral"}>{t(`adm.cust.kind.${c.kind}`)}</Badge>
                       {c.account.status !== "active" && <Badge tone={ACCOUNT_TONE[c.account.status] ?? "neutral"}>{t(`adm.acct.status.${c.account.status}`)}</Badge>}

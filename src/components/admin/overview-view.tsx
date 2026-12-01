@@ -30,7 +30,7 @@ export function OverviewView() {
           </div>
           <Card>
             <CardHeader title={t("adm.ov.subscriptions")} description={t("adm.ov.subscriptionsDesc")}
-              actions={<Link href="/admin/customers" className="text-sm font-medium text-accent hover:underline">{t("adm.nav.customers")}</Link>} />
+              actions={<Link href="/admin-panel/customers" className="text-sm font-medium text-accent hover:underline">{t("adm.nav.customers")}</Link>} />
             <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-4" data-testid="admin-subscriptions">
               <Stat label={t("adm.acct.status.trial")} value={data.accounts.trial} tone="info" />
               <Stat label={t("adm.acct.status.past_due")} value={data.accounts.past_due} tone={data.accounts.past_due ? "warning" : "success"} />
@@ -42,7 +42,7 @@ export function OverviewView() {
       )}
       {data?.audit && (
         <Card>
-          <CardHeader title={t("adm.ov.recent")} actions={<Link href="/admin/audit" className="text-sm font-medium text-accent hover:underline">{t("adm.ov.viewAll")}</Link>} />
+          <CardHeader title={t("adm.ov.recent")} actions={<Link href="/admin-panel/audit" className="text-sm font-medium text-accent hover:underline">{t("adm.ov.viewAll")}</Link>} />
           <AuditTable entries={data.audit.recent} />
         </Card>
       )}

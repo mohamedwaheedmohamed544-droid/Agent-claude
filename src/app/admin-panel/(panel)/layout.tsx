@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminPanelLayout({ children }: { children: React.ReactNode }) {
   if (!adminPanelConfig().ok) notFound();
   const session = await getAdminSession((await cookies()).get(ADMIN_COOKIE)?.value);
-  if (!session) redirect("/admin/login");
+  if (!session) redirect("/admin-panel/login");
   if (!session.mfaVerified) {
     const mfa = await adminMfaState();
     return <AdminGate mode={mfa.enabled ? "verify" : "setup"} />;

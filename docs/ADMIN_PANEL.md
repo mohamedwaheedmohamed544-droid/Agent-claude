@@ -1,34 +1,31 @@
-# Admin panel (owner only, its own domain)
+# Admin panel (owner only, `/admin-panel`)
 
-The platform's control panel is for the platform owner only. It is **not part of the customer platform**:
+The platform's control panel is for the platform owner only, at **`https://<your platform>/admin-panel`** (e.g.
+https://agent-claude-xi.vercel.app/admin-panel). It is **not part of the customer platform**:
 
-- It answers only on its own domain (`ADMIN_PANEL_HOST`). On that domain everything except the panel is 404 and `/`
-  opens the panel; on the customer platform's domain the panel's pages and API are 404 (they do not even reveal that
-  the panel exists). The panel's API routes check the domain again themselves.
 - It has **its own sign-in**: a username and password set in the deployment's environment. Customer accounts never
-  get any access to it (the old platform roles and `NEXUS_PLATFORM_OWNER_EMAIL` bootstrap no longer grant anything;
-  `platform_roles` is kept only so its history is not destroyed).
+  get any access to it: a customer session is not a panel session, and nothing in the customer app links to it. (The
+  old platform roles and `NEXUS_PLATFORM_OWNER_EMAIL` bootstrap no longer grant anything; `platform_roles` is kept only
+  so its history is not destroyed.) The old `/admin` address no longer exists.
 - **Two-step verification is a mandatory layer inside the panel**, not a way to sign in: after the password, the panel
   shows nothing but the second-factor screen until it is passed.
+- Every panel page and API call checks the panel's own session on the server; search engines are told not to index it.
 
 ## Setting it up (Vercel)
 
-1. **Domain.** Vercel → the project → Settings → Domains → add the panel's domain, e.g. `admin.yourcompany.com` (a
-   subdomain of your own domain, with the DNS record Vercel shows) or a free `something-admin.vercel.app` name.
-2. **Environment variables** (Vercel → Settings → Environment Variables, environment *Production*):
+1. **Environment variables** (Vercel → the project → Settings → Environment Variables, environment *Production*):
 
    | Variable | Value |
    | --- | --- |
-   | `ADMIN_PANEL_HOST` | the domain from step 1, e.g. `admin.yourcompany.com` (no `https://`) |
    | `ADMIN_PANEL_USERNAME` | your username for the panel |
    | `ADMIN_PANEL_PASSWORD` | a strong password, **at least 12 characters** (longer is better) |
 
-   `NEXUS_ENCRYPTION_KEY` must already be set (it protects the authenticator secret). If any of these is missing, or
-   the password is shorter than 12 characters, the panel stays closed (404 everywhere); there is no default password.
-3. **Redeploy** (Deployments → latest → Redeploy) so the variables apply.
-4. Open `https://<your panel domain>`, sign in with the username and password, and **set up two-step verification
-   immediately**: scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator,
-   1Password, Authy), enter the 6-digit code, and save the 10 recovery codes somewhere safe.
+   `NEXUS_ENCRYPTION_KEY` must already be set (it protects the authenticator secret). If either variable is missing, or
+   the password is shorter than 12 characters, the panel stays closed (404); there is no default password.
+2. **Redeploy** (Deployments → latest → Redeploy) so the variables apply.
+3. Open `/admin-panel`, sign in with the username and password, and **set up two-step verification immediately**:
+   scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy), enter
+   the 6-digit code, and save the 10 recovery codes somewhere safe.
 
 To change the username or password later: change the variable in Vercel and redeploy. Every open panel session ends
 automatically (sessions carry a keyed fingerprint of the credentials).
@@ -42,8 +39,8 @@ automatically (sessions carry a keyed fingerprint of the credentials).
   included in key rotation; recovery codes are stored hashed and work once. From the Security page: new recovery codes
   (needs a current code) and "Set up on a new phone" (needs a code or a recovery code; the panel then shows a new QR
   code). Turning the second factor on ends every other panel session.
-- **Sessions:** 12 hours, stored hashed, cookie `nexus_admin` (HttpOnly, Secure, SameSite=Strict, host-only, so it is
-  never sent to the customer platform's domain). State-changing calls must come from the same origin.
+- **Sessions:** 12 hours, stored hashed, cookie `nexus_admin` (HttpOnly, Secure, SameSite=Strict), separate from the customer
+  session cookie. State-changing calls must come from the same origin.
 - **Lost phone and recovery codes:** from your own machine, with the production `DATABASE_URL`:
   `npx tsx scripts/admin-panel.ts reset-2fa --reason "lost phone"`. The next sign-in shows a new QR code.
 
@@ -168,6 +165,5 @@ Reading it: Audit log page (filter by action, paging), `GET /api/admin/audit?bef
 
 ## Local development and tests
 
-Locally, set `ADMIN_PANEL_HOST=127.0.0.1:3000` (with the username and password) and open http://127.0.0.1:3000 for the
-panel while the platform stays on http://localhost:3000. The end-to-end suite does the same on port 3100
-(`e2e/admin-panel.spec.ts`).
+Set `ADMIN_PANEL_USERNAME` and `ADMIN_PANEL_PASSWORD` and open http://localhost:3000/admin-panel. The end-to-end suite
+does the same on port 3100 (`e2e/admin-panel.spec.ts`).

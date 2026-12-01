@@ -48,7 +48,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:3000 and create an account (you become owner of your workspace). The platform's admin panel is separate: it runs on its own domain with its own username and password (`ADMIN_PANEL_HOST`, `ADMIN_PANEL_USERNAME`, `ADMIN_PANEL_PASSWORD`) and a mandatory two-step verification; see [docs/ADMIN_PANEL.md](docs/ADMIN_PANEL.md).
+Open http://localhost:3000 and create an account (you become owner of your workspace). The platform's admin panel is separate: it is at `/admin-panel`, with its own username and password (`ADMIN_PANEL_USERNAME`, `ADMIN_PANEL_PASSWORD`) and a mandatory two-step verification; see [docs/ADMIN_PANEL.md](docs/ADMIN_PANEL.md).
 
 ### Environment variables
 

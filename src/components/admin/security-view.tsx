@@ -31,7 +31,7 @@ function TwoFactorCard() {
         setAction(null); setCode(""); await reload();
       } else {
         await api("/api/admin/auth/mfa/reset", { body: { code } });
-        window.location.assign("/admin"); // the panel now shows the set-up with a new QR code
+        window.location.assign("/admin-panel"); // the panel now shows the set-up with a new QR code
         return;
       }
     } catch (err) { setError(toMessage(err)); }

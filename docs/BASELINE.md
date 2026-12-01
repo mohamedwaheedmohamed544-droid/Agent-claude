@@ -104,7 +104,7 @@ Legend: ✅ exists · 🟡 partial · ❌ missing
 | §9.5 Identity | 🟡 | Missing: email verification, password reset, MFA, invitations with acceptance, session list/revocation, SSO. |
 | §9.8 Retention, export, deletion | ❌ | Only `api_request_logs` (30 days) and expired sessions are pruned. No workspace export, workspace deletion flow, or retention settings. |
 | §9.9 AI data protection | 🟡 | Every model call records provider, model, routing reason and fallback origin; classification-aware provider restrictions (Phase 3). Missing: data minimisation or redaction *before* sending prompts. |
-| §11 Platform administration | Partial | Owner-only admin panel on its own domain with its own credentials and mandatory two-step verification; see docs/ADMIN_PANEL.md. |
+| §11 Platform administration | Partial | Owner-only admin panel at /admin-panel with its own credentials and mandatory two-step verification; see docs/ADMIN_PANEL.md. |
 | §12 Metering | 🟡 | Tokens, cost, latency, success per call, provider, model, task, agent and workspace; cost per completed task. Missing: tool execution cost, storage, workflow counts. |
 
 ---

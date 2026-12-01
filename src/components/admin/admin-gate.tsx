@@ -86,7 +86,7 @@ export function AdminGate({ mode }: { mode: "setup" | "verify" }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const enter = () => window.location.assign("/admin");
+  const enter = () => window.location.assign("/admin-panel");
 
   const verify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,7 +97,7 @@ export function AdminGate({ mode }: { mode: "setup" | "verify" }) {
     } catch (err) {
       setError(toMessage(err));
       setBusy(false);
-      if ((err as { code?: string }).code === "account_locked") setTimeout(() => window.location.assign("/admin/login"), 2500);
+      if ((err as { code?: string }).code === "account_locked") setTimeout(() => window.location.assign("/admin-panel/login"), 2500);
     }
   };
 

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { adminPanelHosts, isAdminHost, isAdminPath, requestHost } from "./lib/admin-panel/hosts";
+import { ADMIN_LOGIN, isAdminPage } from "./lib/admin-panel/paths";
 
 const PUBLIC_PAGES = ["/login", "/signup"];
 
@@ -30,30 +30,17 @@ function withCsp(res: NextResponse, csp: string): NextResponse {
   return res;
 }
 
-const notFoundResponse = (api: boolean) => api
-  ? NextResponse.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 })
-  : new NextResponse("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
-
 /**
- * Request gate (Node.js runtime).
+ * Request gate for pages (Node.js runtime).
  *
- * Domains: the admin panel lives only on ADMIN_PANEL_HOST. On that host everything except the panel's pages and API is
- * 404 and "/" opens the panel; on every other host the panel's pages and API are 404. The admin panel's API routes check
- * the host again themselves.
+ * Admin panel (/admin-panel): its own sign-in, unrelated to customer accounts. Without the panel's session cookie every
+ * panel page except its sign-in page redirects there; the panel's layout and API validate the session server-side.
  *
- * Pages: redirects visitors without a session cookie to the right sign-in page and sets the nonce CSP. Real session
+ * Platform pages: redirects visitors without a session cookie to /login and sets the nonce CSP. Real session
  * validation happens server-side on every API call and page data fetch.
  */
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
-  const api = pathname === "/api" || pathname.startsWith("/api/");
-  const onAdminHost = isAdminHost(requestHost(req.headers), adminPanelHosts());
-  if (onAdminHost !== isAdminPath(pathname)) {
-    if (onAdminHost && pathname === "/") return NextResponse.redirect(new URL("/admin", req.url));
-    return notFoundResponse(api);
-  }
-  if (api) return NextResponse.next(); // API responses get their CSP from next.config.ts
-
   const nonce = btoa(crypto.randomUUID());
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(req.headers);
@@ -61,10 +48,9 @@ export function proxy(req: NextRequest) {
   requestHeaders.set("Content-Security-Policy", csp);
   const next = () => withCsp(NextResponse.next({ request: { headers: requestHeaders } }), csp);
 
-  if (onAdminHost) {
-    const hasAdminSession = Boolean(req.cookies.get("nexus_admin")?.value);
-    if (pathname === "/admin/login" || hasAdminSession) return next();
-    return NextResponse.redirect(new URL("/admin/login", req.url));
+  if (isAdminPage(pathname)) {
+    if (pathname === ADMIN_LOGIN || req.cookies.get("nexus_admin")?.value) return next();
+    return NextResponse.redirect(new URL(ADMIN_LOGIN, req.url));
   }
 
   const hasSession = Boolean(req.cookies.get("nexus_session")?.value);
@@ -82,6 +68,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  // API paths are included so the admin panel's API is unreachable on the platform domain (and vice versa).
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
 };

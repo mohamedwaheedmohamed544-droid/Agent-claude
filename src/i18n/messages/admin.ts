@@ -1,4 +1,4 @@
-/** i18n strings for the owner-only admin panel (its own domain). */
+/** i18n strings for the owner-only admin panel (/admin-panel). */
 export const admin = {
   en: {
     "adm.title": "Admin panel",

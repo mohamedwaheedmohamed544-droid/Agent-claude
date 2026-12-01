@@ -8,6 +8,6 @@ export const dynamic = "force-dynamic";
 
 export default async function Page() {
   if (!adminPanelConfig().ok) notFound();
-  if (await getAdminSession((await cookies()).get(ADMIN_COOKIE)?.value)) redirect("/admin");
+  if (await getAdminSession((await cookies()).get(ADMIN_COOKIE)?.value)) redirect("/admin-panel");
   return <AdminLogin />;
 }

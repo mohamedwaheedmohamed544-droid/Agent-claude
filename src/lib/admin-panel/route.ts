@@ -1,6 +1,5 @@
 /**
- * Route wrappers for the admin panel API (/api/admin/*). Independent of the request proxy, every call checks that:
- *  - it was made to the admin panel's own domain (anything else gets 404, so the platform domain never exposes it);
+ * Route wrappers for the admin panel API (/api/admin/*). Every call checks that:
  *  - the panel is configured (otherwise 404);
  *  - state-changing calls come from the same origin;
  *  - (adminRoute) a valid admin session cookie is present (401) and that session passed the second factor (403).
@@ -12,7 +11,6 @@ import { AppError, notFound, unauthorized } from "../errors";
 import { rateLimit } from "../security/rate-limit";
 import { adminPanelConfig, ADMIN_COOKIE } from "./config";
 import { getAdminSession, type AdminSession } from "./auth";
-import { isAdminHost, requestHost } from "./hosts";
 
 export interface AdminPublicContext { req: NextRequest; ip: string; params: Record<string, string> }
 export interface AdminContext extends AdminPublicContext { session: AdminSession; token: string }
@@ -20,9 +18,8 @@ export interface AdminContext extends AdminPublicContext { session: AdminSession
 type RouteArgs = { params: Promise<Record<string, string>> };
 interface RateOpts { limit: number; windowSec: number; bucket: string }
 
-function assertAdminDomain(req: NextRequest) {
-  const cfg = adminPanelConfig();
-  if (!cfg.ok || !isAdminHost(requestHost(req.headers), cfg.hosts)) throw notFound();
+function assertConfigured() {
+  if (!adminPanelConfig().ok) throw notFound();
 }
 
 function wrap<C>(build: (req: NextRequest, ip: string, params: Record<string, string>) => Promise<C>, handler: (ctx: C) => Promise<unknown>, rate?: RateOpts) {
@@ -31,7 +28,7 @@ function wrap<C>(build: (req: NextRequest, ip: string, params: Record<string, st
     const rid = requestId(req);
     let status = 200;
     try {
-      assertAdminDomain(req);
+      assertConfigured();
       assertSameOrigin(req);
       const ip = clientIp(req);
       if (rate) await rateLimit(`${rate.bucket}:ip:${ip}`, rate.limit, rate.windowSec);

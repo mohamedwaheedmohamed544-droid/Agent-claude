@@ -18,8 +18,8 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     cache: "no-store",
   });
   if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/api/auth/") && !path.startsWith("/api/admin/auth/")) {
-    // The admin panel (its own domain) has its own sign-in page.
-    window.location.href = path.startsWith("/api/admin/") ? "/admin/login" : `/login?next=${encodeURIComponent(window.location.pathname)}`;
+    // The admin panel (/admin-panel) has its own sign-in page.
+    window.location.href = path.startsWith("/api/admin/") ? "/admin-panel/login" : `/login?next=${encodeURIComponent(window.location.pathname)}`;
   }
   const text = await res.text();
   let data: unknown = null;

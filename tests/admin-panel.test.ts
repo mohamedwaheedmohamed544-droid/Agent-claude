@@ -1,5 +1,5 @@
 /**
- * Owner-only admin panel: configuration from the environment, its own domain, sign-in with the configured credentials,
+ * Owner-only admin panel (/admin-panel): configuration from the environment, sign-in with the configured credentials,
  * per-address lockout, mandatory second factor set up in the panel (QR code), recovery codes, reset, and the audit trail.
  * Real PostgreSQL.
  */
@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { query, queryOne } from "@/lib/db";
 import { adminPanelConfig, credentialsMatch } from "@/lib/admin-panel/config";
-import { adminPanelHosts, isAdminHost, isAdminPath, normalizeHost } from "@/lib/admin-panel/hosts";
+import { isAdminPage } from "@/lib/admin-panel/paths";
 import {
   adminLogin, adminLogout, adminMfaState, enableAdminMfa, endAllAdminSessions, getAdminSession, regenerateAdminRecoveryCodes,
   resetAdminMfa, startAdminMfaSetup, verifyAdminMfa,
@@ -25,12 +25,11 @@ const ip = () => `198.51.100.${Math.floor(Math.random() * 250)}-${randomUUID().s
 const code = (secret: string, offset = 0) => totpAt(secret, timeStep() + offset);
 
 beforeAll(() => {
-  process.env.ADMIN_PANEL_HOST = "admin.example.test";
   process.env.ADMIN_PANEL_USERNAME = USER;
   process.env.ADMIN_PANEL_PASSWORD = PASS;
 });
 afterAll(() => {
-  for (const k of ["ADMIN_PANEL_HOST", "ADMIN_PANEL_USERNAME", "ADMIN_PANEL_PASSWORD"]) {
+  for (const k of ["ADMIN_PANEL_USERNAME", "ADMIN_PANEL_PASSWORD"]) {
     if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 });
@@ -49,25 +48,18 @@ async function enrolled() {
   return { token, secret, recoveryCodes };
 }
 
-describe("Configuration and domain", () => {
-  it("stays closed unless host, username, a strong password and the encryption key are all set", () => {
-    const base = { ADMIN_PANEL_HOST: "admin.example.com", ADMIN_PANEL_USERNAME: "me", ADMIN_PANEL_PASSWORD: "x".repeat(12), NEXUS_ENCRYPTION_KEY: "k" };
+describe("Configuration and paths", () => {
+  it("stays closed unless username, a strong password and the encryption key are all set", () => {
+    const base = { ADMIN_PANEL_USERNAME: "me", ADMIN_PANEL_PASSWORD: "x".repeat(12), NEXUS_ENCRYPTION_KEY: "k" };
     expect(adminPanelConfig({ ...base }).ok).toBe(true);
-    expect(adminPanelConfig({ ...base, ADMIN_PANEL_HOST: "" })).toEqual({ ok: false, problem: "no_host" });
     expect(adminPanelConfig({ ...base, ADMIN_PANEL_USERNAME: " " })).toEqual({ ok: false, problem: "no_credentials" });
     expect(adminPanelConfig({ ...base, ADMIN_PANEL_PASSWORD: "short-pass" })).toEqual({ ok: false, problem: "weak_password" });
     expect(adminPanelConfig({ ...base, NEXUS_ENCRYPTION_KEY: "" })).toEqual({ ok: false, problem: "no_encryption_key" });
   });
 
-  it("matches only the configured domain(s), tolerating case, scheme, path and a trailing dot", () => {
-    const hosts = adminPanelHosts("https://Admin.Example.com/login, admin-2.example.com.");
-    expect(hosts).toEqual(["admin.example.com", "admin-2.example.com"]);
-    expect(isAdminHost("ADMIN.example.com", hosts)).toBe(true);
-    expect(isAdminHost("app.example.com", hosts)).toBe(false);
-    expect(isAdminHost("anything", [])).toBe(false);
-    expect(normalizeHost("localhost:3100")).toBe("localhost:3100");
-    expect(["/admin", "/admin/customers", "/api/admin/overview"].every(isAdminPath)).toBe(true);
-    expect(["/", "/administrator", "/api/administer", "/settings"].some(isAdminPath)).toBe(false);
+  it("recognises the panel's pages and nothing else", () => {
+    expect(["/admin-panel", "/admin-panel/login", "/admin-panel/customers/workspace/x"].every(isAdminPage)).toBe(true);
+    expect(["/", "/admin", "/admin-panelx", "/settings", "/login"].some(isAdminPage)).toBe(false);
   });
 
   it("compares credentials exactly (username trimmed)", () => {
@@ -101,11 +93,11 @@ describe("Sign-in", () => {
   });
 
   it("nothing works when the panel is not configured", async () => {
-    delete process.env.ADMIN_PANEL_HOST;
+    delete process.env.ADMIN_PANEL_PASSWORD;
     try {
       await expect(adminLogin(USER, PASS, { ip: ip() })).rejects.toMatchObject({ status: 404 });
       expect(await getAdminSession("anything")).toBeNull();
-    } finally { process.env.ADMIN_PANEL_HOST = "admin.example.test"; }
+    } finally { process.env.ADMIN_PANEL_PASSWORD = PASS; }
   });
 });
 

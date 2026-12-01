@@ -99,7 +99,7 @@ export function PlatformHealthView() {
             {data.encryption && (
               <Card data-testid="platform-encryption">
                 <CardHeader title={<span className="inline-flex items-center gap-2"><KeyRound className="size-4 text-fg-3" aria-hidden />{t("adm.health.encryption")}</span>}
-                  actions={<Link href="/admin/security" className="text-sm font-medium text-accent hover:underline">{t("adm.health.manageKeys")}</Link>} />
+                  actions={<Link href="/admin-panel/security" className="text-sm font-medium text-accent hover:underline">{t("adm.health.manageKeys")}</Link>} />
                 <dl className="px-5 pb-4">
                   <Row label={t("adm.sec.current")}><bdi className="font-mono text-[12.5px]">{data.encryption.currentKeyId ?? "—"}</bdi></Row>
                   <Row label={t("adm.sec.previous")}>{data.encryption.previousKeys}</Row>

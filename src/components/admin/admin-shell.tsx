@@ -9,12 +9,12 @@ import { cx } from "@/components/ui";
 import { api } from "@/lib/client/api";
 
 const NAV: Array<{ href: string; key: string; icon: typeof LayoutDashboard }> = [
-  { href: "/admin", key: "adm.nav.overview", icon: LayoutDashboard },
-  { href: "/admin/customers", key: "adm.nav.customers", icon: Building2 },
-  { href: "/admin/health", key: "adm.nav.health", icon: HeartPulse },
-  { href: "/admin/registry", key: "adm.nav.registry", icon: Boxes },
-  { href: "/admin/audit", key: "adm.nav.audit", icon: ScrollText },
-  { href: "/admin/security", key: "adm.nav.security", icon: KeyRound },
+  { href: "/admin-panel", key: "adm.nav.overview", icon: LayoutDashboard },
+  { href: "/admin-panel/customers", key: "adm.nav.customers", icon: Building2 },
+  { href: "/admin-panel/health", key: "adm.nav.health", icon: HeartPulse },
+  { href: "/admin-panel/registry", key: "adm.nav.registry", icon: Boxes },
+  { href: "/admin-panel/audit", key: "adm.nav.audit", icon: ScrollText },
+  { href: "/admin-panel/security", key: "adm.nav.security", icon: KeyRound },
 ];
 
 /** Switches the panel language (same cookie as the platform) and reloads. */
@@ -33,10 +33,10 @@ export function LanguageToggle({ className }: { className?: string }) {
 
 export async function adminSignOut() {
   await api("/api/admin/auth/session", { method: "DELETE" }).catch(() => {});
-  window.location.assign("/admin/login");
+  window.location.assign("/admin-panel/login");
 }
 
-/** Layout of the owner-only admin panel (its own domain, its own sign-in). */
+/** Layout of the owner-only admin panel (/admin-panel, its own sign-in). */
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const { t } = useT();
   const pathname = usePathname();

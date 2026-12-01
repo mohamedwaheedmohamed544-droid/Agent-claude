@@ -4,12 +4,9 @@ import { randomUUID } from "node:crypto";
 import { timeStep, totpAt } from "../src/lib/auth/totp";
 import { PASSWORD } from "./helpers";
 
-/**
- * Owner-only admin panel on its own domain. In this suite the platform is http://localhost:PORT and the admin panel's
- * domain (ADMIN_PANEL_HOST) is http://127.0.0.1:PORT; both are served by the same production build, as on Vercel.
- */
+/** Owner-only admin panel at /admin-panel: its own sign-in, mandatory two-step verification, no customer access. */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
-const ADMIN = `http://127.0.0.1:${PORT}`;
+const ADMIN = `http://localhost:${PORT}`;
 const ADMIN_USER = "e2e-owner";
 const ADMIN_PASS = "e2e-admin-password-2026";
 const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
@@ -28,12 +25,9 @@ async function resetPanel() {
   await sql("DELETE FROM admin_panel_recovery_codes");
   await sql("DELETE FROM login_failures WHERE email LIKE 'admin-panel:%'");
 }
-/**
- * Calls the panel's API from inside the page (the browser holds the panel's Secure, host-only cookie; Playwright's
- * separate request client does not send Secure cookies over plain http to 127.0.0.1).
- */
+/** Calls the panel's API from inside the page, exactly as the panel's own screens do. */
 async function adminApi(page: Page, path: string, init: { method?: string; body?: unknown } = {}) {
-  if (!page.url().startsWith(ADMIN)) await page.goto(`${ADMIN}/admin/login`);
+  if (!page.url().startsWith(ADMIN)) await page.goto(`${ADMIN}/admin-panel/login`);
   return page.evaluate(async ({ path, init }) => {
     const res = await fetch(path, { method: init.method ?? (init.body !== undefined ? "POST" : "GET"), credentials: "same-origin",
       headers: init.body !== undefined ? { "content-type": "application/json" } : undefined, body: init.body !== undefined ? JSON.stringify(init.body) : undefined });
@@ -49,7 +43,7 @@ async function adminSession(page: Page) {
   expect((await adminApi(page, "/api/admin/auth/mfa/enable", { body: { code: totpAt(setup.secret, timeStep() - 1) } })).status).toBe(200);
   return setup.secret as string;
 }
-/** A customer on the platform domain, in its own browser context, with planted content and some usage. */
+/** A customer of the platform, in its own browser context, with planted content and some usage. */
 async function customer(browser: Browser) {
   const ctx = await browser.newContext({ baseURL: `http://localhost:${PORT}` });
   const page = await ctx.newPage();
@@ -75,12 +69,18 @@ test.afterAll(async () => {
   await sql("UPDATE tool_registry SET enabled=true WHERE name='web_search'");
 });
 
-test("the platform domain never serves the panel, not even with the right credentials", async ({ page }) => {
-  await page.request.post("/api/auth/signup", { data: { name: "Curious customer", email: `e2e-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
-  for (const path of ["/admin", "/admin/login", "/admin/customers"]) expect((await page.goto(path))!.status(), path).toBe(404);
-  expect((await page.request.get("/api/admin/overview")).status()).toBe(404);
-  expect((await page.request.get("/api/admin/encryption")).status()).toBe(404);
-  expect((await page.request.post("/api/admin/auth/session", { data: { username: ADMIN_USER, password: ADMIN_PASS } })).status()).toBe(404);
+test("a customer account gives no access to the panel, and the two sign-ins are unrelated", async ({ page }) => {
+  await resetPanel();
+  const email = `e2e-${randomUUID().slice(0, 8)}@example.com`;
+  expect((await page.request.post("/api/auth/signup", { data: { name: "Curious customer", email, password: PASSWORD } })).status()).toBe(200);
+  expect((await page.goto("/admin"))!.status()).toBe(404); // the old address is gone
+  await page.goto("/admin-panel/customers");
+  await expect(page).toHaveURL(`${ADMIN}/admin-panel/login`); // a customer session is not a panel session
+  for (const path of ["/api/admin/overview", "/api/admin/customers", "/api/admin/encryption", "/api/admin/audit"]) {
+    expect((await adminApi(page, path)).status, path).toBe(401);
+  }
+  expect((await adminApi(page, "/api/admin/auth/session", { body: { username: email, password: PASSWORD } })).status).toBe(401);
+  expect((await page.request.post("/api/auth/login", { data: { email: ADMIN_USER, password: ADMIN_PASS } })).status()).toBe(400); // not an email: no customer account
   await page.goto("/");
   await expect(page.getByRole("link", { name: /Platform console|Admin panel/ })).toHaveCount(0);
   const me = await (await page.request.get("/api/auth/me")).json();
@@ -88,21 +88,10 @@ test("the platform domain never serves the panel, not even with the right creden
   expect(me.user.isPlatformAdmin).toBeUndefined();
 });
 
-test("the admin domain serves only the panel", async ({ page }) => {
-  await resetPanel();
-  for (const path of ["/login", "/signup", "/settings"]) expect((await page.goto(`${ADMIN}${path}`))!.status(), path).toBe(404);
-  for (const path of ["/api/auth/me", "/api/health", "/api/tasks"]) expect((await page.request.get(`${ADMIN}${path}`)).status(), path).toBe(404);
-  await page.goto(`${ADMIN}/`);
-  await expect(page).toHaveURL(`${ADMIN}/admin/login`);
-  expect((await adminApi(page, "/api/admin/overview")).status).toBe(401);
-  // A platform session is no use on the admin domain (different domain, different sign-in).
-  expect((await page.request.post(`${ADMIN}/api/auth/login`, { data: { email: "x@example.com", password: PASSWORD } })).status()).toBe(404);
-});
-
 test("sign-in, then two-step verification set up inside the panel with a QR code, recovery codes, sign-out and back in", async ({ page }) => {
   await resetPanel();
-  await page.goto(`${ADMIN}/admin`);
-  await expect(page).toHaveURL(`${ADMIN}/admin/login`);
+  await page.goto(`${ADMIN}/admin-panel`);
+  await expect(page).toHaveURL(`${ADMIN}/admin-panel/login`);
   const login = page.getByTestId("admin-login");
   await login.getByLabel("Username").fill(ADMIN_USER);
   await login.getByLabel("Password").fill("not-the-password");
@@ -137,7 +126,7 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
 
   // Sign out, sign in again: the panel asks for a code (here a recovery code) before showing anything.
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(`${ADMIN}/admin/login`);
+  await expect(page).toHaveURL(`${ADMIN}/admin-panel/login`);
   await login.getByLabel("Username").fill(ADMIN_USER);
   await login.getByLabel("Password").fill(ADMIN_PASS);
   await login.getByRole("button", { name: "Sign in" }).click();
@@ -176,14 +165,14 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
 test("customers: list, detail with usage and cost, no customer content, every view audited", async ({ page, browser }) => {
   const c = await customer(browser);
   await adminSession(page);
-  await page.goto(`${ADMIN}/admin`);
+  await page.goto(`${ADMIN}/admin-panel`);
   await page.getByRole("link", { name: "Customers" }).click();
   await page.getByLabel("Search by name or owner email").fill(c.email);
   const row = page.getByTestId("customer-row").filter({ hasText: c.email });
   await expect(row).toHaveCount(1);
   await expect(page.getByRole("columnheader", { name: "Cost (30 days)" })).toBeVisible();
   await row.getByRole("link").click();
-  await expect(page).toHaveURL(new RegExp(`/admin/customers/workspace/${c.workspaceId}$`));
+  await expect(page).toHaveURL(new RegExp(`/admin-panel/customers/workspace/${c.workspaceId}$`));
   await expect(page.getByTestId("customer-stats")).toBeVisible();
   await expect(page.getByText("$3.50").first()).toBeVisible();
   await expect(page.getByText(SECRET)).toHaveCount(0);
@@ -196,7 +185,7 @@ test("customers: list, detail with usage and cost, no customer content, every vi
 test("subscription lifecycle: trial → past due → suspended → cancelled → active, as the customer sees it", async ({ page, browser }) => {
   const c = await customer(browser);
   await adminSession(page);
-  await page.goto(`${ADMIN}/admin/customers/workspace/${c.workspaceId}`);
+  await page.goto(`${ADMIN}/admin-panel/customers/workspace/${c.workspaceId}`);
   const card = page.getByTestId("account-status");
   await expect(card.getByTestId("account-badge")).toHaveText("Active");
   const change = async (state: string, reason: string, trialEnds?: string) => {
@@ -253,11 +242,11 @@ test("subscription lifecycle: trial → past due → suspended → cancelled →
   expect((await chat(c.page)).status()).toBe(403);
 
   // The overview counts the customer under its current state.
-  await page.goto(`${ADMIN}/admin`);
+  await page.goto(`${ADMIN}/admin-panel`);
   await expect(page.getByTestId("admin-subscriptions")).toContainText("Cancelled");
 
   // Reactivated: banner gone, work allowed again.
-  await page.goto(`${ADMIN}/admin/customers/workspace/${c.workspaceId}`);
+  await page.goto(`${ADMIN}/admin-panel/customers/workspace/${c.workspaceId}`);
   await change("active", "payment received");
   await expect(card.getByTestId("account-badge")).toHaveText("Active");
   await settle(c.page);
@@ -277,7 +266,7 @@ test("subscription lifecycle: trial → past due → suspended → cancelled →
 test("models & tools: changes reach customers, are audited and reversible", async ({ page, browser }) => {
   const c = await customer(browser);
   await adminSession(page);
-  await page.goto(`${ADMIN}/admin`);
+  await page.goto(`${ADMIN}/admin-panel`);
   await page.getByRole("link", { name: "Models & tools" }).click();
   await expect(page.getByTestId("registry-model").first()).toBeVisible();
   await page.getByTestId("registry-providers").getByRole("switch", { name: "OpenAI" }).click();
@@ -308,7 +297,7 @@ test("models & tools: changes reach customers, are audited and reversible", asyn
 test("platform health, audit log with integrity check, encryption keys", async ({ page, browser }) => {
   const c = await customer(browser);
   await adminSession(page);
-  await page.goto(`${ADMIN}/admin/health`);
+  await page.goto(`${ADMIN}/admin-panel/health`);
   for (const id of ["platform-activity", "platform-providers", "platform-queue", "platform-encryption"]) await expect(page.getByTestId(id)).toBeVisible();
   const body = (await adminApi(page, "/api/admin/platform-health")).text;
   expect(body).not.toContain("e2e-only-key");
