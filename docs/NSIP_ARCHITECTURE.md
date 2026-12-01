@@ -475,3 +475,59 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 - Vision and long-context capability checks need router support.
 
 **Next phase (4: execution engine)** builds on `skillAccess`, `load_skill` and `use_skill`. It adds multi-skill plans, dependency resolution, parallelism, controlled retries with escalation, timeouts and cancellation, loop limits, and per-skill token and cost recording.
+
+### Phase 4: Skill Execution Engine (branch `feature/skills-intelligence`)
+
+**Implemented**
+- **Migration `033_skill_execution.sql`** (additive, manual rollback in its header):
+  - New telemetry columns on `skill_runs`: input and output tokens, actual cost, model, tier, attempts, failure kind, and plan grouping (`plan_id`, `plan_step`).
+  - Two new outcomes: `skipped` and `cancelled`.
+  - Indexes for counting runs per step and for reading a plan back.
+- **`runSkill`** (`src/lib/skills/store.ts`), the single-run lifecycle:
+  1. Loop limit: at most 8 runs per task step.
+  2. Authorisation: assigned or equipped (D4); required tools and clearance.
+  3. Dependency resolution.
+  4. Cancellation check.
+  5. Input validation.
+  6. Structured model call through `chatJson`, which brings budgets, routing, fallback and usage records with it.
+  7. Output validation.
+  8. One controlled retry if the output breaks the contract: one tier higher, with the validation issues fed back.
+  9. Telemetry: tokens and cost summed across attempts.
+
+  Provider errors are not retried here, because the AI layer already retried recoverable errors and tried the fallback model, and account errors can't be fixed by retrying. Each run has a 90-second limit; the provider call may finish in the background, and its usage is still recorded.
+- **`src/lib/skills/execution.ts`**:
+  - `resolveDependencies`: required prerequisites are checked transitively (cycle-safe, depth 3). Each must exist, be active, meet its minimum version, and pass `skillAccess` for the calling agent. Optional prerequisites are reported, not enforced.
+  - `runSkillPlan`: up to 6 steps, at most 3 dependent steps in a chain, `after` dependencies, and `inputFrom` mapping (`stepId` or `stepId.outputKey`, only from declared prerequisites).
+    - Independent steps run in parallel waves, at most 3 at a time.
+    - A step whose prerequisite did not succeed is skipped.
+    - The task's cancel flag and the 200-second plan deadline are checked before each wave.
+    - Every step is authorised against the calling agent, so a plan can never reach a skill the agent couldn't run directly. Skills never start skills.
+- **`use_skill`** accepts either one skill or a `plan`, never both, and is validated. `load_skill` reports a skill's prerequisites and whether they are available to the agent.
+- **`skillMetrics`** now includes token totals, actual cost, average cost per run and the retry count. Skipped and cancelled runs are excluded.
+
+**Deviations from the plan**
+- **Per-skill tier learning moves to Phase 8.** That's where the optimizer's observations get a skill dimension. Phase 4 starts every run at `standard` and escalates one tier on a contract failure.
+- **There is no separate skill-level budget.** Every skill call already passes the workspace, department and agent USD budgets in `chatJson`, and per-skill spend is now measurable. Task-level token budgets come in Phase 8.
+
+**Tests**
+- New `tests/skills-execution.test.ts` has 12 tests. It covers:
+  - telemetry per run, including attribution to `usage_records` as `skill:<key>`;
+  - the retry with escalation (exactly 2 calls, never more);
+  - the timeout and provider failure (no retry);
+  - six concurrent runs;
+  - dependencies: missing or inactive, not permitted, transitive, optional, minimum version, and a cycle;
+  - plan validation: cycle, unknown reference, mapping, depth, size;
+  - sequential plans with output→input mapping, and parallel plans (three 300 ms calls finish in under 800 ms);
+  - skip-on-failure and per-step authorisation, with a partial result;
+  - cancellation;
+  - the per-step loop limit;
+  - `use_skill` single runs and plans through the real tool executor.
+- Full unit and integration suite: 56 files, 484 tests, all passing. This includes the other account's PR #20, merged into `main` in the meantime. Production build: passing.
+
+**Security notes**
+- Plans cannot widen permissions. Each step and each prerequisite is authorised for the calling agent, and outputs passed between steps are wrapped as untrusted data in the next skill's input.
+- The run limit per step and the plan size and depth limits bound how much work a single agent turn can trigger.
+
+**Next phase (5: Skills Factory)**
+- Import (`SKILL.md`, JSON, `.zip`), screening, duplicate detection, AI generation, approved-source acquisition, and grouping gap signals into recommendations.
+- All factory output becomes drafts that pass through Phase 6 governance.

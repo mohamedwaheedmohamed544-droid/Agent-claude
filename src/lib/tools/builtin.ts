@@ -429,16 +429,33 @@ const httpPostWebhook = defineTool({
 const useSkill = defineTool({
   name: "use_skill",
   hidden: true,
-  description: "Run one of your executable skills with structured input. The input and the result are validated against the skill's contract; fix the input and retry if validation fails.",
+  description: "Run an executable skill with structured input, or a small plan of several skills. Inputs and results are validated against each skill's contract. For a plan, give each step an id; list prerequisite steps in `after` and take inputs from their outputs with `inputFrom` ({ field: \"stepId.outputKey\" }). Independent steps run in parallel; a step whose prerequisite failed is skipped.",
   category: "operations",
   riskLevel: 1,
-  input: z.object({ skill: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/), input: z.record(z.string(), z.unknown()) }),
-  output: { status: "succeeded | invalid | failed | blocked", output: "object | null", issues: "Array<{ field, message }>" },
+  input: z.object({
+    skill: z.string().regex(/^[a-z][a-z0-9_]{1,59}$/).optional(),
+    input: z.record(z.string(), z.unknown()).optional(),
+    plan: z.array(z.object({
+      id: z.string().regex(/^[a-z0-9_]{1,20}$/),
+      skill: z.string().regex(/^[a-z][a-z0-9_]{1,59}$/),
+      input: z.record(z.string(), z.unknown()).optional(),
+      after: z.array(z.string()).max(6).optional(),
+      inputFrom: z.record(z.string(), z.string().max(80)).optional(),
+    })).min(1).max(6).optional(),
+  }).refine((v) => Boolean(v.plan) !== Boolean(v.skill), { message: "Give either skill + input, or plan" }),
+  output: { status: "succeeded | invalid | failed | blocked (single) or completed | partial | failed | cancelled (plan)", output: "object | null", steps: "plan step results" },
   requiredPermissions: ["skills:run"],
-  timeoutMs: 120_000,
+  timeoutMs: 240_000,
   handler: async (i, ctx) => {
+    if (i.plan) {
+      if (!ctx.agentSlug) throw new ToolUserError("Skill plans are available to agents only");
+      const { runSkillPlan } = await import("../skills/execution");
+      const r = await runSkillPlan({ workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug, userId: ctx.userId, taskId: ctx.taskId, stepId: ctx.stepId, steps: i.plan })
+        .catch((e) => { throw new ToolUserError(e instanceof Error ? e.message : String(e)); });
+      return { status: r.status, steps: r.steps.map((s) => ({ id: s.id, skill: s.skill, status: s.status, output: s.output, issues: s.issues.length ? s.issues : undefined })) };
+    }
     const { runSkill } = await import("../skills/store");
-    const r = await runSkill({ workspaceId: ctx.workspaceId, key: i.skill, input: i.input, userId: ctx.userId, agentSlug: ctx.agentSlug, taskId: ctx.taskId, stepId: ctx.stepId });
+    const r = await runSkill({ workspaceId: ctx.workspaceId, key: i.skill!, input: i.input ?? {}, userId: ctx.userId, agentSlug: ctx.agentSlug, taskId: ctx.taskId, stepId: ctx.stepId });
     if (r.status === "succeeded") return { status: r.status, version: r.version, output: r.output };
     throw new ToolUserError(`Skill "${i.skill}" ${r.status}: ${r.issues.map((x) => `${x.field} ${x.message}`.trim()).join("; ")}`);
   },
@@ -501,7 +518,11 @@ const loadSkill = defineTool({
       outputFormat: c.outputFormat || undefined,
       evaluationCriteria: c.evaluationCriteria.length ? c.evaluationCriteria : undefined,
       examples: c.examples.length ? c.examples.slice(0, 3).map((e) => ({ title: e.title, input: truncateToTokens(e.input, 300), output: truncateToTokens(e.output, 500) })) : undefined,
-      dependencies: c.dependencies.length ? c.dependencies : undefined,
+      dependencies: c.dependencies.length ? await (async () => {
+        const { resolveDependencies } = await import("../skills/execution");
+        const d = await resolveDependencies(ctx.workspaceId, agent, i.skill);
+        return { prerequisites: c.dependencies, unavailable: d.missing.length ? d.missing : undefined, note: d.missing.length ? "Required prerequisites are unavailable to you; this skill will be blocked if run." : "Load prerequisite skills you have not applied yet." };
+      })() : undefined,
       executable: v.contract ? { run_with: "use_skill", inputs: v.contract.inputs.map((f) => ({ key: f.key, type: f.type, required: f.required, description: f.description || undefined })), outputs: v.contract.outputs.map((f) => f.key) } : undefined,
       resources: v.resources.length ? v.resources.map((r) => r.path) : undefined,
     };
