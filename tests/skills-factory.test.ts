@@ -16,6 +16,7 @@ import { acquireFromUrl, addSource, setSourceEnabled } from "@/lib/skills/factor
 import { analyzeGaps, clusterSignals, decideRecommendation, generateFromRecommendation, listRecommendations } from "@/lib/skills/factory/gaps";
 import { parseFrontMatter } from "@/lib/skills/factory/parse";
 import { consentState, setConsent } from "@/lib/learning";
+import { clearSkillSettingsCache } from "@/lib/skills/settings";
 import { makeUser } from "./helpers";
 
 const fetched = vi.hoisted(() => ({ responses: new Map<string, { status: number; bytes: Buffer; finalUrl?: string }>() }));
@@ -178,6 +179,8 @@ describe("duplicate detection", () => {
 
 describe("AI generation", () => {
   it("needs a billing workspace for the global library; drafts are recorded with model, tokens and cost", async () => {
+    await query("UPDATE platform_skill_settings SET billing_workspace_id=NULL WHERE id=1"); // other suites may have chosen one
+    clearSkillSettingsCache();
     await expect(generateSkill({ scope: null, brief: "A skill for writing job descriptions for Saudi companies." }, owner)).rejects.toMatchObject({ code: "platform_workspace_missing" });
     const platform = await makeUser("Platform");
     process.env.NEXUS_PLATFORM_WORKSPACE_ID = platform.workspaceId;
