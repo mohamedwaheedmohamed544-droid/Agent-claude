@@ -389,3 +389,85 @@ After each phase I report: what was implemented, the files changed, the database
 **Next-phase dependencies (Phase 3: discovery)**
 - The `skills.tsv` and `skills.embedding` columns, keywords and domain placement are in place.
 - Phase 3 adds: the embedding job (Voyage, optional), a shared RRF helper lifted out of `knowledge/search.ts`, the permission filter, thresholds, the `find_skills` and `load_skill` tools, and the compact skill index in agent prompts.
+
+### Phase 3: Skill Discovery Engine (branch `feature/skills-intelligence`)
+
+**Implemented**
+- **Migration `032_skill_discovery.sql`** (additive, manual rollback in its header):
+  - `skills.required_clearance` and `skills.required_capabilities`, backfilled from each active version. Discovery can therefore filter by clearance without loading definitions.
+  - `skill_gap_signals`, a workspace-scoped table with a redacted, truncated excerpt and at most one signal per step.
+  - Search document v2: Arabic is normalised the same way as queries (alef/yaa forms unified, ال/وال/بال/لل prefixes removed), so "المناقصات" finds "مناقصة".
+- **`src/lib/skills/discovery.ts`**, which makes no model call:
+  - **Query analysis:** light, deterministic English and Arabic stemming, plus English and Arabic stopwords.
+  - **Candidates:** a full-text search over L1 metadata (weighted name/keywords → summary → description), plus pgvector similarity when embeddings are configured (one query embedding, cached for 10 minutes).
+  - **Permission filter:**
+    - the skill is active and enabled, and no domain above it is disabled;
+    - it belongs to the global library or to this workspace;
+    - the agent already holds every required tool, and its clearance covers both the skill's required clearance and its classification;
+    - the orchestrator never receives skills.
+  - **Confidence:** 0–1, from where each query term matches. A term in the name or keywords counts 1, in the summary 0.5, in the description 0.25. One generic match scores about 0.49; two strong matches score at least 0.7. Semantic similarity raises the score when embeddings are present.
+  - **Thresholds:** auto-offer at ≥ 0.55, explicit search at ≥ 0.35, at most 6 skills per step.
+  - **Embeddings:** L1 metadata is embedded only when it changes (tracked by a hash), in batches, at most once a minute per instance. The cost is recorded as `skill_index` / `skill_discovery` usage. Without Voyage, discovery stays lexical.
+- **Agents:**
+  - Every specialist gets `find_skills` (returns L1), `load_skill` (returns L2, or one L3 resource; capped at about 6k tokens) and `use_skill`, unless its permissions restrict the "operations" category.
+  - At the start of each step the runner adds the L1 skill index after the cacheable part of the system prompt. Skills already assigned and inlined are left out of the index.
+  - The step checkpoint records which skills were offered and loaded, and the index's token count (input for Phase 7, selection accuracy).
+- **Decision D4 is in effect:** `runSkill` and `load_skill` accept any skill the agent is equipped for, re-checked on every call.
+  - `NEXUS_SKILL_DISCOVERY=off` switches discovery off platform-wide and restores "assigned skills only".
+- **Gap signals** are recorded when a step has no candidate at or above 0.35, or when `find_skills` returns nothing. The excerpt is passed through `redactSecrets` and truncated to 300 characters.
+- **Backend only (brought forward from Phase 6):** the three skills tools are marked `hidden`. They are left out of:
+  - the tools page and agent tool usage,
+  - task tool executions and per-step tool badges,
+  - analytics,
+  - the office agent card and the office activity feed,
+  - the workspace audit view.
+
+**Measured calibration** on the built-in library, lexical only:
+
+| Request | Top result | Score |
+|---|---|---|
+| RFP requirements (EN) | `requirement_extraction` | 0.91 |
+| Tender requirements (AR) | `tender_analysis` | 0.87 |
+| Prospect scoring | `lead_qualification` | 0.74 |
+| KPI digest | `kpi_digest` | 0.87 |
+| Competitor pricing | `competitor_analysis` | 0.57 |
+| Follow-up email (AR) | `email_drafting` | 0.74 |
+
+Python code, a wedding menu, poem translation and a general-knowledge question in Arabic all scored 0. A single generic shared word scores about 0.49, enough for search but never auto-offered.
+
+**Deviations from the plan**
+- **Calibrated absolute scores instead of reciprocal-rank fusion.** RRF yields ranks only, and the plan's thresholds need an absolute confidence. The two retrieval lists are still merged, then scored on one calibrated scale.
+- **Model-capability filtering is left to execution.** Discovery doesn't filter on `requiredCapabilities`, because the router already excludes models that lack tools or structured output when the skill runs. Vision and long-context capabilities are recorded but not enforced yet; the router has no data for them. This is listed as an open issue.
+- **Workspace opt-out and admin allow/deny/require rules arrive in Phase 6** with access rules. Until then the controls are: the skill kill switch, disabling a domain, agent tools and clearance, and the platform switch.
+- **The customer-visibility part of Phase 6 was brought forward.** Shipping discovery without it would have shown skill tool names to customers.
+
+**Tests**
+- New `tests/skills-discovery.test.ts` has 13 tests. It covers:
+  - stemming;
+  - relevance in English and Arabic, and rejection of unrelated requests;
+  - L1-only results and the index size;
+  - filtering by tools, clearance and classification;
+  - drafts, disabled skills and disabled domain subtrees (an explicit assignment survives);
+  - tenant isolation;
+  - the platform switch;
+  - L1/L2/L3 progressive loading through the real tool executor, and denial for an unequipped agent;
+  - a real task in which the agent receives the index and loads the offered skill;
+  - a step with no relevant skill, which gets no index and leaves a redacted gap signal;
+  - D4 for executable skills;
+  - embedding only on change, and hybrid scoring.
+- Updated tests:
+  - `skills.test.ts`: the "not assigned" block is now checked with discovery off, as intended under D4.
+  - `agent-management.test.ts`: specialists get the skills tools, which are withheld when the "operations" category is restricted, and a skill still cannot grant its own tools.
+- New end-to-end test `e2e/skills-hidden.spec.ts`: a real task in which an agent loads a skill, checked through the HTTP API of the production build. The task detail, tools, agent profile, analytics, audit view and office agent card are checked, and none of them mentions skills tooling.
+- Full unit and integration suite: 52 files, 455 tests, all passing. Production build: passing.
+
+**Security notes**
+- Skill metadata and content are owner-authored (global library) or workspace-authored (that workspace only). Skill text is not yet screened for prompt injection; that arrives in Phase 5. Imported and generated content will be screened before it can be activated.
+- `load_skill` re-checks access on every call, so an agent cannot load a skill it was not equipped for just by guessing its key.
+- Gap excerpts are redacted and stay in the customer's workspace. Any cross-workspace analysis in Phase 5 will use aggregates only and respect `learning_consents`.
+
+**Open issues**
+- Workspace data exports still contain raw `tool_executions` and `skill_runs` rows, which name skills. Hiding these from customers' own data exports is a Phase 6 decision.
+- Vision and long-context capability checks need router support.
+
+**Next phase (4: execution engine)** builds on `skillAccess`, `load_skill` and `use_skill`. It adds multi-skill plans, dependency resolution, parallelism, controlled retries with escalation, timeouts and cancellation, loop limits, and per-skill token and cost recording.

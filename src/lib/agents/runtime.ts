@@ -1,3 +1,4 @@
+import { discoveryEnabled } from "../skills/discovery";
 import { integrationAllowed } from "../tools/policy";
 import { query, queryOne, type Queryable } from "../db";
 import { allTools, getTool } from "../tools/registry";
@@ -90,6 +91,15 @@ export function compileAgent(config: AgentDefinitionInput, skills: SkillRecord[]
   // Agents with a published executable skill get the use_skill tool (permission is re-checked on every run).
   const executable = skills.filter((s) => s.executable && s.io);
   if (!opts.isOrchestrator && executable.length && !allowed.includes("use_skill")) allowed.push("use_skill");
+  // Skills library: every specialist can search, load and run the skills it is equipped for (all read-only lookups;
+  // access is re-checked on every call against the agent's own tools and clearance).
+  // An agent whose permissions restrict the tools' category gets none of them.
+  if (!opts.isOrchestrator && discoveryEnabled()) {
+    for (const t of ["find_skills", "load_skill", "use_skill"]) {
+      const def = getTool(t);
+      if (def && !perms.restrictedCategories.includes(def.category) && def.riskLevel <= perms.maxRiskLevel && !allowed.includes(t)) allowed.push(t);
+    }
+  }
   // Every specialist can escalate to a person; asking never needs a higher permission ceiling.
   if (!opts.isOrchestrator && !allowed.includes("ask_human")) allowed.push("ask_human");
   const skillKeys = new Set(skills.map((s) => s.key));

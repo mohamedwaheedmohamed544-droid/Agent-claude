@@ -115,10 +115,16 @@ describe("agents executing skills", () => {
     const m = await skillMetrics(u.workspaceId, "requirement_extraction");
     expect(m).toMatchObject({ runs: 1, succeeded: 1, successRate: 100, byAgent: [{ agent: "research", runs: 1 }] });
 
-    // An agent without the skill is blocked (recorded, not executed).
-    const blocked = await runSkill({ workspaceId: u.workspaceId, key: "requirement_extraction", input: { text: "x" }, userId: u.userId, agentSlug: "writing" });
-    expect(blocked.status).toBe("blocked");
-    expect(blocked.issues[0].message).toContain("not assigned");
+    // With skills discovery switched off, an agent without the skill is blocked (recorded, not executed).
+    // (With discovery on, decision D4 lets any equipped agent use it — covered in tests/skills-discovery.test.ts.)
+    process.env.NEXUS_SKILL_DISCOVERY = "off";
+    try {
+      const blocked = await runSkill({ workspaceId: u.workspaceId, key: "requirement_extraction", input: { text: "x" }, userId: u.userId, agentSlug: "writing" });
+      expect(blocked.status).toBe("blocked");
+      expect(blocked.issues[0].message).toContain("not assigned");
+    } finally {
+      delete process.env.NEXUS_SKILL_DISCOVERY;
+    }
     // Invalid input is refused before the model is called.
     const invalid = await runSkill({ workspaceId: u.workspaceId, key: "requirement_extraction", input: {}, userId: u.userId, agentSlug: "research" });
     expect(invalid).toMatchObject({ status: "invalid", issues: [{ field: "input.text", message: "is required" }] });

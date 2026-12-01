@@ -1,3 +1,4 @@
+import { hiddenToolNames, isHiddenTool } from "@/lib/tools/registry";
 import { workspaceRoute } from "@/lib/api";
 import { query, queryOne } from "@/lib/db";
 import { notFound } from "@/lib/errors";
@@ -33,8 +34,8 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
   const toolExecutions = await query(
     `SELECT id, step_id AS "stepId", tool_name AS "toolName", agent_slug AS agent, risk_level AS "riskLevel", status, error,
             duration_ms AS "durationMs", approval_id AS "approvalId", created_at AS "createdAt"
-       FROM tool_executions WHERE task_id=$1 ORDER BY created_at`,
-    [params.id],
+       FROM tool_executions WHERE task_id=$1 AND tool_name <> ALL($2) ORDER BY created_at`,
+    [params.id, hiddenToolNames()],
   );
   const artifacts = await query(
     `SELECT id, kind, title, format, size_bytes AS "sizeBytes", agent_slug AS agent, created_at AS "createdAt" FROM generated_artifacts WHERE task_id=$1 ORDER BY created_at`,
@@ -49,5 +50,9 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
   const publicTask: Record<string, unknown> = { ...task };
   delete publicTask.locked_until;
   delete publicTask.updated_at;
+  // Skills-library tool calls are platform plumbing and never shown to customers.
+  for (const st of steps as Array<{ meta?: { toolCalls?: Array<{ name: string }> } | null }>) {
+    if (st.meta?.toolCalls) st.meta.toolCalls = st.meta.toolCalls.filter((c) => !isHiddenTool(c.name));
+  }
   return { task: publicTask, steps, toolExecutions, artifacts, approvals, usage };
 });

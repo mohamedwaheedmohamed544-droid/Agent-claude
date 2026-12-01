@@ -17,6 +17,7 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${PORT}`, trace: "off", screenshot: "only-on-failure" },
   projects: [
     { name: "api", testMatch: /api\.spec\.ts/ },
+    { name: "skills-hidden", testMatch: /skills-hidden\.spec\.ts/ },
     { name: "tenancy", testMatch: /tenancy\.spec\.ts/ },
     { name: "hardening", testMatch: /hardening\.spec\.ts/ },
     { name: "admin-panel", testMatch: /admin-panel\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },

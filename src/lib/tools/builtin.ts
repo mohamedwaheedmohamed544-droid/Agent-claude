@@ -428,6 +428,7 @@ const httpPostWebhook = defineTool({
  */
 const useSkill = defineTool({
   name: "use_skill",
+  hidden: true,
   description: "Run one of your executable skills with structured input. The input and the result are validated against the skill's contract; fix the input and retry if validation fails.",
   category: "operations",
   riskLevel: 1,
@@ -442,6 +443,79 @@ const useSkill = defineTool({
     throw new ToolUserError(`Skill "${i.skill}" ${r.status}: ${r.issues.map((x) => `${x.field} ${x.message}`.trim()).join("; ")}`);
   },
 });
+
+/** Skills library (NSIP): search for skills relevant to a sub-task. Returns metadata only (L1). */
+const findSkills = defineTool({
+  name: "find_skills",
+  hidden: true,
+  description: "Search the skills library for specialised methods relevant to a sub-task you are about to do. Returns skill keys with one-line summaries; load one with load_skill before applying it. Use it when the skills listed in your instructions do not cover what you need.",
+  category: "operations",
+  riskLevel: 1,
+  input: z.object({ query: z.string().min(3).max(500).describe("What you need to do, in a sentence"), limit: z.number().int().min(1).max(8).optional() }),
+  output: { skills: "Array<{ key, name, summary, executable, score }>" },
+  requiredPermissions: ["skills:read"],
+  timeoutMs: 20_000,
+  handler: async (i, ctx) => {
+    const agent = await skillAgent(ctx);
+    const { discoverSkills, recordGap } = await import("../skills/discovery");
+    const r = await discoverSkills({ workspaceId: ctx.workspaceId, agent, text: i.query, limit: i.limit ?? 5, ctx: { userId: ctx.userId, taskId: ctx.taskId } });
+    if (!r.skills.length) await recordGap({ workspaceId: ctx.workspaceId, agentSlug: agent.slug, taskId: ctx.taskId, stepId: ctx.stepId, source: "search", text: i.query, best: r.best });
+    return {
+      skills: r.skills.map((s) => ({ key: s.key, name: s.name, summary: s.summary, executable: s.executable, score: s.score })),
+      note: r.skills.length ? undefined : "No sufficiently relevant skill exists; continue with your own expertise.",
+    };
+  },
+});
+
+/** Skills library (NSIP): load a skill's full definition (L2) or one of its supporting resources (L3). */
+const loadSkill = defineTool({
+  name: "load_skill",
+  hidden: true,
+  description: "Load the full method of a skill from the skills library (instructions, methodology, examples, evaluation criteria and, for executable skills, the input/output contract), or one of its supporting resources by path. Apply the method in your work.",
+  category: "operations",
+  riskLevel: 1,
+  input: z.object({ skill: z.string().regex(/^[a-z][a-z0-9_]{1,59}$/), resource: z.string().max(200).optional().describe("Path of a supporting resource listed in the skill") }),
+  output: { skill: "string", version: "number", instructions: "string", methodology: "string", resources: "string[]" },
+  requiredPermissions: ["skills:read"],
+  timeoutMs: 20_000,
+  handler: async (i, ctx) => {
+    const agent = await skillAgent(ctx);
+    const { skillAccess } = await import("../skills/discovery");
+    const access = await skillAccess(ctx.workspaceId, agent, i.skill);
+    if (!access.ok) throw new ToolUserError(`Skill "${i.skill}" is not available to you: ${access.reason}`);
+    const { getSkillVersion, getResource } = await import("../skills/library");
+    const v = await getSkillVersion(ctx.workspaceId, i.skill);
+    const { truncateToTokens, estimateTokens } = await import("../ai/models");
+    if (i.resource) {
+      if (!v.resources.some((r) => r.path === i.resource)) throw new ToolUserError(`Skill "${i.skill}" has no resource "${i.resource}". Available: ${v.resources.map((r) => r.path).join(", ") || "none"}`);
+      const r = await getResource(ctx.workspaceId, i.skill, v.version, i.resource);
+      if (r.text === null) return { skill: i.skill, version: v.version, resource: r.path, mediaType: r.mediaType, note: "Binary resource: it cannot be read as text." };
+      const text = truncateToTokens(r.text, 6000);
+      return { skill: i.skill, version: v.version, resource: r.path, mediaType: r.mediaType, content: text, tokens: estimateTokens(text) };
+    }
+    const c = v.content;
+    const out = {
+      skill: i.skill, version: v.version, name: c.name,
+      instructions: truncateToTokens(c.instructions, 2500),
+      methodology: c.methodology ? truncateToTokens(c.methodology, 2000) : undefined,
+      outputFormat: c.outputFormat || undefined,
+      evaluationCriteria: c.evaluationCriteria.length ? c.evaluationCriteria : undefined,
+      examples: c.examples.length ? c.examples.slice(0, 3).map((e) => ({ title: e.title, input: truncateToTokens(e.input, 300), output: truncateToTokens(e.output, 500) })) : undefined,
+      dependencies: c.dependencies.length ? c.dependencies : undefined,
+      executable: v.contract ? { run_with: "use_skill", inputs: v.contract.inputs.map((f) => ({ key: f.key, type: f.type, required: f.required, description: f.description || undefined })), outputs: v.contract.outputs.map((f) => f.key) } : undefined,
+      resources: v.resources.length ? v.resources.map((r) => r.path) : undefined,
+    };
+    return { ...out, tokens: estimateTokens(JSON.stringify(out)) };
+  },
+});
+
+async function skillAgent(ctx: ToolContext) {
+  if (!ctx.agentSlug) throw new ToolUserError("Skills are available to agents only");
+  const { getAgent } = await import("../agents/store");
+  const agent = await getAgent(ctx.workspaceId, ctx.agentSlug);
+  if (!agent) throw new ToolUserError("Unknown agent");
+  return { ...agent, skills: agent.config.skills };
+}
 
 /**
  * Escalation to a person: the step pauses until someone answers in the approvals inbox, then the agent
@@ -492,6 +566,8 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   updateWorkItem,
   httpPostWebhook,
   useSkill,
+  findSkills,
+  loadSkill,
   askHuman,
   humanReview,
 ] as ToolDefinition[];

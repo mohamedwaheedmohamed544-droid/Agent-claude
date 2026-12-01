@@ -13,6 +13,14 @@ export function allTools(): ToolDefinition[] {
   return ALL;
 }
 
+/** Tools customers never see (skills library plumbing). */
+export function hiddenToolNames(): string[] {
+  return allTools().filter((t) => t.hidden).map((t) => t.name);
+}
+export function isHiddenTool(name: string): boolean {
+  return Boolean(getTool(name)?.hidden);
+}
+
 export function getTool(name: string): ToolDefinition | undefined {
   return BY_NAME.get(name);
 }

@@ -50,6 +50,11 @@ export interface ToolDefinition<I = any> {
   timeoutMs?: number;
   /** Platform-internal (e.g. human review checkpoints): never offered to or callable by agents. */
   internal?: boolean;
+  /**
+   * Platform plumbing (the skills library): callable by agents, never shown to customers — excluded from tool lists,
+   * task traces, analytics, the office feed and the audit view.
+   */
+  hidden?: boolean;
   /** Needs a person every time (e.g. asking a question). Safe at any risk ceiling because nothing happens without them. */
   alwaysAsk?: boolean;
   /**

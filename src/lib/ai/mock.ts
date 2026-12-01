@@ -147,6 +147,11 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     if (skillTag && toolNames.has("use_skill")) {
       return done(null, [call("use_skill", { skill: skillTag[1], input: { text: "Section 3.1: The contractor must provide 24/7 support." } })]);
     }
+    // Skills library: an agent offered skills in its index loads the first one before working.
+    const offered = typeof req.system === "string" ? req.system.match(/Skills library:[^\n]*\n- ([a-z_]+):/) : null;
+    if (step.includes("[load-skill]") && offered && toolNames.has("load_skill")) {
+      return done(null, [call("load_skill", { skill: offered[1] })]);
+    }
     if (step.includes("[ask]") && toolNames.has("ask_human")) {
       return done(null, [call("ask_human", { question: "Which region should the research focus on?", options: ["Riyadh", "Jeddah"] })]);
     }

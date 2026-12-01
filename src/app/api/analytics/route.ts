@@ -1,3 +1,4 @@
+import { hiddenToolNames } from "@/lib/tools/registry";
 import { workspaceRoute } from "@/lib/api";
 import { query, queryOne } from "@/lib/db";
 import { hasPricing } from "@/lib/ai/models";
@@ -31,7 +32,7 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
       `SELECT tool_name AS tool, count(*)::int AS calls, count(*) FILTER (WHERE status='succeeded')::int AS succeeded,
               count(*) FILTER (WHERE status='failed')::int AS failed, count(*) FILTER (WHERE status IN ('blocked','awaiting_approval'))::int AS gated,
               COALESCE(avg(duration_ms),0)::int AS "avgMs"
-         FROM tool_executions WHERE workspace_id=$1 AND ${since} GROUP BY tool_name ORDER BY calls DESC`, p),
+         FROM tool_executions WHERE workspace_id=$1 AND ${since} AND tool_name <> ALL(ARRAY[${hiddenToolNames().filter((n) => /^[a-z_]+$/.test(n)).map((n) => `'${n}'`).join(",") || "''"}]::text[]) GROUP BY tool_name ORDER BY calls DESC`, p),
     query(`SELECT status, count(*)::int AS n FROM approvals WHERE workspace_id=$1 AND ${since} GROUP BY status`, p),
     queryOne(
       `SELECT count(*)::int AS requests, count(*) FILTER (WHERE status >= 500)::int AS "serverErrors",
