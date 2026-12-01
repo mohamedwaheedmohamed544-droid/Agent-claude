@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { ADMIN_LOGIN, isAdminPage } from "./lib/admin-panel/paths";
 
 const PUBLIC_PAGES = ["/login", "/signup"];
 
@@ -30,17 +31,28 @@ function withCsp(res: NextResponse, csp: string): NextResponse {
 }
 
 /**
- * Proxy gate for pages (Node.js runtime): redirects visitors without a session cookie to /login, and sets the nonce CSP.
- * Real session validation happens server-side on every API call and page data fetch.
+ * Request gate for pages (Node.js runtime).
+ *
+ * Admin panel (/admin-panel): its own sign-in, unrelated to customer accounts. Without the panel's session cookie every
+ * panel page except its sign-in page redirects there; the panel's layout and API validate the session server-side.
+ *
+ * Platform pages: redirects visitors without a session cookie to /login and sets the nonce CSP. Real session
+ * validation happens server-side on every API call and page data fetch.
  */
 export function proxy(req: NextRequest) {
+  const { pathname } = req.nextUrl;
   const nonce = btoa(crypto.randomUUID());
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
   const next = () => withCsp(NextResponse.next({ request: { headers: requestHeaders } }), csp);
-  const { pathname } = req.nextUrl;
+
+  if (isAdminPage(pathname)) {
+    if (pathname === ADMIN_LOGIN || req.cookies.get("nexus_admin")?.value) return next();
+    return NextResponse.redirect(new URL(ADMIN_LOGIN, req.url));
+  }
+
   const hasSession = Boolean(req.cookies.get("nexus_session")?.value);
   // Invitation links work whether or not the visitor is signed in.
   if (pathname.startsWith("/invite/")) return next();

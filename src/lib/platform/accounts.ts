@@ -75,7 +75,8 @@ async function customerWorkspaces(kind: "organization" | "workspace", id: string
  */
 export async function setCustomerAccountStatus(a: {
   kind: "organization" | "workspace"; id: string; status: AccountStatus; reason: string; trialEndsAt?: Date | null;
-  actorUserId: string; ip?: string | null;
+  /** Customer-account user who acted (null for the admin panel or the command line), and the label recorded in the audit log. */
+  actorUserId?: string | null; actorLabel?: string; ip?: string | null;
 }): Promise<{ status: AccountStatus; pausedTasks: number }> {
   if (!(ACCOUNT_STATUSES as readonly string[]).includes(a.status)) throw badRequest("Unknown account status");
   if (a.status === "trial" && !a.trialEndsAt) throw badRequest("A trial needs an end date");
@@ -88,13 +89,13 @@ export async function setCustomerAccountStatus(a: {
       `INSERT INTO customer_accounts(kind, customer_id, status, reason, trial_ends_at, updated_by, updated_at) VALUES ($1,$2,$3,$4,$5,$6, now())
        ON CONFLICT (kind, customer_id) DO UPDATE SET status=EXCLUDED.status, reason=EXCLUDED.reason, trial_ends_at=EXCLUDED.trial_ends_at,
          updated_by=EXCLUDED.updated_by, updated_at=now()`,
-      [a.kind, a.id, a.status, a.reason, a.status === "trial" ? a.trialEndsAt : null, a.actorUserId], c);
+      [a.kind, a.id, a.status, a.reason, a.status === "trial" ? a.trialEndsAt : null, a.actorUserId ?? null], c);
     let pausedTasks = 0;
     if (isBlocking(a.status) && workspaces.length) {
       pausedTasks = (await query("UPDATE tasks SET pause_requested=true, updated_at=now() WHERE workspace_id = ANY($1::uuid[]) AND status IN ('planned','running') RETURNING 1",
         [workspaces], c)).length;
     }
-    await platformAudit({ actorUserId: a.actorUserId, action: "platform.account.status_changed", targetType: a.kind, targetId: a.id, customerRef: a.id,
+    await platformAudit({ actorUserId: a.actorUserId ?? null, actorLabel: a.actorLabel, action: "platform.account.status_changed", targetType: a.kind, targetId: a.id, customerRef: a.id,
       reason: a.reason, ip: a.ip, metadata: { from, to: a.status, trialEndsAt: a.trialEndsAt ?? null, pausedTasks } }, c);
     for (const ws of workspaces) {
       await audit({ workspaceId: ws, actorType: "system", action: "account.status_changed", targetType: "workspace", targetId: ws, metadata: { from, to: a.status } }, c);

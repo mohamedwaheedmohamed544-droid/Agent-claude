@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Card, CardHeader, ErrorState, PageHeader, Skeleton, Stat, StatusBadge, Table, Td, Th } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
@@ -23,13 +23,13 @@ interface Detail {
 }
 
 export function CustomerDetailView({ kind, id, canManageAccount = false }: { kind: string; id: string; canManageAccount?: boolean }) {
-  const { t, locale } = useApp();
+  const { t, locale } = useT();
   const fmt = useDate();
   const money = useMoney();
   const label = (key: string, fallback: string) => { const v = t(key); return v === key ? fallback : v; };
   const num = (n: number) => new Intl.NumberFormat(locale === "ar" ? "ar" : "en").format(n);
   const { data, error, reload } = useApi<Detail>(`/api/admin/customers/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
-  const back = <Link href="/admin/customers" className="inline-flex items-center gap-1.5 text-sm text-fg-3 hover:text-fg"><ArrowLeft className="size-4 rtl:rotate-180" aria-hidden />{t("adm.cust.back")}</Link>;
+  const back = <Link href="/admin-panel/customers" className="inline-flex items-center gap-1.5 text-sm text-fg-3 hover:text-fg"><ArrowLeft className="size-4 rtl:rotate-180" aria-hidden />{t("adm.cust.back")}</Link>;
 
   if (error) return <div className="space-y-4">{back}{(error as { status?: number }).status === 404 ? <Alert tone="warning">{t("adm.cust.notFound")}</Alert> : <ErrorState error={error} onRetry={reload} />}</div>;
   if (!data) return <div className="space-y-4">{back}<Skeleton className="h-40" /></div>;

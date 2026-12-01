@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleDashed, Database, HeartPulse, ListChecks, RefreshCw, Server, ServerCrash, Settings2, XCircle } from "lucide-react";
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, Skeleton, Table, Td, Th, cx } from "@/components/ui";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useFormat } from "./format";
@@ -25,8 +25,8 @@ const REQUIRED = new Set(["DATABASE_URL", "NEXUS_ENCRYPTION_KEY"]);
 const RECOMMENDED = new Set(["ANTHROPIC_API_KEY", "CRON_SECRET", "VOYAGE_API_KEY"]);
 
 export function SystemHealth() {
-  const { t } = useApp();
-  const { data, error, loading, reload, setData } = useApi<Health>("/api/admin/health");
+  const { t } = useT();
+  const { data, error, loading, reload, setData } = useApi<Health>("/api/health/workspace");
   const [rechecking, setRechecking] = useState(false);
   const [recheckError, setRecheckError] = useState<string | null>(null);
 
@@ -38,7 +38,7 @@ export function SystemHealth() {
 
   const recheck = async () => {
     setRechecking(true); setRecheckError(null);
-    try { setData(await api<Health>("/api/admin/health?refresh=1")); } catch (e) { setRecheckError((e as Error).message); } finally { setRechecking(false); }
+    try { setData(await api<Health>("/api/health/workspace?refresh=1")); } catch (e) { setRecheckError((e as Error).message); } finally { setRechecking(false); }
   };
 
   return (
@@ -79,7 +79,7 @@ export function Row({ label, children }: { label: string; children: React.ReactN
 }
 
 export function DatabaseCard({ db }: { db: DbHealth }) {
-  const { t } = useApp();
+  const { t } = useT();
   const f = useFormat();
   return (
     <Card>
@@ -100,14 +100,14 @@ export function DatabaseCard({ db }: { db: DbHealth }) {
 }
 
 export function Availability({ v }: { v: boolean | null }) {
-  const { t } = useApp();
+  const { t } = useT();
   if (v === true) return <span className="inline-flex items-center gap-1 text-success"><CheckCircle2 className="size-4" aria-hidden />{t("analytics.health.available")}</span>;
   if (v === false) return <span className="inline-flex items-center gap-1 text-danger"><XCircle className="size-4" aria-hidden />{t("analytics.health.unavailable")}</span>;
   return <span className="inline-flex items-center gap-1 text-fg-3"><CircleDashed className="size-4" aria-hidden />{t("analytics.health.notChecked")}</span>;
 }
 
 function AiCard({ ai, onRecheck, rechecking, recheckError }: { ai: Health["ai"]; onRecheck: () => void; rechecking: boolean; recheckError: string | null }) {
-  const { t } = useApp();
+  const { t } = useT();
   const anyUnavailable = ai.models.some((m) => m.available === false);
   return (
     <Card>
@@ -145,7 +145,7 @@ function AiCard({ ai, onRecheck, rechecking, recheckError }: { ai: Health["ai"];
 
 /** Each AI provider: approved by the workspace, key present on the server, reachable, and its routed models available. */
 function ProvidersCard({ providers }: { providers: NonNullable<Health["ai"]["providers"]> }) {
-  const { t } = useApp();
+  const { t } = useT();
   return (
     <Card className="min-w-0 lg:col-span-2">
       <CardHeader title={<span className="inline-flex items-center gap-2"><Server className="size-4 text-fg-3" aria-hidden />{t("analytics.health.providers")}</span>}
@@ -180,7 +180,7 @@ function ProvidersCard({ providers }: { providers: NonNullable<Health["ai"]["pro
 }
 
 function QueueCard({ q }: { q: Health["queue"] }) {
-  const { t } = useApp();
+  const { t } = useT();
   const f = useFormat();
   const items: Array<[string, number]> = [
     ["running", q.running], ["planned", q.planned], ["waiting_approval", q.waitingApproval], ["paused", q.paused],
@@ -208,7 +208,7 @@ function QueueCard({ q }: { q: Health["queue"] }) {
 }
 
 function ErrorsCard({ rows }: { rows: Health["recentServerErrors"] }) {
-  const { t } = useApp();
+  const { t } = useT();
   const f = useFormat();
   return (
     <Card>
@@ -235,7 +235,7 @@ function ErrorsCard({ rows }: { rows: Health["recentServerErrors"] }) {
 }
 
 export function ConfigCard({ cfg }: { cfg: Record<string, boolean> }) {
-  const { t } = useApp();
+  const { t } = useT();
   const entries = Object.entries(cfg);
   const missingRequired = entries.filter(([k, v]) => !v && REQUIRED.has(k)).map(([k]) => k);
   return (
@@ -269,7 +269,7 @@ export function ConfigCard({ cfg }: { cfg: Record<string, boolean> }) {
 }
 
 export function RuntimeCard({ rt }: { rt: Runtime }) {
-  const { t } = useApp();
+  const { t } = useT();
   return (
     <Card>
       <CardHeader title={<span className="inline-flex items-center gap-2"><Server className="size-4 text-fg-3" aria-hidden />{t("analytics.health.runtime")}</span>} />

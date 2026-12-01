@@ -8,7 +8,7 @@ export type Theme = "light" | "dark" | "system";
 export type Role = "owner" | "admin" | "member" | "viewer";
 
 export interface SessionInfo {
-  user: { id: string; email: string; name: string; locale: Locale; theme: Theme; isPlatformAdmin: boolean; platformRole?: "owner" | "support" | "finance" | "readonly" | null };
+  user: { id: string; email: string; name: string; locale: Locale; theme: Theme };
   workspaces: Array<{ workspaceId: string; workspaceName: string; role: Role; organizationId?: string | null; organizationName?: string | null; via?: "workspace" | "organization" }>;
   currentWorkspace: { workspaceId: string; workspaceName: string; role: Role } | null;
   deletionScheduledFor?: string | null;

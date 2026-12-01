@@ -19,12 +19,7 @@ export default defineConfig({
     { name: "api", testMatch: /api\.spec\.ts/ },
     { name: "tenancy", testMatch: /tenancy\.spec\.ts/ },
     { name: "hardening", testMatch: /hardening\.spec\.ts/ },
-    { name: "platform-audit", testMatch: /platform-audit\.spec\.ts/ },
-    { name: "admin-accounts", testMatch: /admin-accounts\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
-    { name: "admin-registry", testMatch: /admin-registry\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
-    { name: "admin-health", testMatch: /admin-health\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
-    { name: "admin-customers", testMatch: /admin-customers\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
-    { name: "admin-console", testMatch: /admin-console\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "admin-panel", testMatch: /admin-panel\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "mfa", testMatch: /mfa\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "organizations", testMatch: /organizations\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "data", testMatch: /data\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
@@ -53,6 +48,9 @@ export default defineConfig({
       NEXUS_TASK_BUDGET_MS: "60000",
       NEXUS_RATE_LIMIT_SCALE: "50",
       NEXUS_MOCK_DELAY_MS: "900",
+      // The owner-only admin panel at /admin-panel.
+      ADMIN_PANEL_USERNAME: "e2e-owner",
+      ADMIN_PANEL_PASSWORD: "e2e-admin-password-2026",
     },
   },
 });

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Badge, Button, Card, ErrorState, Input, PageHeader, Skeleton, Table, Td, Th } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
@@ -18,12 +18,12 @@ interface Customer {
 }
 
 export function useMoney() {
-  const { locale } = useApp();
+  const { locale } = useT();
   return (n: number) => new Intl.NumberFormat(locale === "ar" ? "ar" : "en", { style: "currency", currency: "USD", maximumFractionDigits: n < 10 ? 2 : 0 }).format(n);
 }
 
 export function CustomersView() {
-  const { t } = useApp();
+  const { t } = useT();
   const fmt = useDate();
   const money = useMoney();
   const [input, setInput] = useState("");
@@ -54,7 +54,7 @@ export function CustomersView() {
               {data.customers.map((c) => (
                 <tr key={`${c.kind}:${c.id}`} data-testid="customer-row">
                   <Td>
-                    <Link href={`/admin/customers/${c.kind}/${c.id}`} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{c.name}</bdi></Link>
+                    <Link href={`/admin-panel/customers/${c.kind}/${c.id}`} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{c.name}</bdi></Link>
                     <span className="mt-0.5 flex flex-wrap gap-1.5">
                       <Badge tone={c.kind === "organization" ? "accent" : "neutral"}>{t(`adm.cust.kind.${c.kind}`)}</Badge>
                       {c.account.status !== "active" && <Badge tone={ACCOUNT_TONE[c.account.status] ?? "neutral"}>{t(`adm.acct.status.${c.account.status}`)}</Badge>}

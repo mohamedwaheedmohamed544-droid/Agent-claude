@@ -11,21 +11,21 @@ test.describe("Security hardening", () => {
     const res = await ctx.post("/api/auth/signup", { data: { name: "Escalation Attempt", email, password: PASSWORD, is_platform_admin: true, isPlatformAdmin: true, role: "owner" } });
     if (res.status() === 200) {
       const me = await (await ctx.get("/api/auth/me")).json();
-      expect(me.user.isPlatformAdmin).toBe(false);
-      expect(me.user.platformRole).toBeNull();
+      expect(me.user.isPlatformAdmin).toBeUndefined();
+      expect(me.user.platformRole).toBeUndefined();
     } else {
       expect(res.status()).toBe(400); // strict schema rejecting unknown keys is equally acceptable
     }
   });
 
-  test("a workspace owner has no platform access: encryption endpoints are refused", async ({ baseURL }) => {
+  test("a workspace owner has no platform access: a customer session is not an admin panel session", async ({ baseURL }) => {
     const ctx = await pwRequest.newContext({ baseURL });
     await signup(ctx); // owner of their own workspace
-    expect((await ctx.get("/api/admin/encryption")).status()).toBe(403);
-    expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(403);
-    const health = await ctx.get("/api/admin/health");
+    expect((await ctx.get("/api/admin/encryption")).status()).toBe(401);
+    expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(401);
+    const health = await ctx.get("/api/health/workspace");
     expect(health.status()).toBe(200);
-    expect((await health.json()).encryption ?? null).toBeNull(); // encryption status lives in the platform console only
+    expect((await health.json()).encryption ?? null).toBeNull(); // encryption status lives in the admin panel only
   });
 
   test("changing the password signs out other sessions, and the old password stops working", async ({ baseURL }) => {

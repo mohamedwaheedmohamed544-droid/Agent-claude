@@ -1,6 +1,6 @@
 "use client";
 
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Table, Td, Th } from "@/components/ui";
 
 export interface AuditEntry {
@@ -10,7 +10,7 @@ export interface AuditEntry {
 export interface Integrity { ok: boolean; checked: number; firstBadId: string | null; problem: string | null }
 
 export function useDate() {
-  const { locale } = useApp();
+  const { locale } = useT();
   return (iso: string) => new Intl.DateTimeFormat(locale === "ar" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 }
 
@@ -30,14 +30,14 @@ function details(e: AuditEntry): string {
 }
 
 export function IntegrityBanner({ integrity }: { integrity: Integrity }) {
-  const { t } = useApp();
+  const { t } = useT();
   return integrity.ok
     ? <Alert tone="success">{t("adm.integrity.ok", { n: integrity.checked })}</Alert>
     : <Alert tone="danger">{t("adm.integrity.bad", { id: integrity.firstBadId ?? "?", problem: integrity.problem ?? "" })}</Alert>;
 }
 
 export function AuditTable({ entries }: { entries: AuditEntry[] }) {
-  const { t } = useApp();
+  const { t } = useT();
   const fmt = useDate();
   if (!entries.length) return <p className="px-4 py-6 text-sm text-fg-3">{t("adm.audit.empty")}</p>;
   return (

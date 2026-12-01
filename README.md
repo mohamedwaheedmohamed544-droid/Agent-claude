@@ -48,7 +48,7 @@ npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:3000 and create an account (you become owner of your workspace). To get platform-owner access, set `NEXUS_PLATFORM_OWNER_EMAIL` before signing up, or grant it afterwards with `npx tsx scripts/platform-role.ts grant <email> owner --reason "first owner"` (see [docs/PLATFORM_ROLES.md](docs/PLATFORM_ROLES.md)).
+Open http://localhost:3000 and create an account (you become owner of your workspace). The platform's admin panel is separate: it is at `/admin-panel`, with its own username and password (`ADMIN_PANEL_USERNAME`, `ADMIN_PANEL_PASSWORD`) and a mandatory two-step verification; see [docs/ADMIN_PANEL.md](docs/ADMIN_PANEL.md).
 
 ### Environment variables
 
@@ -85,7 +85,7 @@ DATABASE_URL="<production url>" npx tsx scripts/reset-accounts.ts               
 DATABASE_URL="<production url>" npx tsx scripts/reset-accounts.ts --confirm "DELETE ALL ACCOUNTS"  # delete
 ```
 
-It cannot be undone except through a Neon point-in-time restore. Platform roles are deleted with the accounts; grant the owner again afterwards (see docs/PLATFORM_ROLES.md).
+It cannot be undone except through a Neon point-in-time restore. The admin panel is not affected (it does not use customer accounts).
 
 ## Testing
 

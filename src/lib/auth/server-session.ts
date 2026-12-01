@@ -17,7 +17,7 @@ export async function requirePageSession(): Promise<SessionInfo> {
   const settings = current ? await getWorkspaceSettings(current.workspaceId) : null;
   const locale = (jar.get("nexus_locale")?.value as "en" | "ar" | undefined) ?? user.locale;
   return {
-    user: { id: user.id, email: user.email, name: user.name, locale, theme: user.theme, isPlatformAdmin: user.isPlatformAdmin, platformRole: user.platformRole },
+    user: { id: user.id, email: user.email, name: user.name, locale, theme: user.theme },
     workspaces,
     currentWorkspace: current,
     emergencyStop: settings?.emergencyStop ?? false,

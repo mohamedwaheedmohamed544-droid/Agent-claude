@@ -1,14 +1,10 @@
 import { cookies } from "next/headers";
 import { query, queryOne, transaction, type Queryable } from "../db";
 import { randomToken, sha256 } from "../security/crypto";
-import type { PlatformRole } from "../platform/roles";
-import { getPlatformRole } from "../platform/role-store";
 
 export const SESSION_COOKIE = "nexus_session";
 export const WORKSPACE_COOKIE = "nexus_ws";
 const SESSION_DAYS = 30;
-/** Sessions of platform-role users last this long (customers keep SESSION_DAYS). */
-export const PLATFORM_SESSION_HOURS = 12;
 
 export type Role = "owner" | "admin" | "member" | "viewer";
 export const ROLE_RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
@@ -19,19 +15,14 @@ export interface SessionUser {
   name: string;
   locale: "en" | "ar";
   theme: "light" | "dark" | "system";
-  /** Platform role (null for customers). Always check permissions with requirePlatformPermission, not this field. */
-  platformRole: PlatformRole | null;
-  /** True for the platform owner role; kept for existing callers and the client. */
-  isPlatformAdmin: boolean;
-  /** This session completed the second factor (required for platform permissions). */
+  /** This session completed the second factor. */
   mfaVerified: boolean;
   lastWorkspaceId: string | null;
 }
 
 export async function createSession(userId: string, meta: { ip?: string | null; userAgent?: string | null } = {}, opts: { mfaVerified?: boolean } = {}) {
   const token = randomToken(32);
-  const platform = (await getPlatformRole(userId)) !== null;
-  const expires = new Date(Date.now() + (platform ? PLATFORM_SESSION_HOURS * 3600_000 : SESSION_DAYS * 86400_000));
+  const expires = new Date(Date.now() + SESSION_DAYS * 86400_000);
   await query(
     "INSERT INTO sessions(user_id, token_hash, expires_at, ip, user_agent, mfa_verified) VALUES ($1,$2,$3,$4,$5,$6)",
     [userId, sha256(token), expires, meta.ip ?? null, (meta.userAgent ?? "").slice(0, 300), opts.mfaVerified ?? false],
@@ -60,17 +51,17 @@ export async function userFromToken(token: string | undefined | null): Promise<S
   if (!token || token.length > 200) return null;
   const row = await queryOne<{
     id: string; email: string; name: string; locale: "en" | "ar"; theme: SessionUser["theme"];
-    platform_role: PlatformRole | null; mfa_verified: boolean; last_workspace_id: string | null;
+    mfa_verified: boolean; last_workspace_id: string | null;
   }>(
-    `SELECT u.id, u.email, u.name, u.locale, u.theme, p.role AS platform_role, s.mfa_verified, u.last_workspace_id
-       FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN platform_roles p ON p.user_id = u.id
+    `SELECT u.id, u.email, u.name, u.locale, u.theme, s.mfa_verified, u.last_workspace_id
+       FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.expires_at > now()`,
     [sha256(token)],
   );
   if (!row) return null;
   return {
     id: row.id, email: row.email, name: row.name, locale: row.locale, theme: row.theme,
-    platformRole: row.platform_role, isPlatformAdmin: row.platform_role === "owner", mfaVerified: row.mfa_verified, lastWorkspaceId: row.last_workspace_id,
+    mfaVerified: row.mfa_verified, lastWorkspaceId: row.last_workspace_id,
   };
 }
 
