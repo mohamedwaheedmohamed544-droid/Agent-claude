@@ -1,0 +1,9 @@
+FAIL     Anthropic                  120 ms    401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011ChayuAKFKsaESQrwGp2yn"}
+FAIL     OpenAI                     4 ms      fetch failed
+FAIL     Gemini                     90 ms     The Gemini API key was rejected or lacks permission. Check GEMINI_API_KEY.
+SKIPPED  Google OAuth                         missing GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, NEXUS_ENCRYPTION_KEY — not tested
+SKIPPED  Microsoft OAuth                      missing MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, NEXUS_ENCRYPTION_KEY — not tested
+SKIPPED  HubSpot                              per-workspace key; needs --workspace — not tested
+SKIPPED  E-mail delivery                      not sent (opt-in: --send-test-email <address> --via google|microsoft)
+
+0 passed, 3 failed, 4 not tested

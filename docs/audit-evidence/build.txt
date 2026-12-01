@@ -1,0 +1,188 @@
+# build — commit d12466d — 2026-12-01T12:12:29Z — node v22.23.5
+# command: npx next build
+
+▲ Next.js 16.4.6 (Turbopack)
+✓ Running next.config.ts took 2.7s
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 17.9s
+  Running TypeScript ...
+  Finished TypeScript in 19.5s ...
+  Collecting page data using 3 workers ...
+  Generating static pages using 3 workers (0/46) ...
+  Generating static pages using 3 workers (11/46) 
+  Generating static pages using 3 workers (22/46) 
+  Generating static pages using 3 workers (34/46) 
+✓ Generating static pages using 3 workers (46/46) in 205ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ƒ /
+├ ƒ /_not-found
+├ ƒ /activity
+├ ƒ /admin-panel
+├ ƒ /admin-panel/audit
+├ ƒ /admin-panel/customers
+├ ƒ /admin-panel/customers/[kind]/[id]
+├ ƒ /admin-panel/health
+├ ƒ /admin-panel/login
+├ ƒ /admin-panel/registry
+├ ƒ /admin-panel/security
+├ ƒ /admin-panel/usage
+├ ƒ /agents
+├ ƒ /agents/[slug]
+├ ƒ /agents/[slug]/edit
+├ ƒ /agents/new
+├ ƒ /analytics
+├ ƒ /api/admin/audit
+├ ƒ /api/admin/auth/mfa/enable
+├ ƒ /api/admin/auth/mfa/recovery-codes
+├ ƒ /api/admin/auth/mfa/reset
+├ ƒ /api/admin/auth/mfa/setup
+├ ƒ /api/admin/auth/mfa/verify
+├ ƒ /api/admin/auth/session
+├ ƒ /api/admin/customers
+├ ƒ /api/admin/customers/[kind]/[id]
+├ ƒ /api/admin/customers/[kind]/[id]/status
+├ ƒ /api/admin/encryption
+├ ƒ /api/admin/overview
+├ ƒ /api/admin/platform-health
+├ ƒ /api/admin/registry
+├ ƒ /api/admin/registry/ai-policy
+├ ƒ /api/admin/registry/tools/[name]
+├ ƒ /api/admin/usage
+├ ƒ /api/agent-templates
+├ ƒ /api/agent-templates/[key]
+├ ƒ /api/agents
+├ ƒ /api/agents/[slug]
+├ ƒ /api/agents/[slug]/duplicate
+├ ƒ /api/agents/[slug]/export
+├ ƒ /api/agents/[slug]/lifecycle
+├ ƒ /api/agents/bulk
+├ ƒ /api/agents/draft
+├ ƒ /api/agents/import
+├ ƒ /api/agents/models
+├ ƒ /api/agents/validate
+├ ƒ /api/ai/evaluations
+├ ƒ /api/analytics
+├ ƒ /api/approvals
+├ ƒ /api/approvals/[id]
+├ ƒ /api/artifacts
+├ ƒ /api/artifacts/[id]
+├ ƒ /api/audit
+├ ƒ /api/auth/login
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/me
+├ ƒ /api/auth/mfa
+├ ƒ /api/auth/mfa/disable
+├ ƒ /api/auth/mfa/enable
+├ ƒ /api/auth/mfa/recovery-codes
+├ ƒ /api/auth/mfa/setup
+├ ƒ /api/auth/mfa/verify
+├ ƒ /api/auth/password
+├ ƒ /api/auth/sessions
+├ ƒ /api/auth/signup
+├ ƒ /api/budgets
+├ ƒ /api/chat
+├ ƒ /api/conversations
+├ ƒ /api/conversations/[id]
+├ ƒ /api/cron/tick
+├ ƒ /api/departments
+├ ƒ /api/departments/[key]
+├ ƒ /api/files
+├ ƒ /api/files/[id]
+├ ƒ /api/files/[id]/reprocess
+├ ƒ /api/health
+├ ƒ /api/health/workspace
+├ ƒ /api/hooks/workflows/[triggerId]
+├ ƒ /api/integrations
+├ ƒ /api/integrations/[provider]/callback
+├ ƒ /api/integrations/[provider]/connect
+├ ƒ /api/integrations/[provider]/disconnect
+├ ƒ /api/integrations/[provider]/test
+├ ƒ /api/invitations/[token]
+├ ƒ /api/invitations/[token]/accept
+├ ƒ /api/knowledge/bases
+├ ƒ /api/knowledge/bases/[id]
+├ ƒ /api/knowledge/search
+├ ƒ /api/learning/consent
+├ ƒ /api/learning/quality
+├ ƒ /api/memory
+├ ƒ /api/memory/[id]
+├ ƒ /api/office/agents/[slug]
+├ ƒ /api/office/assign
+├ ƒ /api/office/meetings
+├ ƒ /api/office/meetings/[id]
+├ ƒ /api/office/settings
+├ ƒ /api/office/state
+├ ƒ /api/office/stream
+├ ƒ /api/onboarding
+├ ƒ /api/onboarding/blueprints/[id]
+├ ƒ /api/onboarding/blueprints/[id]/approve
+├ ƒ /api/onboarding/blueprints/[id]/reject
+├ ƒ /api/onboarding/proposal
+├ ƒ /api/onboarding/skip
+├ ƒ /api/optimizer
+├ ƒ /api/organizations
+├ ƒ /api/organizations/[id]
+├ ƒ /api/organizations/[id]/audit
+├ ƒ /api/organizations/[id]/leave
+├ ƒ /api/organizations/[id]/members
+├ ƒ /api/organizations/[id]/workspaces
+├ ƒ /api/schedules
+├ ƒ /api/schedules/[id]
+├ ƒ /api/schedules/[id]/run
+├ ƒ /api/settings
+├ ƒ /api/settings/emergency-stop
+├ ƒ /api/skills
+├ ƒ /api/skills/[key]
+├ ƒ /api/skills/[key]/definition
+├ ƒ /api/skills/[key]/publish
+├ ƒ /api/skills/[key]/test
+├ ƒ /api/tasks
+├ ƒ /api/tasks/[id]
+├ ƒ /api/tasks/[id]/control
+├ ƒ /api/tasks/[id]/feedback
+├ ƒ /api/tasks/[id]/trace
+├ ƒ /api/tools
+├ ƒ /api/work-items
+├ ƒ /api/workflows
+├ ƒ /api/workflows/[id]
+├ ƒ /api/workflows/[id]/run
+├ ƒ /api/workflows/[id]/status
+├ ƒ /api/workflows/[id]/triggers
+├ ƒ /api/workflows/[id]/triggers/[triggerId]
+├ ƒ /api/workflows/validate
+├ ƒ /api/workspaces
+├ ƒ /api/workspaces/deletion
+├ ƒ /api/workspaces/export
+├ ƒ /api/workspaces/invitations
+├ ƒ /api/workspaces/invitations/[id]
+├ ƒ /api/workspaces/members
+├ ƒ /approvals
+├ ƒ /chat
+├ ƒ /chat/[id]
+├ ƒ /files
+├ ƒ /integrations
+├ ƒ /invite/[token]
+├ ƒ /knowledge
+├ ƒ /login
+├ ƒ /memory
+├ ƒ /office
+├ ƒ /onboarding
+├ ƒ /organizations
+├ ƒ /schedules
+├ ƒ /settings
+├ ƒ /signup
+├ ƒ /skills/[key]
+├ ƒ /tasks
+├ ƒ /tasks/[id]
+├ ƒ /workflows
+└ ƒ /workflows/[id]
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+
+exit=0
