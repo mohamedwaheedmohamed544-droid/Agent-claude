@@ -209,7 +209,10 @@ describe("Agent Management — governance", () => {
     expect(validation.missingTools).toContain("web_search"); // the skill needs it but the category is restricted
     const agent = await createAgent(u.workspaceId, u.userId, cfg);
     const rt = (await getAgentRuntime(u.workspaceId, agent.slug))!;
-    expect(rt.allowedTools).toEqual(["knowledge_search", "ask_human"]); // every specialist may escalate to a person
+    // Every specialist may escalate to a person and use the skills library; the skill's web_search is NOT granted.
+    expect(rt.allowedTools).toEqual(["knowledge_search", "find_skills", "load_skill", "use_skill", "ask_human"]);
+    const noOps = await createAgent(u.workspaceId, u.userId, { ...cfg, ...specialist(2), permissions: { ...cfg.permissions, restrictedCategories: ["web", "operations"] } });
+    expect((await getAgentRuntime(u.workspaceId, noOps.slug))!.allowedTools).not.toContain("load_skill");
     const ctx = { workspaceId: u.workspaceId, userId: u.userId, taskId: null, stepId: null, agentSlug: agent.slug, conversationId: null };
     // Even if a caller passes a broader allow-list, the agent policy blocks the call.
     const blocked = await executeTool("http_post_webhook", { url: "https://example.com/h", payload: {} }, ctx, ["http_post_webhook"], { maxRiskLevel: 2 });

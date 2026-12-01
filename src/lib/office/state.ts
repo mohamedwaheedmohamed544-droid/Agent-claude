@@ -1,3 +1,4 @@
+import { isHiddenTool } from "../tools/registry";
 import { query, queryOne } from "../db";
 import { countByGroup } from "./status-groups";
 import { ensureWorkspaceSeeded } from "../agents/registry";
@@ -76,6 +77,6 @@ export async function getAgentDetail(workspaceId: string, slug: string) {
     profile: { slug, nameAr: entry.nameAr, nameEn: entry.nameEn, titleEn: entry.titleEn, titleAr: entry.titleAr, color: entry.color, deskZone: entry.departmentKey },
     lifecycle: entry.lifecycle,
     presence, events: (events as unknown[]).reverse(), messages, meetings, tasks, metrics,
-    config: rt ? { active: rt.assignable, tier: rt.tier, tools: rt.allowedTools, description: rt.description, descriptionAr: rt.descriptionAr, capabilities: rt.capabilities } : null,
+    config: rt ? { active: rt.assignable, tier: rt.tier, tools: rt.allowedTools.filter((t) => !isHiddenTool(t)), description: rt.description, descriptionAr: rt.descriptionAr, capabilities: rt.capabilities } : null,
   };
 }

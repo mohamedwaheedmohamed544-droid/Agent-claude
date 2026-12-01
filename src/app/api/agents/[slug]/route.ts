@@ -1,3 +1,4 @@
+import { hiddenToolNames } from "@/lib/tools/registry";
 import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
 import { query } from "@/lib/db";
@@ -37,7 +38,7 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
     query(`SELECT s.id, s.title, s.status, s.task_id AS "taskId", t.title AS "taskTitle", s.started_at AS "startedAt", s.completed_at AS "completedAt"
              FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE s.workspace_id=$1 AND s.agent_slug=$2 ORDER BY s.created_at DESC LIMIT 20`, [workspaceId, slug]),
     query(`SELECT tool_name AS tool, count(*)::int AS calls, count(*) FILTER (WHERE status='succeeded')::int AS succeeded
-             FROM tool_executions WHERE workspace_id=$1 AND agent_slug=$2 GROUP BY tool_name ORDER BY calls DESC`, [workspaceId, slug]),
+             FROM tool_executions WHERE workspace_id=$1 AND agent_slug=$2 AND tool_name <> ALL($3) GROUP BY tool_name ORDER BY calls DESC`, [workspaceId, slug, hiddenToolNames()]),
     query(`SELECT DISTINCT ON (s.task_id) s.task_id AS "taskId", t.title AS "taskTitle", s.title AS "stepTitle", s.status, s.updated_at AS "updatedAt"
              FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE s.workspace_id=$1 AND (s.agent_slug=$2 OR $2 = ANY(s.participants))
             ORDER BY s.task_id, s.updated_at DESC LIMIT 30`, [workspaceId, slug]),

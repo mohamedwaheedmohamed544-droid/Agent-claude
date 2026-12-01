@@ -129,12 +129,18 @@ export async function runSkill(p: {
     return { runId: r!.id, status, output, issues, version: versionNo };
   };
 
-  // Permission requirements: assigned to the agent, required tools available to it, data clearance sufficient.
+  // Permission requirements: the agent may use the skill (assigned, or — with discovery on — equipped for it; decision D4),
+  // has every required tool, and sufficient data clearance. Skills never grant permissions.
   if (p.agentSlug && !p.test) {
     const { getAgent } = await import("../agents/store");
     const agent = await getAgent(p.workspaceId, p.agentSlug);
     const issues: Issue[] = [];
-    if (!agent?.config.skills.some((s) => s.key === p.key)) issues.push({ field: "agent", message: `Skill "${p.key}" is not assigned to this agent` });
+    if (!agent) issues.push({ field: "agent", message: "Unknown agent" });
+    else if (!agent.config.skills.some((s) => s.key === p.key)) {
+      const { skillAccess } = await import("./discovery");
+      const access = await skillAccess(p.workspaceId, { ...agent, skills: agent.config.skills }, p.key);
+      if (!access.ok) issues.push({ field: "agent", message: access.reason });
+    }
     for (const t of def.requiredTools) if (!agent?.allowedTools.includes(t)) issues.push({ field: "agent", message: `Needs tool "${t}", which this agent may not use` });
     if (!permits(agent?.permissions.dataClearance ?? DEFAULT_CLEARANCE, def.requiredClearance)) issues.push({ field: "agent", message: `Needs ${def.requiredClearance} clearance` });
     if (issues.length) return record("blocked", null, issues);

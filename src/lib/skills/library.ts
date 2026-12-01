@@ -441,16 +441,24 @@ export async function removeResource(p: { scope: Scope; key: string; version: nu
   });
 }
 
+const CLEARANCE_RANK = { internal: 1, confidential: 2, restricted: 3 } as const;
+/** The data clearance an agent needs to use a version: the stricter of the content's and the executable contract's. */
+export function requiredClearance(content: SkillContent, contract: SkillDefinition | null): "internal" | "confidential" | "restricted" {
+  const a = content.requiredClearance, b = contract?.requiredClearance ?? "internal";
+  return CLEARANCE_RANK[a] >= CLEARANCE_RANK[b] ? a : b;
+}
+
 /** Copies a version's content into the `skills` row that agents and discovery read. */
 async function project(c: Queryable, meta: SkillMeta, version: number, content: SkillContent, contract: SkillDefinition | null) {
   const domainId = content.domainKey ? (await queryOne<{ id: string }>("SELECT id FROM skill_domains WHERE key=$1", [content.domainKey], c))?.id ?? null : null;
   await query(
     `UPDATE skills SET name=$3, name_ar=$4, description=$5, summary=$6, keywords=$7, i18n=$8, domain_id=$9, instructions=$10, required_tools=$11,
             depends_on=$12, classification=$13, executable=$14, published_version=CASE WHEN $14 THEN $15::int ELSE published_version END,
-            active_version=$15, lifecycle='active', updated_at=now()
+            active_version=$15, required_clearance=$16, required_capabilities=$17, lifecycle='active', updated_at=now()
       WHERE workspace_id IS NOT DISTINCT FROM $1 AND key=$2`,
     [meta.workspaceId, meta.key, content.name, content.nameAr, content.description || content.summary, content.summary, content.keywords, content.i18n, domainId,
-      content.instructions, content.requiredTools, content.dependencies.filter((d) => d.required).map((d) => d.key), content.classification, contract !== null, version], c);
+      content.instructions, content.requiredTools, content.dependencies.filter((d) => d.required).map((d) => d.key), content.classification, contract !== null, version,
+      requiredClearance(content, contract), content.requiredCapabilities], c);
 }
 
 /**
@@ -536,8 +544,8 @@ export async function syncBuiltinLibrary(): Promise<void> {
         await query(`INSERT INTO skill_versions(workspace_id, skill_key, version, status, stage, definition, content, content_hash, published_at, change_note)
                      VALUES (NULL,$1,1,'published','active',$2,$3,$4,now(),'Platform release')`, [e.key, e.contract, content, hash], c);
       }
-      await query(`UPDATE skills SET summary=$2, keywords=$3, domain_id=$4, active_version=1, source='{"kind":"builtin"}'::jsonb, updated_at=now()
-                    WHERE workspace_id IS NULL AND key=$1`, [e.key, content.summary, content.keywords, content.domainKey ? domains.get(content.domainKey) : null], c);
+      await query(`UPDATE skills SET summary=$2, keywords=$3, domain_id=$4, active_version=1, source='{"kind":"builtin"}'::jsonb, required_clearance=$5, updated_at=now()
+                    WHERE workspace_id IS NULL AND key=$1`, [e.key, content.summary, content.keywords, content.domainKey ? domains.get(content.domainKey) : null, requiredClearance(content, e.contract)], c);
     });
   }
 }
