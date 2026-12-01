@@ -20,9 +20,9 @@ export function UsageView() {
       {error && <ErrorState error={error} onRetry={reload} />}
       {!data ? <Skeleton className="h-64" /> : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-2" data-testid="admin-usage">
-          <div className="xl:col-span-2"><ModelsCard data={data} /></div>
-          <ToolsCard data={data} />
-          <ApiCard data={data} />
+          <div className="min-w-0 xl:col-span-2"><ModelsCard data={data} /></div>
+          <div className="min-w-0"><ToolsCard data={data} /></div>
+          <div className="min-w-0"><ApiCard data={data} /></div>
         </div>
       )}
     </div>
