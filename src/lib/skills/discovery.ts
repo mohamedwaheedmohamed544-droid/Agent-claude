@@ -37,6 +37,35 @@ export function discoveryEnabled(): boolean {
   return (process.env.NEXUS_SKILL_DISCOVERY ?? "on").toLowerCase() !== "off";
 }
 
+/** The platform switch AND the admin-panel setting (both must allow discovery). */
+export async function discoveryActive(): Promise<boolean> {
+  if (!discoveryEnabled()) return false;
+  const { getSkillSettings } = await import("./settings");
+  return (await getSkillSettings()).discoveryEnabled;
+}
+
+// ───────────────────────── access rules (owner governance) ─────────────────────────
+
+type Rule = { skill_key: string; target_kind: "workspace" | "agent" | "department"; target_key: string | null; effect: "allow" | "deny" | "require" };
+
+/** The owner's rules that apply in a workspace (rules for every workspace plus that workspace's own). */
+export async function rulesFor(workspaceId: string): Promise<Rule[]> {
+  return query<Rule>("SELECT skill_key, target_kind, target_key, effect FROM skill_access_rules WHERE workspace_id IS NULL OR workspace_id=$1", [workspaceId]);
+}
+
+function ruleMatches(r: Rule, agent: DiscoveringAgent): boolean {
+  return r.target_kind === "workspace" || (r.target_kind === "agent" && r.target_key === agent.slug) || (r.target_kind === "department" && r.target_key === (agent.departmentKey ?? null));
+}
+
+/** Applies allow / deny / require rules: deny wins; if allow rules exist the agent must match one; require forces the offer. */
+export function ruleDecision(rules: Rule[], key: string, agent: DiscoveringAgent): { denied: string | null; required: boolean } {
+  const mine = rules.filter((r) => r.skill_key === key);
+  if (mine.some((r) => r.effect === "deny" && ruleMatches(r, agent))) return { denied: "The platform has restricted this skill for this agent", required: false };
+  const allows = mine.filter((r) => r.effect === "allow");
+  if (allows.length && !allows.some((r) => ruleMatches(r, agent))) return { denied: "The platform has limited this skill to other agents", required: false };
+  return { denied: null, required: mine.some((r) => r.effect === "require" && ruleMatches(r, agent)) };
+}
+
 /** What discovery needs to know about the agent (a subset of AgentRuntime). */
 export interface DiscoveringAgent {
   slug: string;
@@ -44,6 +73,8 @@ export interface DiscoveringAgent {
   allowedTools: string[];
   permissions: { dataClearance?: "internal" | "confidential" | "restricted" | null };
   skills: Array<{ key: string }>;
+  /** Used by the owner's department-level access rules. */
+  departmentKey?: string | null;
 }
 
 export interface DiscoveredSkill {
@@ -201,9 +232,11 @@ export async function skillAccess(workspaceId: string, agent: DiscoveringAgent, 
     `SELECT ${CANDIDATE_COLS}, s.lifecycle, s.enabled, 0 AS na, 0 AS nab, 0 AS nall, NULL::real AS similarity FROM skills s
       WHERE s.key=$1 AND (s.workspace_id IS NULL OR s.workspace_id=$2) ORDER BY (s.workspace_id IS NULL) LIMIT 1`, [key, workspaceId]);
   if (!s || s.lifecycle !== "active" || !s.enabled) return { ok: false, reason: `Skill "${key}" is not available` };
-  const assigned = agent.skills.some((x) => x.key === key);
+  const rule = ruleDecision(await rulesFor(workspaceId), key, agent);
+  if (rule.denied) return { ok: false, reason: rule.denied };
+  const assigned = agent.skills.some((x) => x.key === key) || rule.required;
   if (!assigned) {
-    if (!discoveryEnabled()) return { ok: false, reason: `Skill "${key}" is not assigned to this agent` };
+    if (!(await discoveryActive())) return { ok: false, reason: `Skill "${key}" is not assigned to this agent` };
     if (s.domain_id && (await disabledDomains()).has(s.domain_id)) return { ok: false, reason: `Skill "${key}" is not available` };
   }
   const why = denialReason(agent, s);
@@ -244,7 +277,9 @@ export async function discoverSkills(p: {
   workspaceId: string; agent: DiscoveringAgent; text: string; limit?: number; minScore?: number; excludeKeys?: string[];
   ctx?: { userId?: string | null; taskId?: string | null };
 }): Promise<DiscoveryResult> {
-  if (!discoveryEnabled() || p.agent.isOrchestrator) return { skills: [], best: null, method: "none" };
+  if (p.agent.isOrchestrator || !(await discoveryActive())) return { skills: [], best: null, method: "none" };
+  const { getSkillSettings } = await import("./settings");
+  const settings = await getSkillSettings();
   const text = p.text.slice(0, 4000);
   const terms = queryTerms(text);
   const tsq = tsQuery(terms);
@@ -279,24 +314,38 @@ export async function discoverSkills(p: {
   const domainPaths = await domainPathMap();
   const exclude = new Set(p.excludeKeys ?? []);
   const assigned = new Set(p.agent.skills.map((s) => s.key));
+  const rules = await rulesFor(p.workspaceId);
+  // Skills the owner requires for this agent are offered even when the request does not mention them.
+  const required = [...new Set(rules.filter((r) => r.effect === "require" && ruleMatches(r, p.agent)).map((r) => r.skill_key))].filter((k) => !byKey.has(k));
+  if (required.length) {
+    for (const r of await query<CandidateRow>(
+      `SELECT ${CANDIDATE_COLS}, 0 AS na, 0 AS nab, 0 AS nall, NULL::float8 AS similarity FROM skills s
+        WHERE ${visible} AND s.key = ANY($4) AND ($2::text IS NULL OR true) AND ($3::vector IS NULL OR true)`, [...args.slice(0, 3), required])) {
+      const cur = byKey.get(r.key);
+      if (!cur || (cur.workspace_id === null && r.workspace_id !== null)) byKey.set(r.key, r);
+    }
+  }
 
   const ranked: DiscoveredSkill[] = [];
   for (const r of byKey.values()) {
     if (exclude.has(r.key)) continue;
     if (r.domain_id && off.has(r.domain_id) && !assigned.has(r.key)) continue;
     if (denialReason(p.agent, r)) continue;
+    const rule = ruleDecision(rules, r.key, p.agent);
+    if (rule.denied) continue;
     const lexical = lexicalConfidence(r.na, r.nab, r.nall);
     const semantic = r.similarity === null || r.similarity === undefined ? null : semanticConfidence(Number(r.similarity));
     let score = semantic === null ? lexical : Math.max(lexical, semantic) + 0.15 * Math.min(lexical, semantic);
     if (assigned.has(r.key)) score += 0.05;
+    if (rule.required) score = Math.max(score, settings.autoSelect);
     score = Math.round(Math.min(1, score) * 1000) / 1000;
     ranked.push({ key: r.key, name: r.name, nameAr: r.name_ar, summary: r.summary, domainPath: r.domain_id ? domainPaths.get(r.domain_id) ?? [] : [],
       executable: r.executable, score, lexical: Math.round(lexical * 1000) / 1000, semantic: semantic === null ? null : Math.round(semantic * 1000) / 1000, assigned: assigned.has(r.key) });
   }
   ranked.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
-  const min = p.minScore ?? DISCOVERY.suggest;
+  const min = p.minScore ?? settings.suggest;
   return {
-    skills: ranked.filter((s) => s.score >= min).slice(0, p.limit ?? DISCOVERY.maxIndex),
+    skills: ranked.filter((s) => s.score >= min).slice(0, p.limit ?? settings.maxIndex),
     best: ranked[0] ? { key: ranked[0].key, score: ranked[0].score } : null,
     method: vec ? "hybrid" : "lexical",
   };

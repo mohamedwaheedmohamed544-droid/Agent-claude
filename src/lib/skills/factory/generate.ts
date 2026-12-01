@@ -54,11 +54,8 @@ type Generated = {
 
 async function billingWorkspace(scope: Scope): Promise<string> {
   if (scope) return scope;
-  const id = process.env.NEXUS_PLATFORM_WORKSPACE_ID;
-  if (!id || !(await queryOne("SELECT 1 FROM workspaces WHERE id=$1", [id]))) {
-    throw new AppError(503, "platform_workspace_missing", "Set NEXUS_PLATFORM_WORKSPACE_ID to the workspace that pays for skill generation for the global library");
-  }
-  return id;
+  const { billingWorkspace: platform } = await import("../settings");
+  return platform();
 }
 
 /** Generates a draft skill from a description of the capability. */
