@@ -685,6 +685,7 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
   - the Arabic RTL view.
 - `e2e/skills-hidden.spec.ts` is extended: skills API and page 404s, no skill data over HTTP, and the UI has no Skills tab.
 - Full unit and integration suite: 59 files, 515 tests, all passing. Production build: passing.
+- **End-to-end suite (all 18 projects, fresh database):** 70 passed.
 
 **Findings fixed during the phase**
 - The review history was sorted as text (id "10" before "9"). It is now sorted numerically.
