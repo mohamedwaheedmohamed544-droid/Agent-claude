@@ -523,6 +523,7 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
   - the per-step loop limit;
   - `use_skill` single runs and plans through the real tool executor.
 - Full unit and integration suite: 56 files, 484 tests, all passing. This includes the other account's PR #20, merged into `main` in the meantime. Production build: passing.
+- **End-to-end suite (all projects, including the other account's new ones):** 61 passed.
 
 **Security notes**
 - Plans cannot widen permissions. Each step and each prerequisite is authorised for the calling agent, and outputs passed between steps are wrapped as untrusted data in the next skill's input.
