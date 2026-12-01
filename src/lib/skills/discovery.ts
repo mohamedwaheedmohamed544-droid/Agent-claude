@@ -95,6 +95,18 @@ export function queryTerms(text: string): string[] {
   return out;
 }
 
+/** Up to `max` distinct content words of a text (unstemmed, for keyword lists of imported skills). */
+export function keywordsFrom(text: string, max = 8): string[] {
+  const out: string[] = [];
+  for (const raw of text.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []) {
+    const w = raw.toLowerCase();
+    if (w.length < 4 || /^\d+$/.test(w) || STOP.has(w) || out.includes(w)) continue;
+    out.push(w);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 /** OR-query with prefix matching (terms are letters/digits only, so this is injection-safe). */
 function tsQuery(terms: string[]): string | null {
   return terms.length ? terms.map((t) => `${t}:*`).join(" | ") : null;

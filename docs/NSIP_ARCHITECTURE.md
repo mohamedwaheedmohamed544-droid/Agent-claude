@@ -532,3 +532,90 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 **Next phase (5: Skills Factory)**
 - Import (`SKILL.md`, JSON, `.zip`), screening, duplicate detection, AI generation, approved-source acquisition, and grouping gap signals into recommendations.
 - All factory output becomes drafts that pass through Phase 6 governance.
+
+### Phase 5: Skills Factory (branch `feature/skills-factory`)
+
+**Implemented**
+- **Migration `034_skills_factory.sql`** (additive, manual rollback in its header) adds five tables:
+  - `skill_sources`: owner-approved external sources; https prefixes only, starts empty (D6).
+  - `skill_imports`: every import attempt, with its report and outcome.
+  - `skill_generations`: every AI generation, with the brief, outcome, model, tokens and cost.
+  - `skill_recommendations`: never applied automatically.
+  - `skill_gap_runs`.
+- **Parsing** (`factory/parse.ts`):
+  - `SKILL.md`: a safe front-matter subset (nothing is evaluated). It reads name, Arabic name, description, keywords, domain, licence and required-tools. A long body is truncated in the instructions and attached in full as a resource. `allowed-tools` from other runtimes is ignored, with a note.
+  - `skill.json`: the NSIP format, which can include an executable contract and resources.
+  - `.zip` packages, with these guards:
+    - at most 300 files and 20 MB unpacked, at most 4 MB per resource;
+    - hidden and macOS metadata files are skipped;
+    - resource kinds are inferred from folder names;
+    - executable files are dropped with a note (D3);
+    - the licence is taken from the LICENSE file.
+- **Screening** (`factory/screening.ts`, deterministic, every finding explained):
+  - **Block:**
+    - prompt injection or policy override (English and Arabic);
+    - prompt-structure tags;
+    - credentials;
+    - invisible or bidirectional control characters;
+    - executable resources.
+  - **Warn** (must be acknowledged before activation): external URLs, encoded blobs, high-risk tools (L3+), elevated clearance.
+  - `activateVersion` now refuses a version whose screening verdict is `reject`, and requires `acknowledgeFindings` for `review`.
+- **Import** (`factory/import.ts`), the pipeline shared by files, URLs and generation:
+  1. Validate.
+  2. Screen.
+  3. Detect duplicates:
+     - *identical* content hash: never imported again;
+     - *same key*: allowed only as an explicit new version;
+     - *similar*: the same name in English or Arabic, or overlapping names and descriptions; needs `allowSimilar`.
+  4. Create a **draft** with its resources.
+  5. Record the import and write an audit entry.
+- **AI generation** (`factory/generate.ts`):
+  - A structured-output brief → a complete skill: method, criteria, examples, and a typed contract with tests when it fits.
+  - Generated output then goes through the same pipeline as an import.
+  - Model, tokens and cost are recorded.
+  - Global-library generation is billed to `NEXUS_PLATFORM_WORKSPACE_ID`, which must be set; otherwise generation returns a clear 503.
+- **Acquisition** (`factory/acquire.ts`):
+  - Fetches only under an enabled approved prefix, through the SSRF-guarded client (which now also returns raw bytes for packages).
+  - Limits: 4 MB, 20-second timeout.
+  - A redirect outside the approved source is refused.
+  - The licence comes from the source or the file.
+  - The result is imported as an `external` draft.
+- **Gap detection** (`factory/gaps.ts`, plus a daily non-critical cron job `skill_gaps`):
+  - Only workspaces whose current learning consent includes the new scope `capability_gaps` contribute.
+  - Signals are grouped by shared core terms.
+  - A recommendation carries counts, plus words shared by at least two requests. It never carries excerpts or single-request words such as names and places.
+  - Re-analysis refreshes evidence without duplicating, and a dismissal is respected.
+  - The owner can turn a recommendation into a generated draft, which marks it accepted.
+- **Consent:** `capability_gaps` is accepted by the consent API and reported as `transmitting` when granted. **It is not shown in customer settings yet**; see "Decisions needed" below.
+- Workspace exports now include `skill_imports` and `skill_generations`.
+
+**Tests**
+- New `tests/skills-factory.test.ts` has 14 tests. It covers:
+  - front matter;
+  - `SKILL.md`, JSON-with-contract and zip imports (resources, a dropped script, the licence);
+  - malformed packages: not a zip, no manifest, too many files, wrong type;
+  - five screening rejections (English and Arabic injection, a credential, hidden characters, prompt tags), with nothing created;
+  - a review finding that blocks activation until acknowledged;
+  - identical, same-key and similar duplicates, plus explicit new versions;
+  - generation: billing workspace required, recording, an executable contract that runs, an injected generation rejected;
+  - acquisition: not approved, invalid prefixes, a redirect outside the source, disabled, and an import with source and licence. The network is stubbed; the SSRF guard has its own tests.
+  - gap analysis: no consent means no use; with consent there are counts and shared terms only (no names or places), refresh rather than duplicate, dismissal respected, and rate limiting;
+  - clustering keeps unrelated topics apart;
+  - a recommendation turned into a draft.
+- Full unit and integration suite: 57 files, 498 tests, all passing. Production build: passing.
+- **End-to-end suite (all projects):** 61 passed.
+
+**Findings fixed during the phase**
+- The first near-duplicate rule compared descriptions only. That flagged unrelated skills written from a common template, so names must now overlap too.
+- Topic clustering compared each request to everything a group had accumulated. Requests with unique names then failed to join, so requests are now compared to the group's core terms.
+
+**Notes**
+- The other account added `031_admin_panel_enroll_gate.sql`, which shares the number 031 with `031_skills_library.sql`. This is harmless: migrations are tracked by full filename and apply in a stable order. No action is needed.
+- All factory functions are backend-only. The owner-facing screens come in Phase 6.
+
+**Decisions needed from the owner**
+*(Owner decisions received: the wording below is approved; generation is billed to the owner's own workspace, selected in the admin panel in Phase 6; no external sources for now.)*
+
+1. **Customer consent wording for `capability_gaps`.** Proposed English: *"Capability gaps: keywords shared by several of your requests that our assistants had no specialised method for, used to add new capabilities. Never your content or names."* (Arabic to match.) Until it's approved, no customer can opt in from the UI, so gap recommendations will only come from workspaces that grant consent through the API (for example your own).
+2. **`NEXUS_PLATFORM_WORKSPACE_ID`.** Which workspace pays for generating skills for the global library? It must be set in Vercel before generation can work.
+3. **Approved sources.** The list is empty (D6). Name any repositories you want approved.

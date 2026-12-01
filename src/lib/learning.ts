@@ -130,7 +130,12 @@ export async function learningInsights(workspaceId: string, quality?: AgentQuali
 
 // ───────────────────────── Central learning consent ─────────────────────────
 
-export const CENTRAL_SCOPES = ["quality_signals", "deidentified_patterns"] as const;
+/**
+ * capability_gaps: keywords of requests no specialised skill matched may feed the platform's skill-gap recommendations
+ * (terms shared by several requests only; never excerpts). Not shown in the customer settings yet — pending the owner's
+ * decision on wording (docs/NSIP_ARCHITECTURE.md, phase 5).
+ */
+export const CENTRAL_SCOPES = ["quality_signals", "deidentified_patterns", "capability_gaps"] as const;
 export type CentralScope = (typeof CENTRAL_SCOPES)[number];
 
 export async function consentState(workspaceId: string) {
@@ -143,7 +148,8 @@ export async function consentState(workspaceId: string) {
   return {
     enabled: last?.action === "granted", scopes: last?.action === "granted" ? last.scopes : [],
     decidedBy: last?.name ?? null, decidedAt: last?.created_at ?? null, history,
-    transmitting: false, // no central pipeline exists; consent is recorded only
+    // Only capability-gap keywords are used centrally (skills gap analysis); the other scopes are recorded only.
+    transmitting: last?.action === "granted" && last.scopes.includes("capability_gaps"),
   };
 }
 

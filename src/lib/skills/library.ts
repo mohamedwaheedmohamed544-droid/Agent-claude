@@ -19,6 +19,7 @@ import { platformAudit } from "../platform/audit";
 import { canonicalJson, sha256 } from "../security/crypto";
 import { getTool } from "../tools/registry";
 import { checkDefinition } from "./store";
+import type { ScreeningReport } from "./factory/screening";
 import type { SkillDefinition } from "./schema";
 import {
   MAX_RESOURCE_BYTES, RESOURCE_KINDS, RESOURCE_PATH_RE, SKILL_KEY_RE, DOMAIN_KEY_RE, SkillContentSchema,
@@ -338,7 +339,7 @@ function assertValid(report: ValidationReport) {
 }
 
 /** Creates a skill as a draft (version 1). Agents cannot see it until a version is activated. */
-export async function createSkill(p: { scope: Scope; key: string; content: SkillContentInput; contract?: unknown; source?: SkillSource; changeNote?: string }, actor: Actor): Promise<SkillVersionDetail> {
+export async function createSkill(p: { scope: Scope; key: string; content: SkillContentInput; contract?: unknown; source?: SkillSource; changeNote?: string; screening?: ScreeningReport }, actor: Actor): Promise<SkillVersionDetail> {
   if (!SKILL_KEY_RE.test(p.key)) throw badRequest("Skill key: lowercase letters, digits and _ (2–60 characters, starting with a letter)");
   const source: SkillSource = p.source ?? { kind: "authored", author: actor.label };
   if (source.kind === "builtin") throw forbidden("Built-in skills are defined by the platform release");
@@ -362,7 +363,7 @@ export async function createSkill(p: { scope: Scope; key: string; content: Skill
     await query(
       `INSERT INTO skill_versions(workspace_id, skill_key, version, status, stage, definition, content, content_hash, change_note, validation, created_by)
        VALUES ($1,$2,1,'draft','draft',$3,$4,$5,$6,$7,$8)`,
-      [p.scope, p.key, v.contract, content, versionHash(content, v.contract, []), p.changeNote ?? "Created", v.report, actor.userId ?? null], c);
+      [p.scope, p.key, v.contract, content, versionHash(content, v.contract, []), p.changeNote ?? "Created", { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
     await record(p.scope, actor, "created", { type: "skill", id: p.key }, { version: 1, source: source.kind }, c);
     return getSkillVersion(p.scope, p.key, 1, c);
   });
@@ -372,7 +373,7 @@ export async function createSkill(p: { scope: Scope; key: string; content: Skill
  * Saves new content for a skill. Edits the latest version in place while it is still a draft; otherwise opens a new
  * draft version. Released versions are never modified. Agents keep using the active version until another is activated.
  */
-export async function saveVersion(p: { scope: Scope; key: string; content: SkillContentInput; contract?: unknown; changeNote?: string }, actor: Actor): Promise<SkillVersionDetail> {
+export async function saveVersion(p: { scope: Scope; key: string; content: SkillContentInput; contract?: unknown; changeNote?: string; screening?: ScreeningReport }, actor: Actor): Promise<SkillVersionDetail> {
   return transaction(async (c) => {
     await lockSkill(c, p.scope, p.key);
     const meta = await getSkillMeta(p.scope, p.key, c);
@@ -386,13 +387,13 @@ export async function saveVersion(p: { scope: Scope; key: string; content: Skill
       version = latest.version;
       const resources = await resourceList(latest.id, c);
       await query("UPDATE skill_versions SET content=$2, definition=$3, content_hash=$4, change_note=COALESCE($5,change_note), validation=$6, created_by=$7, created_at=now() WHERE id=$1",
-        [latest.id, v.content, v.contract, versionHash(v.content!, v.contract, resources), p.changeNote ?? null, v.report, actor.userId ?? null], c);
+        [latest.id, v.content, v.contract, versionHash(v.content!, v.contract, resources), p.changeNote ?? null, { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
     } else {
       version = meta.latestVersion + 1;
       await query(
         `INSERT INTO skill_versions(workspace_id, skill_key, version, status, stage, definition, content, content_hash, change_note, validation, created_by)
          VALUES ($1,$2,$3,'draft','draft',$4,$5,$6,$7,$8,$9)`,
-        [p.scope, p.key, version, v.contract, v.content, versionHash(v.content!, v.contract, []), p.changeNote ?? null, v.report, actor.userId ?? null], c);
+        [p.scope, p.key, version, v.contract, v.content, versionHash(v.content!, v.contract, []), p.changeNote ?? null, { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
     }
     await record(p.scope, actor, "version_saved", { type: "skill", id: p.key }, { version }, c);
     return getSkillVersion(p.scope, p.key, version, c);
@@ -465,7 +466,7 @@ async function project(c: Queryable, meta: SkillMeta, version: number, content: 
  * Makes a version the one agents use (supersedes the current one). Used by the governance workflow once a version has
  * passed validation, tests and review, and for rollback to an earlier version. Integrity is verified first.
  */
-export async function activateVersion(p: { scope: Scope; key: string; version: number }, actor: Actor): Promise<SkillMeta> {
+export async function activateVersion(p: { scope: Scope; key: string; version: number; acknowledgeFindings?: boolean }, actor: Actor): Promise<SkillMeta> {
   const meta = await transaction(async (c) => {
     await lockSkill(c, p.scope, p.key);
     const m = await getSkillMeta(p.scope, p.key, c);
@@ -474,6 +475,12 @@ export async function activateVersion(p: { scope: Scope; key: string; version: n
     const row = await versionRow(m, p.version, c);
     if (!row?.content) throw notFound("Skill version not found");
     if (row.stage === "rejected") throw conflict(`Version ${p.version} was rejected`);
+    // Imported/generated content: screening findings block activation (reject) or must be acknowledged (review).
+    const screening = (await queryOne<{ s: ScreeningReport | null }>("SELECT validation->'screening' AS s FROM skill_versions WHERE id=$1", [row.id], c))?.s;
+    if (screening?.verdict === "reject") throw conflict(`Version ${p.version} failed security screening and cannot be activated`);
+    if (screening?.verdict === "review" && !p.acknowledgeFindings) {
+      throw new AppError(409, "screening_review_required", `Version ${p.version} has ${screening.findings.length} screening finding(s) to review: ${screening.findings.map((f) => f.message).join("; ").slice(0, 400)}`);
+    }
     if (m.activeVersion === p.version && m.lifecycle === "active") return m;
     const resources = await resourceList(row.id, c);
     if (row.content_hash && row.content_hash !== versionHash(row.content, row.definition, resources)) {

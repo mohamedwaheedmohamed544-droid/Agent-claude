@@ -9,6 +9,7 @@ import { applyRetention, purgeDueWorkspaces } from "@/lib/data-lifecycle";
 import { pruneCache } from "@/lib/optimizer/cache";
 import { reencryptBatch } from "@/lib/security/key-rotation";
 import { cronHttpStatus, runCronJobs } from "@/lib/cron";
+import { analyzeGaps } from "@/lib/skills/factory/gaps";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -41,6 +42,8 @@ export async function GET(req: NextRequest) {
     { name: "integration_health", critical: false, run: () => checkIntegrationHealth(20) },
     { name: "reencryption", critical: false, run: () => reencryptBatch(200) },
     { name: "prune_cache", critical: false, run: () => pruneCache() },
+    // Skills Factory: capability-gap recommendations (self rate-limited to about once a day; consenting workspaces only).
+    { name: "skill_gaps", critical: false, run: () => analyzeGaps() },
     { name: "prune_rate_limits", critical: false, run: () => pruneRateLimits() },
     { name: "prune_sessions", critical: false, run: () => query("DELETE FROM sessions WHERE expires_at < now()") },
     { name: "prune_admin_sessions", critical: false, run: () => query("DELETE FROM admin_panel_sessions WHERE expires_at < now()") },
