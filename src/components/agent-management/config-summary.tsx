@@ -4,15 +4,14 @@ import { Badge, RiskBadge } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { AVATAR_BY_KEY } from "@/lib/office/avatars";
 import { AgentFace, ChipRow } from "./shared";
-import { localDept, localName, localRole, localSkill, type AgentDefinitionInput, type DepartmentRecord, type SkillRecord, type ToolInfo } from "./types";
+import { localDept, localName, localRole, type AgentDefinitionInput, type DepartmentRecord, type ToolInfo } from "./types";
 
 /** Read-only overview of a full agent configuration (NL proposal, import preview, template preview). */
-export function ConfigSummary({ config: c, skills, tools, departments, agentsBySlug }: {
-  config: AgentDefinitionInput; skills?: SkillRecord[]; tools?: ToolInfo[]; departments?: DepartmentRecord[];
+export function ConfigSummary({ config: c, tools, departments, agentsBySlug }: {
+  config: AgentDefinitionInput; tools?: ToolInfo[]; departments?: DepartmentRecord[];
   agentsBySlug?: Map<string, { nameAr: string; nameEn: string }>;
 }) {
   const { t, locale } = useApp();
-  const skillMap = new Map((skills ?? []).map((s) => [s.key, s]));
   const toolMap = new Map((tools ?? []).map((x) => [x.name, x]));
   const dept = departments?.find((d) => d.key === c.office.departmentKey);
   const preset = AVATAR_BY_KEY.get(c.office.avatarPreset);
@@ -42,17 +41,6 @@ export function ConfigSummary({ config: c, skills, tools, departments, agentsByS
         {c.responsibilities.expertise.length > 0 && <div className="mt-2"><ChipRow items={c.responsibilities.expertise} max={8} /></div>}
         {c.responsibilities.deliverables.length > 0 && (
           <ul className="mt-2 list-disc space-y-0.5 ps-5 text-[13px] text-fg-2">{c.responsibilities.deliverables.map((d, i) => <li key={i}>{d}</li>)}</ul>
-        )}
-      </SummaryBlock>
-
-      <SummaryBlock title={t("agents.builder.section.skills")}>
-        {c.skills.length === 0 ? <p className="text-[13px] text-fg-3">{t("agents.builder.skills.none")}</p> : (
-          <div className="flex flex-wrap gap-1.5">
-            {c.skills.map((s) => {
-              const rec = skillMap.get(s.key);
-              return <Badge key={s.key} tone={rec ? "accent" : "warning"}>{rec ? localSkill(rec, locale) : s.key}{s.mandatory && " ★"}</Badge>;
-            })}
-          </div>
         )}
       </SummaryBlock>
 

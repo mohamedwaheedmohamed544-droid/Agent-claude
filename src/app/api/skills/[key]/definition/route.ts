@@ -1,8 +1,5 @@
-import { readJson, workspaceRoute } from "@/lib/api";
-import { saveDraft } from "@/lib/skills/store";
+import { workspaceRoute } from "@/lib/api";
+import { notFound } from "@/lib/errors";
 
-/** Saves the executable definition as the current draft version. */
-export const PUT = workspaceRoute(async ({ req, user, role, workspaceId, params, ip }) => {
-  const body = (await readJson<{ definition?: unknown }>(req, 128_000)) ?? {};
-  return { version: await saveDraft({ workspaceId, userId: user.id, role, key: params.key, definition: body.definition, ip }) };
-}, { minRole: "admin", rate: { limit: 60, windowSec: 60, bucket: "skill-draft" } });
+/** Skills are backend-only (managed in the owner-only admin panel); not available to customers. */
+export const PUT = workspaceRoute(async () => { throw notFound(); });

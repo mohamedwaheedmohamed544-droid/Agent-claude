@@ -1,11 +1,15 @@
 /** Client-side shapes of the Agent Management API (docs/AGENT_MANAGEMENT_API.md) plus pure helpers. */
-import type {
-  AgentDefinitionInput, AgentLifecycle, AgentRecord, AgentValidation, AgentVersionRecord, DepartmentRecord, SkillRecord,
-} from "@/lib/agents/types";
+import type { AgentLifecycle, AgentVersionRecord, DepartmentRecord } from "@/lib/agents/types";
+import type { CustomerAgentConfig, CustomerAgentRecord, CustomerTemplate, CustomerValidation } from "@/lib/agents/customer-view";
 import type { ActivityEvent, AgentPresence, AgentStatus, CharacterAppearance, MeetingSummary, OfficeLayoutSpec } from "@/lib/office/types";
 import { AVATAR_BY_KEY, DEFAULT_AVATAR } from "@/lib/office/avatars";
 
-export type { AgentDefinitionInput, AgentLifecycle, AgentRecord, AgentValidation, DepartmentRecord, SkillRecord };
+/** Agent shapes as customers see them: skills are a backend-only capability and never part of the customer API. */
+export type AgentDefinitionInput = CustomerAgentConfig;
+export type AgentRecord = CustomerAgentRecord;
+export type AgentValidation = CustomerValidation;
+export type TemplateRecord = CustomerTemplate;
+export type { AgentLifecycle, DepartmentRecord };
 
 export interface AgentStats { runs: number; completed: number; failed: number; lastRun: string | null; avgMs?: number | null }
 
@@ -13,7 +17,6 @@ export interface AgentListItem extends AgentRecord {
   departmentName: string | null;
   departmentNameAr: string | null;
   presence: AgentPresence | null;
-  skillNames: string[];
   currentTask: { id: string; title: string } | null;
   stats: AgentStats;
 }
@@ -27,7 +30,6 @@ export interface AgentDetail {
   agent: AgentRecord;
   versions: AgentVersionRecord[];
   presence: AgentPresence | null;
-  skills: SkillRecord[];
   validation: AgentValidation;
   effectiveTools: EffectiveTool[];
   runtime: { version: number; systemPromptPreview: string; cachedAt: string | null };
@@ -72,7 +74,6 @@ export interface ActiveTaskRef { id?: string; taskId?: string; title?: string; t
 
 export const PRESENCE_STATUSES: AgentStatus[] = ["working", "thinking", "collaborating", "meeting", "waiting", "idle", "error", "paused"];
 export const LIFECYCLES: AgentLifecycle[] = ["active", "draft", "inactive", "archived"];
-export const SKILL_CATEGORIES = ["research", "analysis", "writing", "documents", "communication", "operations", "sales", "marketing", "finance", "procurement", "legal", "general"];
 export const TOOL_CATEGORY_ORDER = ["knowledge", "memory", "web", "documents", "data", "operations", "communication", "integration"];
 
 /** Preview of the technical ID the server will derive from the English name. */
@@ -97,14 +98,15 @@ export function emptyConfig(departmentKey = ""): AgentDefinitionInput {
       departmentKey, workstationId: null, avatarPreset: DEFAULT_AVATAR.key, appearance: { ...DEFAULT_AVATAR.appearance },
       defaultAnimation: "working", preferredMeetingRoom: null, visible: true,
     },
-    skills: [],
   };
 }
 
 /** Deep-merges an (untrusted, possibly partial) config over the defaults so the builder always has every field. */
-export function normalizeConfig(c: Partial<AgentDefinitionInput> | null | undefined): AgentDefinitionInput {
+export function normalizeConfig(raw: Partial<AgentDefinitionInput> | null | undefined): AgentDefinitionInput {
   const base = emptyConfig();
-  if (!c || typeof c !== "object") return base;
+  if (!raw || typeof raw !== "object") return base;
+  const { skills: _skills, ...c } = raw as Partial<AgentDefinitionInput> & { skills?: unknown }; // never part of a customer config
+  void _skills;
   const preset = c.office?.avatarPreset ? AVATAR_BY_KEY.get(c.office.avatarPreset) : undefined;
   return {
     ...base, ...c,
@@ -118,7 +120,6 @@ export function normalizeConfig(c: Partial<AgentDefinitionInput> | null | undefi
       ...base.office, ...(c.office ?? {}),
       appearance: { ...(preset?.appearance ?? base.office.appearance), ...(c.office?.appearance ?? {}) } as CharacterAppearance,
     },
-    skills: Array.isArray(c.skills) ? c.skills : [],
   };
 }
 
@@ -128,7 +129,7 @@ export function configOf(a: AgentRecord): AgentDefinitionInput {
     nameAr: a.nameAr, nameEn: a.nameEn, roleTitle: a.roleTitle, roleTitleAr: a.roleTitleAr, description: a.description,
     descriptionAr: a.descriptionAr, personality: a.personality, color: a.color, capabilities: a.capabilities,
     responsibilities: a.responsibilities, ai: a.ai, tools: a.tools, permissions: a.permissions, relationships: a.relationships,
-    office: a.office, skills: a.skills,
+    office: a.office,
   });
 }
 
@@ -141,9 +142,6 @@ export function localRole(a: { roleTitle: string; roleTitleAr: string }, locale:
 export function localDept(d: { name: string; nameAr: string } | null | undefined, locale: string): string {
   if (!d) return "";
   return locale === "ar" ? d.nameAr || d.name : d.name || d.nameAr;
-}
-export function localSkill(s: { name: string; nameAr: string }, locale: string): string {
-  return locale === "ar" ? s.nameAr || s.name : s.name || s.nameAr;
 }
 
 /** Normalises tasks listed in a 409 `active_tasks` error. */
@@ -167,16 +165,17 @@ export function fieldErrorsOf(details: unknown): Array<{ field: string; message:
 
 export const DRAFT_STORAGE_KEY = "nexus.agentBuilderDraft";
 
-export function stashDraft(config: AgentDefinitionInput, source: string): boolean {
-  try { sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ config, source })); return true; } catch { return false; }
+/** `draftToken`: the opaque reference to an AI draft's server-side capabilities, passed back when creating the agent. */
+export function stashDraft(config: AgentDefinitionInput, source: string, draftToken: string | null = null): boolean {
+  try { sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ config, source, draftToken })); return true; } catch { return false; }
 }
-export function takeDraft(): { config: AgentDefinitionInput; source: string } | null {
+export function takeDraft(): { config: AgentDefinitionInput; source: string; draftToken: string | null } | null {
   try {
     const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (!raw) return null;
     sessionStorage.removeItem(DRAFT_STORAGE_KEY);
-    const v = JSON.parse(raw) as { config?: Partial<AgentDefinitionInput>; source?: string };
-    return v.config ? { config: normalizeConfig(v.config), source: String(v.source ?? "draft") } : null;
+    const v = JSON.parse(raw) as { config?: Partial<AgentDefinitionInput>; source?: string; draftToken?: unknown };
+    return v.config ? { config: normalizeConfig(v.config), source: String(v.source ?? "draft"), draftToken: typeof v.draftToken === "string" ? v.draftToken : null } : null;
   } catch { return null; }
 }
 

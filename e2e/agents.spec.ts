@@ -118,7 +118,10 @@ test.describe("Agent Management → live office (admin flow)", () => {
     await page.getByRole("button", { name: "Create agent" }).click();
     await expect.poll(async () => (await (await page.request.get("/api/agents")).json()).agents.length, { timeout: 20_000 }).toBe(before + 1);
     const created = (await (await page.request.get("/api/agents")).json()).agents.find((a: { roleTitle: string; slug: string }) => a.roleTitle === "Procurement Research Agent" && a.slug !== "mushtari");
-    expect(created.skills.map((s: { key: string }) => s.key)).toEqual(expect.arrayContaining(["web_research", "document_analysis"]));
+    // Skills are backend-only: the created agent carries none in the customer API (the server applied the draft's skills;
+    // see tests/skills-customer-boundary.test.ts), and the dialog never showed any.
+    expect(created).not.toHaveProperty("skills");
+    expect(JSON.stringify(created)).not.toMatch(/web_research|document_analysis/);
   });
 
   test("Governance: only admins can manage agents (enforced on the server)", async ({ baseURL }) => {
@@ -132,7 +135,8 @@ test.describe("Agent Management → live office (admin flow)", () => {
     expect((await viewer.patch("/api/agents/research", { headers: hdr, data: { config: { nameAr: "x" } } })).status()).toBe(403);
     expect((await viewer.post("/api/agents/research/lifecycle", { headers: hdr, data: { action: "deactivate" } })).status()).toBe(403);
     expect((await viewer.delete("/api/agents/research?confirm=research", { headers: hdr })).status()).toBe(403);
-    expect((await viewer.post("/api/skills", { headers: hdr, data: { name: "X skill", nameAr: "س", description: "", category: "x", instructions: "do things", requiredTools: [], dependsOn: [] } })).status()).toBe(403);
+    // Skills are not a customer resource at all.
+    expect((await viewer.post("/api/skills", { headers: hdr, data: { name: "X skill", nameAr: "س", description: "", category: "x", instructions: "do things", requiredTools: [], dependsOn: [] } })).status()).toBe(404);
     await viewer.dispose();
   });
 });

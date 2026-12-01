@@ -3,29 +3,27 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, Bot, Brain, Building2, Check, LayoutTemplate, ListChecks, Network, Puzzle, ShieldCheck, UserRound } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, Brain, Building2, Check, LayoutTemplate, ListChecks, Network, ShieldCheck, UserRound } from "lucide-react";
 import { Alert, Badge, Button, Card, ErrorState, Input, LoadingBlock, RiskBadge, Spinner, cx } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api, ApiError } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
-import type { TemplateRecord } from "@/lib/agents/types";
-import { AgentFace, ChipRow } from "./shared";
+import { AgentFace } from "./shared";
 import { TemplateDialog } from "./creation";
 import {
-  AISection, IdentitySection, OfficeSection, RelationshipsSection, ResponsibilitiesSection, SkillsSection, ToolsSection,
+  AISection, IdentitySection, OfficeSection, RelationshipsSection, ResponsibilitiesSection, ToolsSection,
   type BuilderLookups, type SectionProps,
 } from "./builder-sections";
 import {
-  configOf, emptyConfig, fieldErrorsOf, localDept, localName, localRole, localSkill, normalizeConfig, slugPreview, takeDraft,
+  configOf, emptyConfig, fieldErrorsOf, localDept, localName, localRole, normalizeConfig, slugPreview, takeDraft,
   type AgentDefinitionInput, type AgentDetail, type AgentListResponse, type AgentRecord, type AgentValidation, type DepartmentRecord,
-  type ModelsResponse, type OfficeSettingsResponse, type SkillRecord, type ToolInfo,
+  type ModelsResponse, type OfficeSettingsResponse, type TemplateRecord, type ToolInfo,
 } from "./types";
 
 const SECTIONS = [
   { key: "identity", icon: UserRound, prefixes: ["nameAr", "nameEn", "slug", "roleTitle", "roleTitleAr", "description", "descriptionAr", "personality", "color", "office.avatarPreset", "office.appearance"] },
   { key: "responsibilities", icon: ListChecks, prefixes: ["responsibilities", "capabilities"] },
   { key: "ai", icon: Brain, prefixes: ["ai"] },
-  { key: "skills", icon: Puzzle, prefixes: ["skills"] },
   { key: "tools", icon: ShieldCheck, prefixes: ["tools", "permissions"] },
   { key: "relationships", icon: Network, prefixes: ["relationships"] },
   { key: "office", icon: Building2, prefixes: ["office.departmentKey", "office.defaultAnimation", "office.preferredMeetingRoom", "office.visible", "office.workstationId"] },
@@ -58,7 +56,6 @@ export function AgentBuilder({ slug }: { slug?: string }) {
   const editing = Boolean(slug);
 
   // Lookups
-  const skills = useApi<{ skills: SkillRecord[] }>("/api/skills");
   const tools = useApi<{ tools: ToolInfo[] }>("/api/tools");
   const models = useApi<ModelsResponse>("/api/agents/models");
   const agents = useApi<AgentListResponse>("/api/agents?lifecycle=all");
@@ -70,6 +67,7 @@ export function AgentBuilder({ slug }: { slug?: string }) {
   const [initial, setInitial] = useState<string>("");
   const [record, setRecord] = useState<AgentRecord | null>(null);
   const [templateKey, setTemplateKey] = useState<string | null>(null);
+  const [draftToken, setDraftToken] = useState<string | null>(null);
   const [origin, setOrigin] = useState<string | null>(null);
   const [section, setSection] = useState<SectionKey>("identity");
   const [validation, setValidation] = useState<AgentValidation | null>(null);
@@ -112,7 +110,7 @@ export function AgentBuilder({ slug }: { slug?: string }) {
       const d = takeDraft();
       const cfg = d?.config ?? emptyConfig();
       if (!d) setInitError(t("agents.builder.draftMissing"));
-      setOrigin(d ? d.source : null);
+      setOrigin(d ? d.source : null); setDraftToken(d?.draftToken ?? null);
       setC(cfg); setInitial("");
       return;
     }
@@ -139,13 +137,13 @@ export function AgentBuilder({ slug }: { slug?: string }) {
     const timer = setTimeout(async () => {
       setValidating(true);
       try {
-        const v = await api<AgentValidation>("/api/agents/validate", { body: { config: JSON.parse(cJson), slug }, signal: ctrl.signal });
+        const v = await api<AgentValidation>("/api/agents/validate", { body: { config: JSON.parse(cJson), slug, templateKey, draftToken }, signal: ctrl.signal });
         setValidation(v);
       } catch { /* validation is advisory while typing; save re-validates */ }
       finally { if (!ctrl.signal.aborted) setValidating(false); }
     }, 700);
     return () => { clearTimeout(timer); ctrl.abort(); };
-  }, [cJson, slug]);
+  }, [cJson, slug, templateKey, draftToken]);
 
   const set = useCallback((fn: (c: AgentDefinitionInput) => AgentDefinitionInput) => {
     setC((prev) => (prev ? fn(prev) : prev));
@@ -160,14 +158,12 @@ export function AgentBuilder({ slug }: { slug?: string }) {
   const countFor = (key: SectionKey) => allErrors.filter((e) => sectionOf(e.field) === key).length;
 
   const lookups: BuilderLookups = {
-    skills: skills.data?.skills ?? [],
     tools: tools.data?.tools ?? [],
     models: models.data ?? null,
     agents: agents.data?.agents ?? [],
     departments: depts.data?.departments ?? [],
     meetingRooms: office.data?.layout.meetingRooms ?? [],
     validation, validating,
-    reloadSkills: skills.reload,
     reloadDepartments: depts.reload,
   };
 
@@ -185,7 +181,7 @@ export function AgentBuilder({ slug }: { slug?: string }) {
     if (ce.length) { setSaveError(t("agents.builder.fixErrors")); goToFirstError(ce); return; }
     setSaving(kind);
     try {
-      const v = await api<AgentValidation>("/api/agents/validate", { body: { config: c, slug } });
+      const v = await api<AgentValidation>("/api/agents/validate", { body: { config: c, slug, templateKey, draftToken } });
       setValidation(v);
       if (v.errors.length) { setSaveError(t("agents.builder.fixErrors")); goToFirstError(v.errors); setSaving(null); return; }
       if (editing && slug) {
@@ -198,7 +194,7 @@ export function AgentBuilder({ slug }: { slug?: string }) {
         setInitial(JSON.stringify(c));
         router.push(`/agents/${slug}?saved=${kind === "activate" ? "active" : "1"}`);
       } else {
-        const res = await api<{ agent: AgentRecord }>("/api/agents", { body: { config: c, lifecycle: kind === "activate" ? "active" : "draft", templateKey: templateKey ?? undefined } });
+        const res = await api<{ agent: AgentRecord }>("/api/agents", { body: { config: c, lifecycle: kind === "activate" ? "active" : "draft", templateKey: templateKey ?? undefined, draftToken: templateKey ? undefined : draftToken ?? undefined } });
         setInitial(JSON.stringify(c));
         router.push(`/agents/${res.agent.slug}?created=${kind === "activate" ? "active" : "draft"}`);
       }
@@ -220,7 +216,7 @@ export function AgentBuilder({ slug }: { slug?: string }) {
   const applyTemplate = (tpl: TemplateRecord) => {
     if (dirty && !window.confirm(t("agents.builder.replaceConfirm"))) return;
     const cfg = normalizeConfig(tpl.config);
-    setC(cfg); setTemplateKey(tpl.key); setOrigin("template"); setSection("identity");
+    setC(cfg); setTemplateKey(tpl.key); setDraftToken(null); setOrigin("template"); setSection("identity");
   };
 
   if (!can("admin")) {
@@ -287,7 +283,6 @@ export function AgentBuilder({ slug }: { slug?: string }) {
             {section === "identity" && <IdentitySection {...props} />}
             {section === "responsibilities" && <ResponsibilitiesSection {...props} />}
             {section === "ai" && <AISection {...props} />}
-            {section === "skills" && <SkillsSection {...props} />}
             {section === "tools" && <ToolsSection {...props} />}
             {section === "relationships" && <RelationshipsSection {...props} />}
             {section === "office" && <OfficeSection {...props} />}
@@ -346,7 +341,6 @@ function PreviewCard({ c, slug, lookups: lk }: { c: AgentDefinitionInput; slug: 
   const { t, locale } = useApp();
   const dept = lk.departments.find((d) => d.key === c.office.departmentKey);
   const toolMap = new Map(lk.tools.map((x) => [x.name, x]));
-  const skillMap = new Map(lk.skills.map((s) => [s.key, s]));
   const byLevel = [1, 2, 3, 4].map((l) => c.tools.filter((n) => toolMap.get(n)?.riskLevel === l).length);
   const external = c.tools.filter((n) => toolMap.get(n)?.riskLevel === 4);
   const v = lk.validation;
@@ -370,11 +364,6 @@ function PreviewCard({ c, slug, lookups: lk }: { c: AgentDefinitionInput; slug: 
 
         <div className="mt-4 space-y-3 border-t border-border pt-3 text-[13px]">
           <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-3">{t("agents.builder.section.skills")}</p>
-            {c.skills.length ? <ChipRow items={c.skills.map((s) => { const r = skillMap.get(s.key); return `${r ? localSkill(r, locale) : s.key}${s.mandatory ? " ★" : ""}`; })} max={6} tone="accent" />
-              : <p className="text-fg-3">{t("agents.builder.skills.none")}</p>}
-          </div>
-          <div>
             <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-3">{t("agents.builder.preview.risk")}</p>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-fg-3">{t("agents.builder.perm.maxRisk")}:</span><RiskBadge level={c.permissions.maxRiskLevel} />
@@ -386,13 +375,12 @@ function PreviewCard({ c, slug, lookups: lk }: { c: AgentDefinitionInput; slug: 
           <div aria-live="polite">
             <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-3">{t("agents.builder.preview.validation")}</p>
             {!v ? <p className="text-fg-3">{lk.validating ? t("agents.builder.validating") : "—"}</p>
-              : v.errors.length === 0 && v.warnings.length === 0 && v.missingTools.length === 0 && v.missingSkills.length === 0
+              : v.errors.length === 0 && v.warnings.length === 0
                 ? <p className="inline-flex items-center gap-1 text-success"><Check className="size-3.5" />{t("agents.builder.preview.valid")}</p>
                 : (
                   <ul className="space-y-0.5">
                     {v.errors.length > 0 && <li className="text-danger">{t("agents.builder.preview.errors", { n: v.errors.length })}</li>}
                     {v.warnings.length > 0 && <li className="text-warning">{t("agents.builder.preview.warnings", { n: v.warnings.length })}</li>}
-                    {(v.missingTools.length > 0 || v.missingSkills.length > 0) && <li className="text-warning">{t("agents.builder.preview.missing", { n: v.missingTools.length + v.missingSkills.length })}</li>}
                   </ul>
                 )}
             {v && v.warnings.length > 0 && (

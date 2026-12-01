@@ -2,17 +2,17 @@
 
 import { useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Building2, FileUp, LayoutTemplate, Plus, Puzzle, Users, Wand2, Box } from "lucide-react";
+import { Building2, FileUp, LayoutTemplate, Plus, Users, Wand2, Box } from "lucide-react";
 import { Button, PageHeader, Tabs } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { OfficeSettingsPanel } from "@/components/office/office-settings-panel";
 import { AgentList } from "./agent-list";
-import { SkillsTab } from "./skills-tab";
 import { DepartmentsTab } from "./departments-tab";
 import { ImportDialog, NaturalLanguageDialog, TemplateGallery } from "./creation";
 import { SectionTitle } from "./shared";
 
-const TABS = ["agents", "skills", "templates", "departments", "office"] as const;
+// No skills tab: skills are a backend-only capability (owner decision). Unknown tabs (e.g. an old ?tab=skills link) show "agents".
+const TABS = ["agents", "templates", "departments", "office"] as const;
 type Tab = (typeof TABS)[number];
 
 /** Agent Management (/agents): the admin console for the database-driven AI workforce. */
@@ -50,7 +50,6 @@ export function AgentManagement() {
 
       <Tabs<Tab> className="mb-5" value={tab} onChange={setTab} items={[
         { value: "agents", label: <><Users className="size-3.5" />{t("agents.tab.agents")}</> },
-        { value: "skills", label: <><Puzzle className="size-3.5" />{t("agents.tab.skills")}</> },
         { value: "templates", label: <><LayoutTemplate className="size-3.5" />{t("agents.tab.templates")}</> },
         { value: "departments", label: <><Building2 className="size-3.5" />{t("agents.tab.departments")}</> },
         { value: "office", label: <><Box className="size-3.5" />{t("agents.tab.office")}</> },
@@ -58,7 +57,6 @@ export function AgentManagement() {
 
       <div role="tabpanel">
         {tab === "agents" && <AgentList />}
-        {tab === "skills" && <SkillsTab />}
         {tab === "templates" && (
           <section>
             <SectionTitle title={t("agents.templates.title")} description={t("agents.templates.subtitle")} />

@@ -87,7 +87,6 @@ function AgentCard({ ag, bp, canEdit, edit }: { ag: BlueprintAgent; bp: Blueprin
               ) : <p className="text-fg-2">L{ag.maxRiskLevel} · {t(`onb.bp.levels.${ag.maxRiskLevel}`)}</p>}
             </div>
             <p><span className="font-medium text-fg">{t("onb.bp.tools")}: </span><span className="font-mono text-[11.5px] text-fg-2">{ag.tools.join(", ")}</span></p>
-            {ag.skills.length > 0 && <p><span className="font-medium text-fg">{t("onb.bp.skills")}: </span><span className="text-fg-2">{ag.skills.join(", ")}</span></p>}
             <div>
               <p className="font-medium text-fg">{t("onb.bp.boundaries")}</p>
               <ul className="mt-1 list-disc space-y-0.5 ps-4 text-fg-2" dir="auto">{ag.boundaries.map((b) => <li key={b.en}>{bi(b)}</li>)}</ul>

@@ -1,10 +1,9 @@
-"use client";
+import { notFound } from "next/navigation";
 
-import { use } from "react";
-import { Page } from "@/components/page";
-import { SkillStudio } from "@/components/skills/skill-studio";
-
-export default function SkillPage({ params }: { params: Promise<{ key: string }> }) {
-  const { key } = use(params);
-  return <Page wide><SkillStudio skillKey={key} /></Page>;
+/**
+ * The former customer Skill Studio. Skills are a backend-only capability (owner decision) managed in the owner-only
+ * admin panel, so customers get the normal not-found page here.
+ */
+export default function SkillPage(): never {
+  notFound();
 }
