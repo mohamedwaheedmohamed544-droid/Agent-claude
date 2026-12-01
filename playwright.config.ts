@@ -28,6 +28,7 @@ export default defineConfig({
     { name: "onboarding", testMatch: /onboarding\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "desktop", testMatch: /ui\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "mobile", testMatch: /mobile\.spec\.ts/, use: { ...devices["Pixel 7"] } },
+    { name: "responsive", testMatch: /responsive\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "agents", testMatch: /agents\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "office", testMatch: /office\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
   ],
@@ -51,6 +52,7 @@ export default defineConfig({
       // The owner-only admin panel at /admin-panel.
       ADMIN_PANEL_USERNAME: "e2e-owner",
       ADMIN_PANEL_PASSWORD: "e2e-admin-password-2026",
+      ADMIN_PANEL_SETUP_CODE: "e2e-owner-setup-code-2026",
     },
   },
 });

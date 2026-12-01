@@ -46,7 +46,7 @@ export function PlatformHealthView() {
           <Stat label={t("adm.health.cost")} value={money(data.activity24h.costUsd)} />
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-2">
           <Card className="lg:col-span-2" data-testid="platform-providers">
             <CardHeader title={<span className="inline-flex items-center gap-2"><Server className="size-4 text-fg-3" aria-hidden />{t("adm.health.providers")}</span>}
               actions={<Button size="sm" variant="outline" loading={rechecking} icon={<RefreshCw className="size-3.5" />} onClick={recheck}>{t("adm.health.recheck")}</Button>} />

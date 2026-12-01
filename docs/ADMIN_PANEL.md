@@ -19,13 +19,14 @@ https://agent-claude-xi.vercel.app/admin-panel). It is **not part of the custome
    | --- | --- |
    | `ADMIN_PANEL_USERNAME` | your username for the panel |
    | `ADMIN_PANEL_PASSWORD` | a strong password, **at least 12 characters** (longer is better) |
+   | `ADMIN_PANEL_SETUP_CODE` | a one-time setup code, **at least 16 random characters**. It is asked for once, before the first authenticator is enrolled, so that someone who learns the password cannot claim the panel's two-step verification first. |
 
    `NEXUS_ENCRYPTION_KEY` must already be set (it protects the authenticator secret). If either variable is missing, or
    the password is shorter than 12 characters, the panel stays closed (404); there is no default password.
 2. **Redeploy** (Deployments → latest → Redeploy) so the variables apply.
-3. Open `/admin-panel`, sign in with the username and password, and **set up two-step verification immediately**:
-   scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy), enter
-   the 6-digit code, and save the 10 recovery codes somewhere safe.
+3. Open `/admin-panel` and sign in with the username and password. Enter the setup code, then scan the QR code with an
+   authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy), enter the 6-digit code, and save
+   the 10 recovery codes somewhere safe. If two-step verification is already on, the setup code is not asked for.
 
 To change the username or password later: change the variable in Vercel and redeploy. Every open panel session ends
 automatically (sessions carry a keyed fingerprint of the credentials).
@@ -35,6 +36,12 @@ automatically (sessions carry a keyed fingerprint of the credentials).
 - **Sign-in:** constant-time comparison with the configured credentials. Wrong attempts are counted per IP address:
   5 within 15 minutes lock that address for 15 minutes (wrong second-factor codes count too, and a lock also ends the
   session). Every success, failure and lock is in the platform audit log with the IP address.
+- **Claiming the second factor:** the first enrollment needs `ADMIN_PANEL_SETUP_CODE` (constant-time comparison; wrong
+  codes count towards the per-address lock and are audited as `platform.admin.setup_code_failed`). Without a setup code
+  configured, enrollment stays closed. A session must pass the setup code before it can create or confirm a secret, so
+  a second session that only knows the password cannot finish someone else's set-up. After an in-panel reset, only the
+  session that proved the old factor may enroll the new one without the setup code; after a command-line reset the
+  setup code is required again.
 - **Second factor:** TOTP (RFC 6238, 30 s, 6 digits) with replay protection; the secret is stored encrypted and
   included in key rotation; recovery codes are stored hashed and work once. From the Security page: new recovery codes
   (needs a current code) and "Set up on a new phone" (needs a code or a recovery code; the panel then shows a new QR
@@ -42,7 +49,7 @@ automatically (sessions carry a keyed fingerprint of the credentials).
 - **Sessions:** 12 hours, stored hashed, cookie `nexus_admin` (HttpOnly, Secure, SameSite=Strict), separate from the customer
   session cookie. State-changing calls must come from the same origin.
 - **Lost phone and recovery codes:** from your own machine, with the production `DATABASE_URL`:
-  `npx tsx scripts/admin-panel.ts reset-2fa --reason "lost phone"`. The next sign-in shows a new QR code.
+  `npx tsx scripts/admin-panel.ts reset-2fa --reason "lost phone"`. The next sign-in asks for the setup code, then shows a new QR code.
 
 Command line (`scripts/admin-panel.ts`): `status`, `reset-2fa`, `end-sessions`, `unlock <ip>`, `unlock-user <email>`
 (customer sign-in lock), `audit [limit]`. Each needs `--reason "<why>"` where it changes something, and is audited

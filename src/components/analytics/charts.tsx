@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { cx } from "@/components/ui";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 
 /**
  * Dependency-free charts built from HTML/CSS so they inherit design tokens (light/dark)
@@ -16,7 +16,7 @@ export interface BarDatum { key: string; label: string; value: number; display: 
 export function BarChart({ data, title, maxLabel, height = 180, emptyLabel }: {
   data: BarDatum[]; title: string; maxLabel?: string; height?: number; emptyLabel?: string;
 }) {
-  const { t } = useApp();
+  const { t } = useT();
   const [active, setActive] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
   const tableId = useId();
@@ -113,7 +113,7 @@ export interface Segment { key: string; label: string; value: number; color: str
  * label, count and share as text (identity never depends on color alone).
  */
 export function BreakdownBar({ segments, title, emptyLabel }: { segments: Segment[]; title: string; emptyLabel?: string }) {
-  const { t } = useApp();
+  const { t } = useT();
   const total = segments.reduce((a, s) => a + s.value, 0);
   const visible = segments.filter((s) => s.value > 0);
   if (!total) return <p className="py-6 text-center text-[13px] text-fg-3">{emptyLabel ?? t("analytics.chart.noData")}</p>;

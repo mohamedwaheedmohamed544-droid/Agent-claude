@@ -251,8 +251,8 @@ export function AgentBuilder({ slug }: { slug?: string }) {
         <div className="mb-4"><Alert tone="info" title={t(`agents.builder.origin.${origin}`)}>{t("agents.builder.originBody")}</Alert></div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[200px_minmax(0,1fr)] xl:grid-cols-[200px_minmax(0,1fr)_300px]">
-        <nav aria-label={t("agents.builder.sections")} className="lg:sticky lg:top-20 lg:self-start">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[200px_minmax(0,1fr)] xl:grid-cols-[200px_minmax(0,1fr)_300px]">
+        <nav aria-label={t("agents.builder.sections")} className="min-w-0 lg:sticky lg:top-20 lg:self-start">
           <ol className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
             {SECTIONS.map((s, i) => {
               const n = countFor(s.key);

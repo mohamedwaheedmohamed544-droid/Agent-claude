@@ -1,0 +1,646 @@
+# vitest — commit 1ccfbbe01886f59b8650053e9e8064355ce74509 — 2026-12-01T12:54:45Z — node v22.23.5
+# command: npx vitest run --reporter=verbose
+
+
+ RUN  v5.1.1 /home/user/Agent-claude
+
+[migrate] applying 001_init.sql
+[migrate] applying 002_file_dedupe_index.sql
+[migrate] applying 003_claude_voyage_embeddings.sql
+[migrate] applying 004_virtual_office.sql
+[migrate] applying 005_dynamic_agents.sql
+[migrate] applying 006_presence_statuses.sql
+[migrate] applying 007_onboarding.sql
+[migrate] applying 008_scheduled_tasks.sql
+[migrate] applying 009_invitations.sql
+[migrate] applying 010_workflows.sql
+[migrate] applying 011_data_classification_protocol.sql
+[migrate] applying 012_executable_skills.sql
+[migrate] applying 013_memory_classification.sql
+[migrate] applying 014_workflow_triggers.sql
+[migrate] applying 015_multi_provider.sql
+[migrate] applying 016_connector_health.sql
+[migrate] applying 017_budgets.sql
+[migrate] applying 018_organizations.sql
+[migrate] applying 019_data_lifecycle.sql
+[migrate] applying 020_feedback_learning.sql
+[migrate] applying 021_runtime_optimizer.sql
+[migrate] applying 021a_dedupe_live_approvals.sql
+[migrate] applying 022_execution_reliability.sql
+[migrate] applying 023_observability.sql
+[migrate] applying 024_cache_policy.sql
+[migrate] applying 025_platform_roles.sql
+[migrate] applying 026_mfa_lockout.sql
+[migrate] applying 027_platform_audit_log.sql
+[migrate] applying 028_platform_ai_policy.sql
+[migrate] applying 029_customer_accounts.sql
+[migrate] applying 030_admin_panel.sql
+[migrate] applying 031_admin_panel_enroll_gate.sql
+[migrate] done — 32 applied, 0 already up to date
+ ✓ tests/orchestration.test.ts > planner validation > rejects cycles 3ms
+ ✓ tests/orchestration.test.ts > planner validation > rejects unknown agents and dangling deps 1ms
+ ✓ tests/orchestration.test.ts > planner validation > requires a reply for direct mode and normalises mode 1ms
+ ✓ tests/orchestration.test.ts > chat + orchestration > answers simple messages directly and persists history 176ms
+ ✓ tests/orchestration.test.ts > chat + orchestration > routes a single-agent task to the right specialist and completes it 209ms
+ ✓ tests/orchestration.test.ts > chat + orchestration > runs a multi-agent plan with parallel steps, dependencies, artifacts and consolidation 301ms
+ ✓ tests/orchestration.test.ts > chat + orchestration > retries recoverable failures, then fails the task and allows a manual retry 5238ms
+ ✓ tests/orchestration.test.ts > approval enforcement > Level 4 external action waits for approval; rejection is honoured without execution 241ms
+ ✓ tests/orchestration.test.ts > approval enforcement > Level 3 modify action executes exactly once after approval 243ms
+ ✓ tests/orchestration.test.ts > approval enforcement > auto-approves Level 3 only when the workspace allows it; Level 4 never auto-approves 0ms
+ ✓ tests/orchestration.test.ts > approval enforcement > only the task owner or an admin may decide; other workspaces cannot see it 222ms
+ ✓ tests/orchestration.test.ts > approval enforcement > emergency stop pauses execution 198ms
+ ✓ tests/orchestration.test.ts > approval enforcement > cancel stops a task and expires its pending approvals 182ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 1: creating مشتري saves it, initialises its runtime with skills, shows it in the office and lets the orchestrator delegate to it 378ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 2 + 6: adding agents allocates workstations and expands the office (standard → large → multi-floor) 861ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 3: editing name, role and skills creates a new version used by future tasks; history stays intact 333ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 4: a deactivated agent gets no new work, finishes already-assigned work, and leaves the active office 287ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 5: archiving removes it from the office, keeps history, and restore brings the configuration back 293ms
+ ✓ tests/agent-management.test.ts > Agent Management — acceptance > Test 7: natural-language creation proposes a config without saving; after confirmation it becomes available for real tasks 249ms
+ ✓ tests/agent-management.test.ts > Agent Management — governance > rejects invalid and circular relationships 112ms
+ ✓ tests/agent-management.test.ts > Agent Management — governance > skills cannot grant tools; the risk ceiling and restricted categories are enforced on every call 97ms
+ ✓ tests/agent-management.test.ts > Agent Management — governance > agents cannot read another agent's private memory unless granted shared access 45ms
+ ✓ tests/agent-management.test.ts > Agent Management — governance > protects the orchestrator, active work and non-empty departments; deletion keeps history and never reuses the ID 256ms
+ ✓ tests/agent-management.test.ts > Agent Management — governance > duplicates as a draft that is not assignable until activated 118ms
+ ✓ tests/agent-management.test.ts > connection pool safety > many simultaneous first requests to a new workspace and parallel agent creation do not exhaust the pool 185ms
+ ✓ tests/multi-provider.test.ts > OpenAI adapter (local fake API) > translates the conversation, tools and usage, and records provider and routing reason 106ms
+ ✓ tests/multi-provider.test.ts > OpenAI adapter (local fake API) > sends structured output with strict mode only when the schema is strict-compatible 54ms
+ ✓ tests/multi-provider.test.ts > OpenAI adapter (local fake API) > maps a quota error to a clear account error without retrying on the same provider 57ms
+ ✓ tests/multi-provider.test.ts > OpenAI adapter (local fake API) > reports a refusal as model_refusal and does not shop it to another provider 54ms
+ ✓ tests/multi-provider.test.ts > OpenAI adapter (local fake API) > translates assistant text and tool results in order 0ms
+ ✓ tests/multi-provider.test.ts > Gemini adapter (local fake API) > translates function calls/responses, reduces schemas, and counts thinking tokens as output 56ms
+ ✓ tests/multi-provider.test.ts > Gemini adapter (local fake API) > requests JSON output with a reduced response schema 53ms
+ ✓ tests/multi-provider.test.ts > Gemini adapter (local fake API) > treats a rejected API key as an account error 50ms
+stderr | tests/multi-provider.test.ts > Provider failure contract > ends a hung call at the time limit and falls back to another approved provider
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Provider failure contract > ends a hung call at the time limit and falls back to another approved provider 1060ms
+stderr | tests/multi-provider.test.ts > Provider failure contract > treats a rate limit (429 without quota exhaustion) as retryable and falls back
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Provider failure contract > treats a rate limit (429 without quota exhaustion) as retryable and falls back 57ms
+stderr | tests/multi-provider.test.ts > Provider failure contract > treats a non-JSON success body as a provider fault, not a crash
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+stderr | tests/multi-provider.test.ts > Provider failure contract > never runs a tool call whose arguments are malformed
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+stderr | tests/multi-provider.test.ts > Provider failure contract > never runs a tool call whose arguments are malformed
+[llm] openai/gpt-5 unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Provider failure contract > treats a non-JSON success body as a provider fault, not a crash 57ms
+ ✓ tests/multi-provider.test.ts > Provider failure contract > never runs a tool call whose arguments are malformed 61ms
+stderr | tests/multi-provider.test.ts > Provider failure contract > never puts the API key in a recorded or returned error
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Provider failure contract > rejects malformed structured output with a clear error 65ms
+ ✓ tests/multi-provider.test.ts > Provider failure contract > never puts the API key in a recorded or returned error 53ms
+stderr | tests/multi-provider.test.ts > Router policy > never falls back to a provider that is not approved
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+stderr | tests/multi-provider.test.ts > Router policy > never falls back to a provider that is not approved
+[llm] openai/gpt-5 unavailable, trying the next approved candidate
+
+stderr | tests/multi-provider.test.ts > Router policy > falls back across approved providers only when the policy allows it, and records the origin
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+stderr | tests/multi-provider.test.ts > Router policy > falls back across approved providers only when the policy allows it, and records the origin
+[llm] openai/gpt-5-mini unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Router policy > never falls back to a provider that is not approved 69ms
+ ✓ tests/multi-provider.test.ts > Router policy > falls back across approved providers only when the policy allows it, and records the origin 63ms
+ ✓ tests/multi-provider.test.ts > Router policy > routes by data classification ceiling and blocks when no provider may receive the data 62ms
+ ✓ tests/multi-provider.test.ts > Router policy > re-routes mid-task when an agent step reads more sensitive data 67ms
+ ✓ tests/multi-provider.test.ts > Router policy > enforces an agent's pinned provider and refuses when the workspace policy forbids it 57ms
+ ✓ tests/multi-provider.test.ts > Router policy > orders by cost, or by evaluated quality, as the workspace chooses 52ms
+ ✓ tests/multi-provider.test.ts > Router policy > moves a model with repeated recent failures behind healthy alternatives 44ms
+stderr | tests/multi-provider.test.ts > Model evaluation harness > scores each approved provider on the synthetic dataset, without fallback, and feeds quality routing
+[llm] google/gemini-2.5-flash unavailable, trying the next approved candidate
+
+ ✓ tests/multi-provider.test.ts > Router policy > keeps the legacy default: Anthropic only 0ms
+ ✓ tests/multi-provider.test.ts > Model evaluation harness > scores each approved provider on the synthetic dataset, without fallback, and feeds quality routing 108ms
+ ✓ tests/multi-provider.test.ts > Model evaluation harness > refuses to evaluate a provider the workspace has not approved 47ms
+stderr | tests/step-lease-fencing.test.ts > A stale runner cannot overwrite task state set by a newer runner > waiting_approval set by the newer runner survives the stale runner's late result
+[engine] task 58cccc44-ba90-4cf4-9033-b23473fc8ca8: stopping, task lease lost
+
+ ✓ tests/step-lease-fencing.test.ts > A stale runner cannot overwrite task state set by a newer runner > waiting_approval set by the newer runner survives the stale runner's late result 288ms
+stderr | tests/step-lease-fencing.test.ts > A stale runner cannot overwrite task state set by a newer runner > paused set by the newer runner survives the stale runner's late result
+[engine] task 32094c01-90d6-4367-96a1-c7eaaa0306c5: stopping, task lease lost
+
+ ✓ tests/step-lease-fencing.test.ts > A stale runner cannot overwrite task state set by a newer runner > paused set by the newer runner survives the stale runner's late result 137ms
+ ✓ tests/step-lease-fencing.test.ts > Step-level side effects only follow a write that took effect > a stale step completion is neither saved nor announced 192ms
+ ✓ tests/step-lease-fencing.test.ts > Step-level side effects only follow a write that took effect > a stale approval request emits no waiting-approval event 176ms
+ ✓ tests/step-lease-fencing.test.ts > Step-level side effects only follow a write that took effect > a stale failure records no step failure, audit or event 198ms
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once
+[engine] task 5c8491a5-d52c-46a4-963b-acbd7a0d02fd lease renewal failed: connection terminated unexpectedly
+
+ ✓ tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > keeps ownership through a transient renewal error, recovers, and finalizes exactly once 821ms
+stderr | tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > does not finalize while ownership is unconfirmed; a later runner finalizes once
+[engine] task 552e63c4-de33-4460-ae75-10ecc4cece62: stopping, task lease unconfirmed
+
+ ✓ tests/step-lease-fencing.test.ts > Heartbeat failure and recovery > does not finalize while ownership is unconfirmed; a later runner finalizes once 185ms
+ ✓ tests/office.test.ts > Nexus Office — real activity integration > A/B/C: assigning a task to باحث delegates, works, and returns a real result message to راشد 329ms
+ ✓ tests/office.test.ts > Nexus Office — real activity integration > D/E/F/G: a research → meeting → writing task runs a real meeting and persists transcript, decisions and action items 442ms
+ ✓ tests/office.test.ts > Nexus Office — real activity integration > shows waiting for approval and waiting for another agent, and paused agents 260ms
+ ✓ tests/office.test.ts > Nexus Office — real activity integration > rejects invalid meetings and direct assignment to unknown agents 106ms
+ ✓ tests/office.test.ts > Nexus Office — real activity integration > keeps workspaces isolated 511ms
+ ✓ tests/signup-race.test.ts > Concurrent sign-ups > never grant platform access (the admin panel has its own sign-in); duplicate emails conflict cleanly 500ms
+ ✓ tests/mfa.test.ts > TOTP > matches the RFC 6238 SHA-1 test vectors (last 6 digits) 2ms
+ ✓ tests/mfa.test.ts > TOTP > base32 round-trips and accepts one step of clock drift either side, not more 1ms
+ ✓ tests/mfa.test.ts > Enrollment > needs the password, is inactive until confirmed, and refuses a wrong code 174ms
+ ✓ tests/mfa.test.ts > Enrollment > confirming turns it on, gives 10 recovery codes, verifies this session and signs out the others 181ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > a valid code completes sign-in with an MFA-verified session 112ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > a code cannot be replayed, and an older step than the last accepted one is refused 113ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > the challenge is single-use and stops accepting codes after the attempt limit 138ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > an expired challenge is refused 132ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > a recovery code works once (with or without the dash, any case) 139ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > regenerating recovery codes invalidates the old ones 144ms
+ ✓ tests/mfa.test.ts > Sign-in challenge > wrong codes count towards the email's lockout 146ms
+ ✓ tests/mfa.test.ts > Lockout > locks after the limit, for existing and unknown emails alike, and a success clears it 77ms
+ ✓ tests/mfa.test.ts > Lockout > the lock expires, and failures older than the window no longer count 16ms
+ ✓ tests/mfa.test.ts > Lockout > concurrent failures lock exactly once 13ms
+ ✓ tests/mfa.test.ts > Turning MFA off > customer sessions keep the normal lifetime; a customer can turn MFA off with password and code 224ms
+ ✓ tests/mfa.test.ts > Review fixes > a locked email cannot finish sign-in, even with a challenge opened before the lock 116ms
+ ✓ tests/mfa.test.ts > Review fixes (sessions and housekeeping) > stale failure rows are pruned; active locks are kept 14ms
+ ✓ tests/workflows.test.ts > workflow definitions > rejects unknown agents, loops, orphan reviews, undeclared inputs and duplicate keys 175ms
+ ✓ tests/workflows.test.ts > workflow definitions > templates resolve to the workspace's own agents 100ms
+ ✓ tests/workflows.test.ts > running workflows > multiple agents complete the workflow, pause at human review, and finish once approved 437ms
+ ✓ tests/workflows.test.ts > running workflows > a rejected review stops the workflow with the reviewer's reason 350ms
+ ✓ tests/workflows.test.ts > running workflows > versions every change; drafts are admin-only; members run published workflows; archived cannot run 275ms
+ ✓ tests/workflows.test.ts > running workflows > a schedule can run a published workflow with fixed inputs 142ms
+ ✓ tests/workflows.test.ts > running workflows > agents can never be given or call the internal review tool 99ms
+ ✓ tests/integrations.test.ts > OAuth authorization > builds a Google consent URL with state, PKCE S256, least-privilege scopes and offline access 69ms
+ ✓ tests/integrations.test.ts > OAuth authorization > builds a Microsoft consent URL on the configured tenant with offline_access and Graph scopes 66ms
+ ✓ tests/integrations.test.ts > OAuth authorization > refuses to start when the provider is not configured 65ms
+ ✓ tests/integrations.test.ts > OAuth authorization > rejects states from another user, another workspace, expired or reused 116ms
+ ✓ tests/integrations.test.ts > OAuth authorization > exchanges the code with the PKCE verifier and stores tokens encrypted at rest 59ms
+ ✓ tests/integrations.test.ts > OAuth authorization > refuses a connection without a refresh token rather than storing a short-lived one 64ms
+ ✓ tests/integrations.test.ts > token refresh > refreshes once on 401 and retries with the new token 61ms
+ ✓ tests/integrations.test.ts > token refresh > performs a single refresh when concurrent requests find an expired token 104ms
+ ✓ tests/integrations.test.ts > token refresh > marks the integration as needing reconnection when refresh is rejected, without leaking tokens 65ms
+ ✓ tests/integrations.test.ts > send_email > encodes Arabic subject (RFC 2047) and body (UTF-8 base64) correctly 2ms
+ ✓ tests/integrations.test.ts > send_email > sends through Gmail with a base64url raw MIME message and a deterministic Message-ID 55ms
+ ✓ tests/integrations.test.ts > send_email > does not send twice when Gmail already has the message for this idempotency key 53ms
+ ✓ tests/integrations.test.ts > send_email > sends through Microsoft Graph when Outlook is the connected provider 53ms
+ ✓ tests/integrations.test.ts > executor enforcement for integration tools > blocks integration tools when the provider is not connected 53ms
+ ✓ tests/integrations.test.ts > executor enforcement for integration tools > send_email (Level 4) inside a task creates an approval bound to the exact recipients instead of sending 69ms
+ ✓ tests/integrations.test.ts > executor enforcement for integration tools > calendar_create_event rejects attendees before any approval is requested 63ms
+ ✓ tests/integrations.test.ts > executor enforcement for integration tools > runs a Level 1 read tool when connected, returning untrusted content as data 55ms
+ ✓ tests/integrations.test.ts > executor enforcement for integration tools > creates a Google event on the user's calendar without sending invitations, using an idempotent event id 88ms
+ ✓ tests/integrations.test.ts > disconnect and workspace isolation > disconnect revokes at Google and deletes stored tokens 51ms
+ ✓ tests/integrations.test.ts > disconnect and workspace isolation > never exposes one workspace's connection or artifacts to another 122ms
+ ✓ tests/integrations.test.ts > disconnect and workspace isolation > uploads a workspace artifact to Drive as multipart with an idempotency app property 63ms
+ ✓ tests/integrations.test.ts > catalogue and helpers > reports missing configuration by env var NAME only 52ms
+ ✓ tests/integrations.test.ts > catalogue and helpers > resolves wall-clock times in IANA zones to exact instants 2ms
+stderr | tests/checkpoint-fencing.test.ts > Checkpoint ownership > a stale runner cannot overwrite a newer runner's checkpoint, or save one after the takeover
+[engine] task 1f0fad74-4056-4677-b81a-09bd5d9cba23: stopping, task lease lost
+
+ ✓ tests/checkpoint-fencing.test.ts > Checkpoint ownership > a stale runner cannot overwrite a newer runner's checkpoint, or save one after the takeover 312ms
+ ✓ tests/checkpoint-fencing.test.ts > Checkpoint ownership > a normal runner saves checkpoints and executes tools 200ms
+stderr | tests/checkpoint-fencing.test.ts > No new tool call after the step is taken over > stops before the next tool of a round once ownership is lost
+[engine] task 063d1011-f9cc-4ee4-be1b-d0089647b5dc: stopping, task lease lost
+
+ ✓ tests/checkpoint-fencing.test.ts > No new tool call after the step is taken over > stops before the next tool of a round once ownership is lost 296ms
+stderr | tests/checkpoint-fencing.test.ts > No new tool call after the step is taken over > an approved non-repeatable action already in flight is not executed again by the newer runner
+[engine] task b0d33ae2-936f-41de-8840-cdc7aa6769f6: stopping, task lease lost
+
+ ✓ tests/checkpoint-fencing.test.ts > No new tool call after the step is taken over > an approved non-repeatable action already in flight is not executed again by the newer runner 322ms
+ ✓ tests/checkpoint-fencing.test.ts > No new tool call after the step is taken over > approval and approval-resume still work for a single runner 250ms
+stderr | tests/checkpoint-fencing.test.ts > Delegation ownership > a stale runner cannot announce a new delegation after the takeover
+[engine] task c6c4b2b0-5ca9-4b8f-9a70-a7f7f5bc7315: stopping, task lease lost
+
+ ✓ tests/checkpoint-fencing.test.ts > Delegation ownership > a stale runner cannot announce a new delegation after the takeover 204ms
+ ✓ tests/checkpoint-fencing.test.ts > Delegation ownership > an ownership-gated agent message is not persisted or announced for a step the sender does not hold 78ms
+ ✓ tests/organizations.test.ts > Organizations: access resolution > gives organization admins workspace admin (not owner) on the organization's workspaces only 141ms
+ ✓ tests/organizations.test.ts > Organizations: access resolution > gives organization members (not admins) no workspace access, and outsiders nothing 226ms
+ ✓ tests/organizations.test.ts > Organizations: access resolution > keeps organizations isolated from each other 210ms
+ ✓ tests/organizations.test.ts > Organizations: access resolution > revokes derived access as soon as the admin is removed or the workspace is detached 126ms
+ ✓ tests/organizations.test.ts > Organizations: access resolution > keeps a direct higher role when someone is also an organization admin 115ms
+ ✓ tests/organizations.test.ts > Organizations: workspace ownership rules > only the workspace owner can move a workspace in, and not out of another organization 226ms
+ ✓ tests/organizations.test.ts > Organizations: workspace ownership rules > refuses to delete an organization that still owns workspaces 101ms
+ ✓ tests/organizations.test.ts > Organizations: roles and audit > lets only owners manage owners and protects the last owner 166ms
+ ✓ tests/organizations.test.ts > Organizations: roles and audit > shows counts and spend in the overview (not workspace content) and audits every change 108ms
+ ✓ tests/organizations.test.ts > Organizations: roles and audit > lets any member leave, except the last owner 159ms
+ ✓ tests/task-lease-fencing.test.ts > Task lease fencing > keeps the lease during a long consolidation; a second runner cannot finalize meanwhile 685ms
+stderr | tests/task-lease-fencing.test.ts > Task lease fencing > a stale runner cannot overwrite a newer runner's completion or add a second final message
+[engine] task 84433687-4927-4cb7-b5b1-2a154fce4296: stopping, task lease lost
+
+ ✓ tests/task-lease-fencing.test.ts > Task lease fencing > a stale runner cannot overwrite a newer runner's completion or add a second final message 197ms
+stderr | tests/task-lease-fencing.test.ts > Task lease fencing > a stale runner cannot mark the task failed after another runner completed it
+[engine] task 3bc972cb-13b1-48cd-8f26-8a327aa99d00 runner error: provider rejected the request
+
+ ✓ tests/task-lease-fencing.test.ts > Task lease fencing > a stale runner cannot mark the task failed after another runner completed it 197ms
+stderr | tests/task-lease-fencing.test.ts > Task lease fencing > a heartbeat database error prevents finalization; a later runner completes the task once
+[engine] task ca946e27-f7a2-4106-96d0-92dcff64b4f4: stopping, task lease unconfirmed
+
+ ✓ tests/task-lease-fencing.test.ts > Task lease fencing > a heartbeat database error prevents finalization; a later runner completes the task once 206ms
+ ✓ tests/task-lease-fencing.test.ts > Task lease fencing > pause and cancellation still finalize normally under the fence 140ms
+ ✓ tests/optimizer.test.ts > Tier policy (pure) > uses a cheaper tier only once its measured success matches the configured tier 3ms
+ ✓ tests/optimizer.test.ts > Tier policy (pure) > explores a cheaper tier for a small, deterministic share of steps while evidence is missing 4ms
+ ✓ tests/optimizer.test.ts > Tier policy (pure) > escalates a retry after a quality failure, above the configured tier if needed 0ms
+ ✓ tests/optimizer.test.ts > Tier policy (pure) > respects off, observe and pinned models 0ms
+ ✓ tests/optimizer.test.ts > Tier policy (pure) > computes a conservative confidence floor 0ms
+ ✓ tests/optimizer.test.ts > Context compaction > trims old tool results once the history is large, keeps recent rounds and pairing intact, and is idempotent 1ms
+ ✓ tests/optimizer.test.ts > Context compaction > leaves small histories alone 0ms
+ ✓ tests/optimizer.test.ts > Learning from real runs > runs a cheaper tier once it has proven itself, records the outcome, and learns from a 'needs work' rating 299ms
+ ✓ tests/optimizer.test.ts > Learning from real runs > stops using a cheaper tier when its results drop, and logs the reversal 219ms
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+stderr | tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off
+[optimizer] observation failed insert or update on table "optimizer_observations" violates foreign key constraint "optimizer_observations_step_id_fkey"
+
+ ✓ tests/optimizer.test.ts > Learning from real runs > keeps the configured tier when the workspace turns the optimizer off 276ms
+ ✓ tests/optimizer.test.ts > Reusing identical decisions > serves an identical plan from the workspace cache instead of calling the model, and never across workspaces 334ms
+ ✓ tests/optimizer.test.ts > Reusing identical decisions > reports savings and the learned policy 94ms
+ ✓ tests/onboarding-store.test.ts > onboarding → blueprint → approved workforce > refuses a proposal before the company form is filled, and saving the form prepares one 45ms
+ ✓ tests/onboarding-store.test.ts > onboarding → blueprint → approved workforce > generates, edits (hash-checked), approves exactly what was reviewed, and builds the workforce 714ms
+ ✓ tests/onboarding-store.test.ts > onboarding → blueprint → approved workforce > a second blueprint replaces agents from the first one, but never the customer's own 386ms
+ ✓ tests/onboarding-store.test.ts > onboarding → blueprint → approved workforce > a rejected proposal can be revised 16ms
+ ✓ tests/onboarding-store.test.ts > onboarding governance > only owners/admins can answer, propose, edit or approve; other tenants cannot touch a blueprint 195ms
+ ✓ tests/skills.test.ts > skill contracts > validates required fields, allowed values, list sizes and item types 2ms
+ ✓ tests/skills.test.ts > skill contracts > produces a strict structured-output schema 0ms
+ ✓ tests/skills.test.ts > skill contracts > rejects unknown tools, internal tools and test inputs that break the input contract 4ms
+ ✓ tests/skills.test.ts > test-before-publish and versioning > a draft cannot be published until all its tests pass; agents keep using the published version 227ms
+ ✓ tests/skills.test.ts > test-before-publish and versioning > a test whose output breaks the contract blocks publishing and names the test 114ms
+ ✓ tests/skills.test.ts > test-before-publish and versioning > built-in skills are published, platform-tested and read-only 130ms
+ ✓ tests/skills.test.ts > agents executing skills > an agent uses its skill during a task; the run is recorded with metrics; permissions are enforced per run 319ms
+ ✓ tests/skills.test.ts > agents executing skills > a skill that needs Restricted clearance is blocked for agents without it 144ms
+ ✓ tests/skills.test.ts > agents executing skills > only admins design, test and publish; other tenants cannot see a workspace skill 208ms
+ ✓ tests/approval-lifecycle.test.ts > Approval binding > executes exactly the approved parameters, once, and never a changed or rejected action 197ms
+ ✓ tests/approval-lifecycle.test.ts > Approval binding > cannot be decided from another workspace 109ms
+ ✓ tests/approval-lifecycle.test.ts > Approval binding > never executes an expired approval 64ms
+ ✓ tests/approval-lifecycle.test.ts > Races > creates one approval for simultaneous identical requests 69ms
+ ✓ tests/approval-lifecycle.test.ts > Races > executes an approved action once even when several workers try at the same time 65ms
+ ✓ tests/approval-lifecycle.test.ts > Uncertain outcomes and recovery > records an unknown outcome on timeout and never repeats a non-repeatable action automatically 279ms
+ ✓ tests/approval-lifecycle.test.ts > Uncertain outcomes and recovery > releases the approval for a retry when the provider definitely rejected the call 82ms
+ ✓ tests/approval-lifecycle.test.ts > Uncertain outcomes and recovery > treats a provider 5xx as uncertain 72ms
+ ✓ tests/approval-lifecycle.test.ts > Uncertain outcomes and recovery > after a worker crash: asks a person again for a non-repeatable action, and safely retries a deduplicated one 146ms
+ ✓ tests/approval-lifecycle.test.ts > Uncertain outcomes and recovery > does not run an action another worker is executing right now 66ms
+ ✓ tests/schedules.test.ts > schedule timing > computes runs in Riyadh time (UTC+3) 17ms
+ ✓ tests/schedules.test.ts > schedule timing > workdays follow the Gulf week (Sunday–Thursday) 1ms
+ ✓ tests/schedules.test.ts > schedule timing > weekly and monthly 1ms
+ ✓ tests/schedules.test.ts > schedule timing > handles daylight saving in other zones 1ms
+ ✓ tests/schedules.test.ts > scheduled tasks > validates input and rejects unknown timezones 69ms
+ ✓ tests/schedules.test.ts > scheduled tasks > runs a due schedule exactly once as its creator, then waits for the next slot 555ms
+ ✓ tests/schedules.test.ts > scheduled tasks > disabled schedules do not run; run-now works without changing the timing 182ms
+ ✓ tests/schedules.test.ts > scheduled tasks > pauses itself when its creator loses permission 108ms
+ ✓ tests/schedules.test.ts > scheduled tasks > enforces roles and tenant isolation 196ms
+ ✓ tests/security.test.ts > crypto & secrets > encrypts with AES-GCM and detects tampering 3ms
+ ✓ tests/security.test.ts > crypto & secrets > redacts credentials 2ms
+ ✓ tests/security.test.ts > crypto & secrets > canonical JSON is key-order independent 1ms
+ ✓ tests/security.test.ts > SSRF protection > classifies private addresses 7ms
+ ✓ tests/security.test.ts > SSRF protection > rejects dangerous URLs 2ms
+ ✓ tests/security.test.ts > SSRF protection > strips scripts from HTML 1ms
+ ✓ tests/security.test.ts > prompt-injection defence > content cannot close the untrusted block 2ms
+ ✓ tests/security.test.ts > prompt-injection defence > flags common injection phrasing 1ms
+ ✓ tests/security.test.ts > authentication > hashes and verifies passwords; enforces policy 161ms
+ ✓ tests/security.test.ts > authentication > sessions are stored hashed and expire 114ms
+ ✓ tests/security.test.ts > authentication > membership checks isolate workspaces 120ms
+ ✓ tests/security.test.ts > rate limiting > blocks after the limit within a window 4ms
+ ✓ tests/security.test.ts > tool permission enforcement > blocks tools not on the agent's allow-list 60ms
+ ✓ tests/security.test.ts > tool permission enforcement > validates input and returns actionable errors 51ms
+ ✓ tests/security.test.ts > tool permission enforcement > refuses approval-gated tools outside a task 46ms
+ ✓ tests/security.test.ts > tool permission enforcement > respects workspace-disabled tools and emergency stop 61ms
+ ✓ tests/security.test.ts > tool permission enforcement > level-2 tools run automatically and stay inside the workspace 121ms
+ ✓ tests/security.test.ts > tool permission enforcement > exposes JSON schemas to the model with risk levels 1ms
+ ✓ tests/security.test.ts > memory > rejects secrets and respects user scope 114ms
+ ✓ tests/security.test.ts > agent versioning > workspace customisation creates versions without affecting other workspaces 309ms
+ ✓ tests/platform-ai-policy.test.ts > Policy rules > matches blocked models exactly or by a trailing-* prefix, case-insensitively 11ms
+ ✓ tests/platform-ai-policy.test.ts > Policy rules > validates changes, refuses disabling every provider, and audits with before/after and reason 66ms
+ ✓ tests/platform-ai-policy.test.ts > Enforcement > the router never uses a provider disabled for the platform, whatever the workspace approved 123ms
+ ✓ tests/platform-ai-policy.test.ts > Enforcement > a blocked model is skipped for the provider's next tier; a pin to it is refused; all blocked excludes the provider 114ms
+ ✓ tests/platform-ai-policy.test.ts > Enforcement > the workspace's saved policy is not rewritten 101ms
+ ✓ tests/platform-ai-policy.test.ts > Enforcement > a cached answer from a provider or model withdrawn by the platform is not served 119ms
+ ✓ tests/platform-ai-policy.test.ts > Enforcement > evaluation and web search respect the platform policy 129ms
+ ✓ tests/platform-ai-policy.test.ts > Tool switch > turns a tool off for every workspace and back on, audited; unknown tools are reported 90ms
+ ✓ tests/platform-ai-policy.test.ts > Tool switch > the policy cache is refreshed on change 52ms
+ ✓ tests/platform-ai-policy.test.ts > Registry view > counts workspaces that turned a tool off, ignoring malformed settings 107ms
+ ✓ tests/platform-ai-policy.test.ts > Robustness > never fails open: a read error keeps the last known policy 48ms
+ ✓ tests/platform-ai-policy.test.ts > Robustness > recreates the policy row if it is missing 44ms
+ ✓ tests/classification.test.ts > classification helpers > orders levels and inherits the highest 2ms
+ ✓ tests/classification.test.ts > agents only see data within their clearance > search, listings and reads are filtered or blocked by clearance; blocks are audited 176ms
+ ✓ tests/classification.test.ts > agents only see data within their clearance > only admins can lower a file's classification 123ms
+ ✓ tests/classification.test.ts > classification flows through collaboration > outputs inherit what was read; a hand-off above the recipient's clearance is blocked and recorded 543ms
+ ✓ tests/classification.test.ts > memory classification > agents only recall memory within clearance; restricted data never enters agent memory; proposals inherit the step's level 152ms
+ ✓ tests/platform-accounts.test.ts > State resolution > defaults to active; a workspace follows its organization, or its own state when it has none 199ms
+ ✓ tests/platform-accounts.test.ts > State resolution > validates: trial needs an end date; unknown customers and organization workspaces as standalone are refused 121ms
+ ✓ tests/platform-accounts.test.ts > Suspension > pauses running work across all the customer's workspaces and records the change 235ms
+ ✓ tests/platform-accounts.test.ts > Suspension > blocks new tasks, AI calls, tools, resume and retry; nothing is deleted 134ms
+ ✓ tests/platform-accounts.test.ts > Suspension > schedules of a suspended account are skipped and keep their timing 68ms
+ ✓ tests/platform-accounts.test.ts > Suspension > trial and past-due change nothing; reactivation restores work 82ms
+ ✓ tests/platform-accounts.test.ts > External entry points > a workflow webhook for a suspended account is refused, records the reason and creates no task 151ms
+ ✓ tests/platform-accounts.test.ts > External entry points > an account-state read error is not treated as active (fails closed) 47ms
+ ✓ tests/platform-customers.test.ts > Customer list > lists organizations and unattached workspaces; an organization's workspaces are not separate customers 204ms
+ ✓ tests/platform-customers.test.ts > Customer list > counts workspaces, distinct members, tasks and last activity 118ms
+ ✓ tests/platform-customers.test.ts > Customer list > includes 30-day usage only when allowed, excluding older records 106ms
+ ✓ tests/platform-customers.test.ts > Customer list > searches by name or owner email (wildcards are literal) and pages 118ms
+ ✓ tests/platform-customers.test.ts > Customer detail > shows workspaces, people and integrations by provider and status, with usage only when allowed 103ms
+ ✓ tests/platform-customers.test.ts > Customer detail > never returns customer content: task text, conversations, messages, integration labels or tokens 158ms
+ ✓ tests/platform-customers.test.ts > Customer detail > an organization's workspace is not a standalone customer; unknown ids return null 144ms
+ ✓ tests/worker-lease.test.ts > Task runner lease > renews the lease while a step is running 637ms
+ ✓ tests/worker-lease.test.ts > Task runner lease > discards a late result from a runner whose lease was taken over 220ms
+stderr | tests/model-capabilities.test.ts > Capability registry > lets operators correct entries, and ignores a malformed override
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+
+ ✓ tests/model-capabilities.test.ts > Capability registry > records real support per model instead of assuming every model has every capability 7ms
+ ✓ tests/model-capabilities.test.ts > Capability registry > treats unknown support as unavailable when the capability is required 1ms
+ ✓ tests/model-capabilities.test.ts > Capability registry > lets operators correct entries, and ignores a malformed override 1ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > keeps existing routing when no capability is required 79ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > needsTools: skips models without tool support, including the preferred one, and records why 52ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > needsStructured: picks only structured-capable models 68ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > both requirements: only a model with both is eligible 53ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > uses another tier of the same provider when the tier's model lacks the capability 58ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > fallback candidates also respect capabilities 47ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > refuses clearly when no approved model can serve the request 53ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > refuses an agent pinned to a model that lacks the capability instead of silently switching 61ms
+ ✓ tests/model-capabilities.test.ts > Routing by capability > never routes tool or structured work to a model of unknown capability 102ms
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > explicit provider + model lacking tools → 422 model_capability_missing 58ms
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > model-only pin (legacy: Anthropic) lacking tools → 422, not a silent switch to another Claude tier 111ms
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > pinned model lacking structured output → 422 88ms
+stderr | tests/model-capabilities.test.ts > Capability override validation > rejects empty, whitespace-only and malformed prefixes, so they cannot grant capabilities to every model
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+
+stderr | tests/model-capabilities.test.ts > Capability override validation > malformed JSON leaves unknown models unknown and built-in entries intact
+[ai] NEXUS_MODEL_CAPABILITIES: ignored 1 invalid entry (see capabilities.ts for the format)
+
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > pinned model with every required capability is used as chosen 91ms
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > a model-only pin does not apply when Anthropic is not allowed for the request (unchanged behaviour) 45ms
+ ✓ tests/model-capabilities.test.ts > Explicit agent model pins are never substituted > without a pin, tier substitution still works 48ms
+ ✓ tests/model-capabilities.test.ts > Capability override validation > rejects empty, whitespace-only and malformed prefixes, so they cannot grant capabilities to every model 2ms
+ ✓ tests/model-capabilities.test.ts > Capability override validation > rejects invalid capability objects and keeps valid entries alongside them 0ms
+ ✓ tests/model-capabilities.test.ts > Capability override validation > malformed JSON leaves unknown models unknown and built-in entries intact 0ms
+ ✓ tests/model-capabilities.test.ts > Capability override validation > applies a valid model-specific override 0ms
+ ✓ tests/model-capabilities.test.ts > Capability override validation > a valid specific prefix overrides a broader built-in family rule (longest prefix wins) 0ms
+ ✓ tests/cron.test.ts > runCronJobs > all jobs succeed → ok / 200, results kept 4ms
+ ✓ tests/cron.test.ts > runCronJobs > a failing job does not stop later jobs; non-critical failure → partial / 200 2ms
+ ✓ tests/cron.test.ts > runCronJobs > a failing critical job → failed / 500, logged with the job name; secrets in errors are redacted 1ms
+ ✓ tests/cron.test.ts > GET /api/cron/tick > refuses without the secret 459ms
+ ✓ tests/cron.test.ts > GET /api/cron/tick > healthy run → 200 with every job listed as ok 366ms
+ ✓ tests/cron.test.ts > GET /api/cron/tick > a failing critical job → 500, listed, and the other jobs still ran 50ms
+ ✓ tests/escalation.test.ts > escalation to a person (ask_human) > the agent pauses with a question, the person answers, and the agent continues with the answer 497ms
+ ✓ tests/escalation.test.ts > escalation to a person (ask_human) > if the person declines, the agent continues on stated assumptions instead of asking again 320ms
+ ✓ tests/data-lifecycle.test.ts > Workspace export > classifies every workspace-scoped table as exported or deliberately excluded 20ms
+ ✓ tests/data-lifecycle.test.ts > Workspace export > exports the workspace's data with file contents, members and counts, and never its secrets 286ms
+ ✓ tests/data-lifecycle.test.ts > Workspace deletion > only the direct owner can schedule deletion, and only with the exact name 200ms
+ ✓ tests/data-lifecycle.test.ts > Workspace deletion > stops work during the grace period and restores the previous state when cancelled 73ms
+ ✓ tests/data-lifecycle.test.ts > Workspace deletion > purges the workspace after the grace period: all its data and request logs, nothing else 114ms
+ ✓ tests/data-lifecycle.test.ts > Retention > validates minimums (30 days; 365 for the audit log) 2ms
+ ✓ tests/data-lifecycle.test.ts > Retention > purges only finished tasks older than the limit, never running work 62ms
+ ✓ tests/budgets.test.ts > Budgets > validates the budget settings (time zone, alert range) and keeps sensible defaults 20ms
+ ✓ tests/budgets.test.ts > Budgets > alerts once at the threshold, then stops at the workspace monthly limit 93ms
+ ✓ tests/budgets.test.ts > Budgets > counts the daily limit per calendar day in the budget time zone, not a rolling 24 hours 79ms
+ ✓ tests/budgets.test.ts > Budgets > applies a department budget to every agent in the department, and only to them 173ms
+ ✓ tests/budgets.test.ts > Budgets > applies an agent budget to that agent only, on top of department and workspace budgets 135ms
+ ✓ tests/budgets.test.ts > Budgets > reports every budget with spend and state for the settings screen 130ms
+ ✓ tests/budgets.test.ts > Budgets > does not count another workspace's spend 95ms
+ ✓ tests/trace.test.ts > collaboration trace > records delegations, hand-offs with protocol fields, the review decision and step outcomes in order 596ms
+ ✓ tests/knowledge.test.ts > parsers > extracts PDF text per page 85ms
+ ✓ tests/knowledge.test.ts > parsers > extracts DOCX text including Arabic 75ms
+ ✓ tests/knowledge.test.ts > parsers > renders XLSX sheets as tables with sheet names and formula results 47ms
+ ✓ tests/knowledge.test.ts > parsers > reads PPTX slides in numeric order with speaker notes 3ms
+ ✓ tests/knowledge.test.ts > parsers > parses CSV with quotes, embedded delimiters and Arabic 1ms
+ ✓ tests/knowledge.test.ts > parsers > handles TXT, MD (with BOM) and JSON 0ms
+ ✓ tests/knowledge.test.ts > upload validation > accepts genuine files and assigns server-side MIME types 21ms
+ ✓ tests/knowledge.test.ts > upload validation > rejects HTML disguised as PDF and other magic-byte mismatches 7ms
+ ✓ tests/knowledge.test.ts > upload validation > rejects HTML/SVG content, executables, binary text and disallowed extensions 3ms
+ ✓ tests/knowledge.test.ts > upload validation > enforces the configured size limit 9ms
+ ✓ tests/knowledge.test.ts > upload validation > sanitizes filenames but keeps Arabic 1ms
+ ✓ tests/knowledge.test.ts > chunker > respects the token target and overlaps consecutive chunks 2ms
+ ✓ tests/knowledge.test.ts > chunker > uses the default ~700 token target 0ms
+ ✓ tests/knowledge.test.ts > chunker > splits oversized unbroken text and never exceeds the hard ceiling 1ms
+ ✓ tests/knowledge.test.ts > chunker > keeps section metadata and markdown headings 0ms
+ ✓ tests/knowledge.test.ts > chunker > splits Arabic sentences on Arabic punctuation and round-trips text 2ms
+ ✓ tests/knowledge.test.ts > ingestion and search > ingests a document end to end and search finds the right chunk 27ms
+ ✓ tests/knowledge.test.ts > ingestion and search > round-trips Arabic documents through ingestion and retrieval 39ms
+stderr | tests/knowledge.test.ts > ingestion and search > marks unreadable documents as failed with a safe message, and reprocess re-runs
+Warning: Indexing all PDF objects
+
+stderr | tests/knowledge.test.ts > ingestion and search > marks unreadable documents as failed with a safe message, and reprocess re-runs
+Warning: Indexing all PDF objects
+
+stderr | tests/knowledge.test.ts > ingestion and search > keeps chunks and marks ready with a warning when embeddings are unavailable
+[search] vector search unavailable: Semantic embeddings are not configured (VOYAGE_API_KEY); keyword search is used instead.
+
+ ✓ tests/knowledge.test.ts > ingestion and search > deduplicates identical uploads within a workspace but not across workspaces 17ms
+ ✓ tests/knowledge.test.ts > ingestion and search > marks unreadable documents as failed with a safe message, and reprocess re-runs 11ms
+ ✓ tests/knowledge.test.ts > ingestion and search > keeps chunks and marks ready with a warning when embeddings are unavailable 7ms
+ ✓ tests/knowledge.test.ts > ingestion and search > ingests spreadsheets, presentations and PDFs with location metadata 58ms
+ ✓ tests/knowledge.test.ts > ingestion and search > manages knowledge bases, moves files and scopes search to a base 32ms
+ ✓ tests/knowledge.test.ts > ingestion and search > enforces workspace isolation for search, read, move and delete 17ms
+ ✓ tests/auth-sessions.test.ts > Sessions > rejects expired sessions and unknown tokens 68ms
+ ✓ tests/auth-sessions.test.ts > Sessions > changing the password requires the current one and revokes every other session 415ms
+ ✓ tests/auth-sessions.test.ts > Sessions > signs out other devices but keeps the current one 60ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > reuses an answer within the same workspace, classification and policy 85ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > never shares entries between workspaces 124ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > does not reuse an answer across classification levels 91ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > stops serving an entry once the AI policy changes, and deletes it 70ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > does not let a pinned agent reuse another provider's answer 66ms
+ ✓ tests/cache-governance.test.ts > Cache identity and validation (end to end through chat) > never caches calls with an unrecognised classification label 54ms
+ ✓ tests/cache-governance.test.ts > Stored metadata > bypasses and deletes entries with missing or stale classification/policy metadata 54ms
+ ✓ tests/cache-governance.test.ts > Stored metadata > explains each rejection 1ms
+ ✓ tests/cache-governance.test.ts > Stored metadata > keeps the existing expiry behaviour 50ms
+ ✓ tests/hubspot-connector.test.ts > API-key connector: HubSpot > verifies the token before storing it, encrypts it at rest, and never exposes it 120ms
+ ✓ tests/hubspot-connector.test.ts > API-key connector: HubSpot > searches contacts with the stored token and labels CRM data Confidential and untrusted 115ms
+ ✓ tests/hubspot-connector.test.ts > API-key connector: HubSpot > gates CRM writes behind approval and de-duplicates by email 80ms
+ ✓ tests/hubspot-connector.test.ts > API-key connector: HubSpot > marks the connection for reconnection when HubSpot rejects the stored token 69ms
+ ✓ tests/hubspot-connector.test.ts > API-key connector: HubSpot > blocks CRM access for agents cleared only for Internal data 57ms
+ ✓ tests/hubspot-connector.test.ts > Per-agent integration access > allows only listed integrations, including alternatives like google|microsoft 0ms
+ ✓ tests/hubspot-connector.test.ts > Per-agent integration access > blocks a tool call when the agent may not use that integration, and audits it 54ms
+ ✓ tests/hubspot-connector.test.ts > Per-agent integration access > removes disallowed integration tools when an agent is compiled 4ms
+ ✓ tests/hubspot-connector.test.ts > Connection health monitoring > re-checks connections, records the check time, and flags a revoked token 65ms
+ ✓ tests/triggers.test.ts > workflow webhook triggers > only the right secret starts the published workflow; external values arrive as untrusted data 334ms
+ ✓ tests/triggers.test.ts > workflow webhook triggers > runs as the trigger's creator and stops when they lose permission; admin-only; tenant-scoped 330ms
+ ✓ tests/learning.test.ts > Feedback and lessons > turns a correction into a proposed lesson for that agent, inert until approved 103ms
+ ✓ tests/learning.test.ts > Feedback and lessons > updates one person's feedback instead of duplicating it, and only admins can apply a lesson immediately 138ms
+ ✓ tests/learning.test.ts > Feedback and lessons > refuses feedback on unfinished results and on other workspaces' tasks 114ms
+ ✓ tests/learning.test.ts > Agent quality and insights > reports success rate, ratings and corrections per agent, and flags recurring problems 88ms
+ ✓ tests/learning.test.ts > Central learning consent > is off by default, owner-only, scoped, withdrawable, recorded with history, and transmits nothing 58ms
+ ✓ tests/admin-panel.test.ts > Configuration and paths > stays closed unless username, a strong password and the encryption key are all set 15ms
+ ✓ tests/admin-panel.test.ts > Configuration and paths > recognises the panel's pages and nothing else 2ms
+ ✓ tests/admin-panel.test.ts > Configuration and paths > compares credentials exactly (username trimmed) 3ms
+ ✓ tests/admin-panel.test.ts > Sign-in > wrong credentials are refused and audited; five from one address lock that address only 43ms
+ ✓ tests/admin-panel.test.ts > Sign-in > a correct sign-in opens a session that has not passed the second factor; it ends when the password changes 12ms
+ ✓ tests/admin-panel.test.ts > Sign-in > nothing works when the panel is not configured 1ms
+ ✓ tests/admin-panel.test.ts > Second factor > set-up returns a scannable QR code and the key; a wrong code is refused; confirming turns it on and ends other sessions 73ms
+ ✓ tests/admin-panel.test.ts > Second factor > every later sign-in needs a code; codes cannot be replayed; recovery codes work once 70ms
+ ✓ tests/admin-panel.test.ts > Second factor > wrong codes count towards the address lock, and the lock ends that session 53ms
+ ✓ tests/admin-panel.test.ts > Second factor > new recovery codes need a current code; a reset needs a code and sends every session back to set-up 57ms
+ ✓ tests/admin-panel.test.ts > Second factor > the command line can reset the second factor and end every session (lost phone) 39ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > needs the setup code from the deployment; the password alone cannot claim the panel 25ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > enrollment cannot be bypassed: enabling without having passed the setup code is refused, even with a valid TOTP 26ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > is closed when no setup code is configured (or it is too short) 5ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > wrong setup codes count towards the address lock, are audited, and the lock ends the session 21ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > after a command-line reset (lost phone) the next enrollment needs the setup code again 22ms
+ ✓ tests/admin-panel.test.ts > Initial enrollment (claiming the second factor) > recovery codes are stored hashed and are single-use; a recovery code cannot enroll 19ms
+ ✓ tests/admin-panel.test.ts > Audit trail > panel actions are recorded under the panel's label and the chain stays intact 74ms
+ ✓ tests/invitations.test.ts > workspace invitations > nobody joins until they accept with the invited email; links are single-use 229ms
+ ✓ tests/invitations.test.ts > workspace invitations > does not reveal whether an email has an account; refuses current members 126ms
+ ✓ tests/invitations.test.ts > workspace invitations > revoked, replaced and expired links cannot be used 185ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > sends a well-formed request and parses tool calls while preserving thinking blocks 117ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > uses structured outputs for JSON and maps tiers to effort 55ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > surfaces refusals as a clear error 62ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > web search uses Claude's server tool and collects cited sources 74ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > an exhausted credit balance becomes a clear, non-retryable error (no fallback, no retries) 56ms
+ ✓ tests/claude-provider.test.ts > Claude provider (real SDK path, local fake API) > without a Voyage key, embeddings are reported unavailable (keyword search is used) 57ms
+ ✓ tests/meeting-convene.test.ts > Convened meetings (office 'Convene a meeting' / 'Invite to meeting') > runs to completion with transcript, decisions and action items 305ms
+ ✓ tests/platform-health.test.ts > Configuration presence > reports booleans only, never values 2ms
+ ✓ tests/platform-health.test.ts > Platform health > counts the queue, stalled tasks and their customers across all workspaces 134ms
+ ✓ tests/platform-health.test.ts > Platform health > groups server errors of the last 24 hours with the number of customers affected 118ms
+ ✓ tests/platform-health.test.ts > Platform health > includes encryption status only when allowed, and never a secret value 13ms
+ ✓ tests/platform-health.test.ts > Platform health > reports 24-hour activity 58ms
+ ✓ tests/memory-permissions.test.ts > Memory permissions > lets only admins approve proposed memories (agent lessons included) 148ms
+ ✓ tests/memory-permissions.test.ts > Memory permissions > lets members change only what they created; admins can manage everything 165ms
+ ✓ tests/platform-audit.test.ts > Recording > secrets in metadata are redacted 20ms
+ ✓ tests/platform-audit.test.ts > Immutability and integrity > UPDATE, DELETE and TRUNCATE are rejected by the database 15ms
+ ✓ tests/platform-audit.test.ts > Immutability and integrity > the hash chain verifies, and detects edited, deleted and forged entries even with the triggers bypassed 33ms
+ ✓ tests/platform-audit.test.ts > Immutability and integrity > concurrent appends keep a single valid chain 41ms
+ ✓ tests/platform-audit.test.ts > Security events > customers' MFA and lockouts do not go to the platform log 142ms
+ ✓ tests/platform-audit.test.ts > Security events > lists newest first with paging and filters 8ms
+ ✓ tests/key-rotation.test.ts > Versioned encryption > writes v2 ciphertexts tagged with a key id that is a fingerprint, not the key 4ms
+ ✓ tests/key-rotation.test.ts > Versioned encryption > still reads legacy v1 values, and values under a previous key after rotation 2ms
+ ✓ tests/key-rotation.test.ts > Versioned encryption > rejects tampered ciphertexts 1ms
+ ✓ tests/key-rotation.test.ts > Re-encryption > moves every readable value to the current key in batches, leaves unreadable ones untouched, and keeps integrations working 100ms
+ ✓ tests/key-rotation.test.ts > Re-encryption > covers every column that stores ciphertexts 161ms
+stderr | tests/observability.test.ts > Request correlation ids > returns an id on every response, stores it with the log, and hides internal error details
+{"level":"error","msg":"api.unhandled_error","requestId":"c5e06944-7481-4206-b73f-b3c964639c6c","error":"db [REDACTED] failed"}
+
+ ✓ tests/observability.test.ts > Request correlation ids > returns an id on every response, stores it with the log, and hides internal error details 22ms
+ ✓ tests/observability.test.ts > Reliability metrics > counts approvals, unknown outcomes, recoveries and provider usage for one workspace only 126ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > accepts a body exactly at the limit and refuses one byte more 13ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > counts UTF-8 bytes, not characters 2ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > enforces the limit without Content-Length and stops reading early 1ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > does not trust an understated Content-Length 1ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > refuses an oversized declared Content-Length before reading 2ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > rejects a malformed Content-Length 1ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > treats an empty body as {} and malformed JSON as a SyntaxError 1ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > decodes invalid and truncated UTF-8 exactly like Request.text() 1ms
+ ✓ tests/request-body.test.ts > readBodyText / readJson byte limits > turns a stream failure into a 400, not a crash 1ms
+ ✓ tests/request-body.test.ts > Through the route wrapper (standard error format) > returns 413 payload_too_large, 400 for malformed JSON, and 200 within the limit 8ms
+ ✓ tests/request-body.test.ts > Byte buffer bound > never allocates beyond the cap, preserves byte order while growing, and refuses to pass the cap 3ms
+ ✓ tests/request-body.test.ts > Byte buffer bound > reassembles many small chunks and handles an overstated Content-Length 4ms
+ ✓ tests/request-body.test.ts > Allocation is driven by received bytes, not Content-Length > an overstated but valid Content-Length does not trigger a large initial allocation 1ms
+ ✓ tests/request-body.test.ts > Allocation is driven by received bytes, not Content-Length > grows only as bytes arrive and never beyond the limit 3ms
+ ✓ tests/request-body.test.ts > Allocation is driven by received bytes, not Content-Length > a growth step keeps old < new ≤ cap, so the old/new overlap stays below 2 × cap 0ms
+ ✓ tests/db-ssl.test.ts > normalizeSslMode > spells out verify-full for the modes pg already treats as verify-full 2ms
+ ✓ tests/db-ssl.test.ts > normalizeSslMode > leaves other modes, libpq-compat URLs and URLs without sslmode unchanged 0ms
+ ✓ tests/db-ssl.test.ts > normalizeSslMode > produces a string pg parses without the SSL warning 24ms
+ ✓ tests/onboarding-engine.test.ts > onboarding questionnaire (conditional questions) > asks recruitment, support and proposals only of companies they apply to 3ms
+ ✓ tests/onboarding-engine.test.ts > onboarding questionnaire (conditional questions) > only asks team size of companies with 10+ employees and drops hidden answers 1ms
+ ✓ tests/onboarding-engine.test.ts > onboarding questionnaire (conditional questions) > requires an answer for every function the company was asked about 1ms
+ ✓ tests/onboarding-engine.test.ts > onboarding questionnaire (conditional questions) > filters tasks to the company's active functions 0ms
+ ✓ tests/onboarding-engine.test.ts > Company Operating Profile > separates provided facts from inferences and confirmations 1ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > recommends agents only from stated demand, each with an explanation and basis 1ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > never invents departments: not_needed and outsourced functions get none; missing ones are filled 0ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > is honest about integrations: only systems with a working connector are 'available' 0ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > applies least privilege: no external-send tools, risk never above the role, approvals bound to answers 2ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > gives connected-system read tools only to roles that use them 0ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > builds reporting lines without cycles and proposes only workflows backed by answers 1ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > ties outcomes to stated priorities and flags uncovered ones 0ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > is deterministic 3ms
+ ✓ tests/onboarding-engine.test.ts > Workforce Blueprint > records free-text input without mapping it automatically 1ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > remove/add agents, rename departments, and change the hash 3ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > a duplicate role becomes a new agent instead of reusing the starter agent twice 1ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > can lower but never raise an agent's risk ceiling 1ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > rejecting an integration removes its tools; unsupported systems cannot be accepted; platform rules stay on 1ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > relaxing the modify-records approval is explicit and reflected in workspace settings 0ms
+ ✓ tests/onboarding-engine.test.ts > customer edits > removing a department removes its agents 1ms
+ ✓ tests/onboarding-engine.test.ts > 3-step sign-up form > expands only what the customer said: functions they asked help with, email systems, nothing invented 1ms
+ ✓ tests/onboarding-engine.test.ts > 3-step sign-up form > produces a blueprint whose explanations quote the chosen help areas 1ms
+ ✓ tests/onboarding-engine.test.ts > 3-step sign-up form > hiring maps to recruitment for recruitment firms and to HR otherwise 2ms
+ ✓ tests/settings-parse.test.ts > parseSettings > keeps valid fields when one stored field is invalid 6ms
+ ✓ tests/settings-parse.test.ts > parseSettings > valid, empty and non-object input behave as before 1ms
+ ✓ tests/public-errors.test.ts > publicError > turns raw provider JSON into an actionable message and keeps the detail for audit only 3ms
+ ✓ tests/public-errors.test.ts > publicError > keeps human platform messages (budget) and maps account errors by their text 2ms
+ ✓ tests/public-errors.test.ts > display > hides technical text stored before the mapping existed, and translates by code 1ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes openai 3ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes anthropic 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes google 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes github 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes aws 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes stripe 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes slack 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes jwt 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes hubspot 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes dburl 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes mongo 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes bearer 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes keyvalue 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes password 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > removes privkey 0ms
+ ✓ tests/redaction.test.ts > redactSecrets > keeps normal business text 0ms
+stderr | tests/rate-limit.test.ts > rate limit scale > is ignored in production
+[rate-limit] NEXUS_RATE_LIMIT_SCALE is ignored in production
+
+ ✓ tests/rate-limit.test.ts > rate limit scale > applies in development, tests and explicit test deployments 2ms
+ ✓ tests/rate-limit.test.ts > rate limit scale > is ignored in production 1ms
+ ✓ tests/rate-limit.test.ts > rate limit scale > never lowers limits 0ms
+ ✓ tests/i18n-plurals.test.ts > plurals > uses the right Arabic and English forms 3ms
+ ✓ tests/i18n-plurals.test.ts > plurals > falls back to the plain translation when a string has no plural forms 1ms
+ ✓ tests/status-groups.test.ts > presence groups > puts every agent in exactly one group, so the counters add up to the total 3ms
+ ✓ tests/status-groups.test.ts > task display status > shows a failed task with completed steps as partially completed 0ms
+
+ Test Files  53 passed (53)
+      Tests  445 passed (445)
+   Start at  12:54:45
+   Duration  74.35s (tests 77%, import 21%, transform 1%)
+
+    Isolate  53 workers spawned · ~96ms startup each (spawn + environment, per file)
+             at least ~4.98s faster with isolate: false — reuses workers across files instead of one per file
+
+exit=0

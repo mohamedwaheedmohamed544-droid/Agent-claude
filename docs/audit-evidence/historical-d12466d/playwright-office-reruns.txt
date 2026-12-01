@@ -1,0 +1,26 @@
+# office suite re-runs — commit 16cc222 — 2026-12-01T12:22:24Z
+# command: npx playwright test --trace off --project office   (x3, run alone)
+
+## run 1
+  ✓  1 [office] › e2e/office.spec.ts:46:7 › Nexus Office acceptance (real backend → live 3D scene) › renders all eight Arabic-named agents at their desks, idle, with the dashboard (5.7s)
+  ✓  2 [office] › e2e/office.spec.ts:58:7 › Nexus Office acceptance (real backend → live 3D scene) › A + B + C: assigning a task to باحث → راشد delegates at the research desk, باحث works, and the real result message appears (16.5s)
+  ✓  3 [office] › e2e/office.spec.ts:81:7 › Nexus Office acceptance (real backend → live 3D scene) › D + E + F: a real meeting — participants walk to the meeting room, messages and decisions are saved, then everyone returns to their desks (56.7s)
+  ✓  4 [office] › e2e/office.spec.ts:107:7 › Nexus Office acceptance (real backend → live 3D scene) › G: after a reload, task and meeting history is still available (7.8s)
+  4 passed (1.6m)
+exit=0
+
+## run 2
+  ✓  1 [office] › e2e/office.spec.ts:46:7 › Nexus Office acceptance (real backend → live 3D scene) › renders all eight Arabic-named agents at their desks, idle, with the dashboard (6.1s)
+  ✓  2 [office] › e2e/office.spec.ts:58:7 › Nexus Office acceptance (real backend → live 3D scene) › A + B + C: assigning a task to باحث → راشد delegates at the research desk, باحث works, and the real result message appears (17.9s)
+  ✓  3 [office] › e2e/office.spec.ts:81:7 › Nexus Office acceptance (real backend → live 3D scene) › D + E + F: a real meeting — participants walk to the meeting room, messages and decisions are saved, then everyone returns to their desks (56.8s)
+  ✓  4 [office] › e2e/office.spec.ts:107:7 › Nexus Office acceptance (real backend → live 3D scene) › G: after a reload, task and meeting history is still available (7.6s)
+  4 passed (1.6m)
+exit=0
+
+## run 3
+  ✓  1 [office] › e2e/office.spec.ts:46:7 › Nexus Office acceptance (real backend → live 3D scene) › renders all eight Arabic-named agents at their desks, idle, with the dashboard (5.3s)
+  ✓  2 [office] › e2e/office.spec.ts:58:7 › Nexus Office acceptance (real backend → live 3D scene) › A + B + C: assigning a task to باحث → راشد delegates at the research desk, باحث works, and the real result message appears (16.1s)
+  ✓  3 [office] › e2e/office.spec.ts:81:7 › Nexus Office acceptance (real backend → live 3D scene) › D + E + F: a real meeting — participants walk to the meeting room, messages and decisions are saved, then everyone returns to their desks (58.2s)
+  ✓  4 [office] › e2e/office.spec.ts:107:7 › Nexus Office acceptance (real backend → live 3D scene) › G: after a reload, task and meeting history is still available (7.4s)
+  4 passed (1.6m)
+exit=0

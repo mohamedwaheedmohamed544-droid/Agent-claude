@@ -10,14 +10,13 @@ import { SecurityCard } from "./security-card";
 import { MfaCard } from "./mfa-card";
 import { MembersSection, WorkspaceSection } from "./workspace-section";
 import { AutonomySection } from "./autonomy-section";
-import { ToolsSection } from "./tools-section";
-import { ModelsSection } from "./models-section";
 import { BudgetsSection } from "./budgets-section";
 import { DataSection } from "./data-section";
 import { EmergencySection } from "./emergency-section";
 import { ReadOnlyNote, type SettingsResponse } from "./shared";
 
-const TABS = ["profile", "workspace", "autonomy", "budgets", "tools", "models", "data", "emergency"] as const;
+// AI models, providers and tools are managed by the platform owner in the admin panel, not by customers.
+const TABS = ["profile", "workspace", "autonomy", "budgets", "data", "emergency"] as const;
 type Tab = (typeof TABS)[number];
 
 function tabFromHash(): Tab | null {
@@ -32,7 +31,7 @@ export function SettingsView() {
   const settings = useApi<SettingsResponse>("/api/settings");
   const reload = async () => { await settings.reload(); };
 
-  // Deep-linkable tabs (#autonomy, #tools …) without useSearchParams.
+  // Deep-linkable tabs (#autonomy, #budgets …) without useSearchParams.
   useEffect(() => {
     const sync = () => { const h = tabFromHash(); if (h) setTab(h); };
     sync();
@@ -54,8 +53,6 @@ export function SettingsView() {
     switch (tab) {
       case "workspace": return <div className="space-y-6"><WorkspaceSection data={d} onSaved={reload} /><MembersSection /></div>;
       case "autonomy": return <AutonomySection data={d} onSaved={reload} />;
-      case "tools": return <ToolsSection data={d} onSaved={reload} />;
-      case "models": return <ModelsSection data={d} onSaved={reload} />;
       case "budgets": return <BudgetsSection data={d} onSaved={reload} />;
       case "data": return <DataSection data={d} onSaved={reload} />;
     }

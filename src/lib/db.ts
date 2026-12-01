@@ -4,9 +4,20 @@ declare global {
   var __nexusPool: Pool | undefined;
 }
 
+/**
+ * pg 8 treats sslmode=prefer/require/verify-ca as verify-full and logs a SECURITY WARNING on every cold start (Neon URLs
+ * use sslmode=require). Spell out verify-full: identical behaviour today, no warning, and no silent downgrade when pg 9
+ * gives those modes their weaker libpq meaning. Other modes (disable, verify-full, libpq-compat) are left as they are.
+ */
+export function normalizeSslMode(url: string): string {
+  if (/[?&]uselibpqcompat=true/i.test(url)) return url;
+  return url.replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, "$1verify-full");
+}
+
 function createPool(): Pool {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) throw new Error("DATABASE_URL is not configured");
+  const raw = process.env.DATABASE_URL;
+  if (!raw) throw new Error("DATABASE_URL is not configured");
+  const connectionString = normalizeSslMode(raw);
   const pool = new Pool({
     connectionString,
     max: Number(process.env.DB_POOL_MAX ?? 5),

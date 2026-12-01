@@ -16,7 +16,7 @@ import { keyStatus } from "../security/key-rotation";
 const CONFIG_KEYS = [
   "DATABASE_URL", "NEXUS_ENCRYPTION_KEY", "NEXUS_ENCRYPTION_KEYS_PREVIOUS", "CRON_SECRET",
   "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_FALLBACK_MODEL", "OPENAI_API_KEY", "GEMINI_API_KEY", "VOYAGE_API_KEY",
-  "GOOGLE_CLIENT_ID", "MICROSOFT_CLIENT_ID", "ADMIN_PANEL_USERNAME", "ADMIN_PANEL_PASSWORD",
+  "GOOGLE_CLIENT_ID", "MICROSOFT_CLIENT_ID", "ADMIN_PANEL_USERNAME", "ADMIN_PANEL_PASSWORD", "ADMIN_PANEL_SETUP_CODE",
 ] as const;
 
 export function configurationPresence(env: Record<string, string | undefined> = process.env): Record<string, boolean> {

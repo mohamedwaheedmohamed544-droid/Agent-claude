@@ -78,9 +78,24 @@ export const WorkspaceSettingsSchema = z.object({
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 
+/**
+ * Stored settings → typed settings. If one field is invalid (e.g. a value saved before a validation rule changed), only
+ * that field falls back to its default; the others — emergency stop, budgets, cost limit, disabled tools — are kept.
+ * Falling back wholesale would silently switch safety controls off.
+ */
 export function parseSettings(raw: unknown): WorkspaceSettings {
   const r = WorkspaceSettingsSchema.safeParse(raw ?? {});
-  return r.success ? r.data : WorkspaceSettingsSchema.parse({});
+  if (r.success) return r.data;
+  const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const kept: Record<string, unknown> = {};
+  const dropped: string[] = [];
+  for (const [key, field] of Object.entries(WorkspaceSettingsSchema.shape)) {
+    if (!(key in src)) continue;
+    if ((field as z.ZodType).safeParse(src[key]).success) kept[key] = src[key];
+    else dropped.push(key);
+  }
+  if (dropped.length) console.warn(JSON.stringify({ level: "warn", msg: "settings.invalid_fields_reset", fields: dropped }));
+  return WorkspaceSettingsSchema.parse(kept);
 }
 
 export async function getWorkspaceSettings(workspaceId: string, client?: Queryable): Promise<WorkspaceSettings> {

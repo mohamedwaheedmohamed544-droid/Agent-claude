@@ -2,6 +2,13 @@
 export const admin = {
   en: {
     "adm.title": "Admin panel",
+    "adm.2fa.setupCode": "Setup code",
+    "adm.2fa.setupCodeHelp": "First-time set-up is protected by a one-time setup code. Enter the value of ADMIN_PANEL_SETUP_CODE from the deployment's environment variables.",
+    "adm.2fa.setupCodeSubmit": "Continue",
+    "adm.2fa.setupCodeWrong": "That setup code is not correct.",
+    "adm.2fa.setupCodeMissing": "Two-step verification cannot be set up yet: add ADMIN_PANEL_SETUP_CODE (at least 16 random characters) to the deployment's environment variables, redeploy, then sign in again.",
+    "adm.nav.usage": "Usage",
+    "adm.usage.desc": "Model usage, tool results and API requests across all customers. Customers no longer see these technical views.",
     "adm.setup.title": "Admin panel is not set up yet",
     "adm.setup.desc": "It stays closed until its settings are complete.",
     "adm.setup.no_credentials": "ADMIN_PANEL_USERNAME and/or ADMIN_PANEL_PASSWORD are not set for this deployment.",
@@ -244,6 +251,13 @@ export const admin = {
   },
   ar: {
     "adm.title": "لوحة التحكم",
+    "adm.2fa.setupCode": "رمز الإعداد",
+    "adm.2fa.setupCodeHelp": "الإعداد لأول مرة محمي برمز إعداد يُستخدم مرة واحدة. أدخل قيمة ADMIN_PANEL_SETUP_CODE من متغيرات بيئة النشر.",
+    "adm.2fa.setupCodeSubmit": "متابعة",
+    "adm.2fa.setupCodeWrong": "رمز الإعداد غير صحيح.",
+    "adm.2fa.setupCodeMissing": "لا يمكن إعداد التحقق بخطوتين بعد: أضف ADMIN_PANEL_SETUP_CODE (16 حرفًا عشوائيًا على الأقل) إلى متغيرات بيئة النشر، ثم أعد النشر وسجّل الدخول مجددًا.",
+    "adm.nav.usage": "الاستخدام",
+    "adm.usage.desc": "استخدام النماذج ونتائج الأدوات وطلبات API لكل العملاء. لم يعد العملاء يرون هذه الشاشات التقنية.",
     "adm.setup.title": "لوحة التحكم غير مُعدّة بعد",
     "adm.setup.desc": "تبقى مغلقة حتى تكتمل إعداداتها.",
     "adm.setup.no_credentials": "المتغيران ADMIN_PANEL_USERNAME و/أو ADMIN_PANEL_PASSWORD غير مضبوطين لهذا النشر.",

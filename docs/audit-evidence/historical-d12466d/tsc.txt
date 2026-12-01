@@ -1,0 +1,4 @@
+# tsc — commit d12466d — 2026-12-01T12:10:29Z — node v22.23.5
+# command: npx tsc --noEmit
+
+exit=0

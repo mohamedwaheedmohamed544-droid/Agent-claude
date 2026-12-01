@@ -1,0 +1,14 @@
+# playwright office suite alone — commit f004470033f7707f8043b15323d2ed7559577902 — start 2026-12-01T13:06:03Z
+# command: npx playwright test --trace off --project office
+
+
+Running 4 tests using 1 worker
+
+  ✓  1 [office] › e2e/office.spec.ts:46:7 › Nexus Office acceptance (real backend → live 3D scene) › renders all eight Arabic-named agents at their desks, idle, with the dashboard (5.1s)
+  ✓  2 [office] › e2e/office.spec.ts:58:7 › Nexus Office acceptance (real backend → live 3D scene) › A + B + C: assigning a task to باحث → راشد delegates at the research desk, باحث works, and the real result message appears (16.8s)
+  ✓  3 [office] › e2e/office.spec.ts:96:7 › Nexus Office acceptance (real backend → live 3D scene) › D + E + F: a real meeting — participants walk to the meeting room, messages and decisions are saved, then everyone returns to their desks (50.7s)
+  ✓  4 [office] › e2e/office.spec.ts:122:7 › Nexus Office acceptance (real backend → live 3D scene) › G: after a reload, task and meeting history is still available (7.3s)
+
+  4 passed (1.5m)
+exit=0
+# end 2026-12-01T13:07:32Z
