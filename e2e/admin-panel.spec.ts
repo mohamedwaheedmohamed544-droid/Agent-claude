@@ -294,6 +294,37 @@ test("models & tools: changes reach customers, are audited and reversible", asyn
   await c.ctx.close();
 });
 
+test("AI models, tools and technical analytics are only in the panel; customers no longer see or change them", async ({ page, browser }) => {
+  const c = await customer(browser);
+  // Customer side: no Tools / AI models tabs, no technical analytics cards, and the settings API refuses those changes.
+  await c.page.goto("/settings");
+  await expect(c.page.getByRole("tab", { name: "Profile" })).toBeVisible();
+  for (const name of [/^Tools$/, /AI models/]) await expect(c.page.getByRole("tab", { name })).toHaveCount(0);
+  await c.page.goto("/settings#models");
+  await expect(c.page.getByRole("tab", { name: "Profile", selected: true })).toBeVisible();
+  await c.page.goto("/analytics");
+  await expect(c.page.getByText("Agent quality")).toBeVisible();
+  for (const title of ["Model usage", "Tool outcomes", "API requests", "System health"]) await expect(c.page.getByText(title, { exact: true })).toHaveCount(0);
+  const origin = { origin: `http://localhost:${PORT}` };
+  for (const data of [{ disabledTools: ["web_search"] }, { models: { primary: "x" } }, { ai: { approvedProviders: ["anthropic"] } }]) {
+    const r = await c.page.request.patch("/api/settings", { headers: origin, data });
+    expect(r.status(), JSON.stringify(data)).toBe(403);
+    expect((await r.json()).error.code).toBe("managed_by_platform");
+  }
+  expect((await c.page.request.patch("/api/settings", { headers: origin, data: { autoApproveLevel3: false } })).status()).toBe(200); // other settings still work
+
+  // Panel side: the Usage page shows model usage, tool results and API requests.
+  await adminSession(page);
+  await page.goto(`${ADMIN}/admin-panel`);
+  await page.getByRole("link", { name: "Usage" }).click();
+  await expect(page.getByTestId("admin-usage")).toBeVisible();
+  for (const title of ["Model usage", "Tool outcomes", "API requests"]) await expect(page.getByText(title, { exact: true })).toBeVisible();
+  const usage = (await adminApi(page, `/api/admin/usage?days=7&workspace=${c.workspaceId}`)).json;
+  expect(usage.models).toEqual([expect.objectContaining({ provider: "anthropic", model: "m", calls: 1, costUsd: 3.5 })]);
+  expect((await adminApi(page, "/api/admin/usage?workspace=not-a-uuid")).status).toBe(400);
+  await c.ctx.close();
+});
+
 test("platform health, audit log with integrity check, encryption keys", async ({ page, browser }) => {
   const c = await customer(browser);
   await adminSession(page);

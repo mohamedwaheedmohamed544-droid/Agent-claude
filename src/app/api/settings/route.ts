@@ -42,7 +42,17 @@ const Patch = WorkspaceSettingsSchema.omit({ ai: true }).partial().extend({
 }).strict();
 
 export const PATCH = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
-  const patch = Patch.parse(await readJson(req));
+  const body = await readJson(req);
+  // AI models, providers and tools are platform settings, managed only from the admin panel. Checked on the keys the
+  // client sent (the parsed patch fills in schema defaults for every key).
+  if (body && typeof body === "object" && ["ai", "models", "disabledTools"].some((k) => k in (body as object))) {
+    throw new AppError(403, "managed_by_platform", "AI models, providers and tools are managed by the platform administrator.");
+  }
+  // Zod 4 applies field defaults inside .partial(), so the parsed patch carries a default for every key. Keep only the
+  // keys the client actually sent; otherwise saving one setting would reset all the others (emergency stop included).
+  const parsed = Patch.parse(body);
+  const sent = new Set(Object.keys(body as object));
+  const patch = Object.fromEntries(Object.entries(parsed).filter(([k]) => sent.has(k))) as typeof parsed;
   const { workspaceName, ...rest } = patch;
   const current = await getWorkspaceSettings(workspaceId);
   if (rest.emergencyStop === false && current.emergencyStop && (await deletionStatus(workspaceId))) {
