@@ -128,6 +128,7 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
   await setup.getByRole("button", { name: "Turn on and continue" }).click();
 
   await expect(page.getByRole("heading", { name: "Save your recovery codes" })).toBeVisible();
+  await expect(page.getByTestId("admin-recovery-codes").locator("li")).toHaveCount(10);
   const codes = (await page.getByTestId("admin-recovery-codes").locator("li").allInnerTexts()).map((c) => c.trim());
   expect(codes).toHaveLength(10);
   await page.getByRole("button", { name: "I saved them, continue" }).click();
@@ -154,6 +155,7 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
   await card.getByRole("button", { name: "Get new recovery codes" }).click();
   await card.getByLabel("6-digit code").fill(totpAt(secret, timeStep() + 1));
   await card.getByRole("button", { name: "Get new recovery codes" }).click();
+  await expect(card.getByTestId("admin-recovery-codes").locator("li")).toHaveCount(10);
   const fresh = (await card.getByTestId("admin-recovery-codes").locator("li").allInnerTexts()).map((c) => c.trim());
   expect(fresh).toHaveLength(10);
   await expect(card.getByTestId("admin-codes-left")).toHaveText("Unused recovery codes: 10");
