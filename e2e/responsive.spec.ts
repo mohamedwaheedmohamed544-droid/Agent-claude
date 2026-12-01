@@ -71,7 +71,7 @@ for (const vp of VIEWPORTS) {
       return { status: res.status, json: await res.json().catch(() => null) };
     }, { path, body });
     expect((await call("/api/admin/auth/session", { username: "e2e-owner", password: "e2e-admin-password-2026" })).status).toBe(200);
-    const setup = (await call("/api/admin/auth/mfa/setup")).json;
+    const setup = (await call("/api/admin/auth/mfa/setup", { setupCode: "e2e-owner-setup-code-2026" })).json;
     expect((await call("/api/admin/auth/mfa/enable", { code: totpAt(setup.secret, timeStep() - 1) })).status).toBe(200);
     const bad: string[] = [];
     for (const locale of ["en", "ar"]) {

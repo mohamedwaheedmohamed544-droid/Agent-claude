@@ -15,6 +15,7 @@ export function useAdminError() {
       if (err.code === "invalid_credentials") return t("adm.login.wrong");
       if (err.code === "account_locked") return t("auth.err.account_locked", { n: (err.details as { retryAfterMinutes?: number } | undefined)?.retryAfterMinutes ?? 15 });
       if (err.code === "invalid_mfa_code") return t("auth.err.invalid_mfa_code");
+      if (err.code === "invalid_setup_code") return t("adm.2fa.setupCodeWrong");
     }
     return (err as Error).message;
   };

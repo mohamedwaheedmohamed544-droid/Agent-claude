@@ -4,8 +4,9 @@
  * - Sign-in: the username and password configured in the environment (config.ts). Wrong attempts are counted per IP
  *   address; five within 15 minutes lock that address for 15 minutes. A correct sign-in opens a session that is NOT yet
  *   allowed to do anything in the panel.
- * - Second factor (inside the panel, mandatory): on the first sign-in the panel shows a QR code to scan with an
- *   authenticator app; confirming a code turns it on and returns ten one-time recovery codes. On every later sign-in the
+ * - Second factor (inside the panel, mandatory): the first enrollment needs the one-time setup code from the deployment
+ *   environment (ADMIN_PANEL_SETUP_CODE), so knowing the password is not enough to claim the panel. The panel then shows
+ *   a QR code to scan with an authenticator app; confirming a code turns it on and returns ten one-time recovery codes. On every later sign-in the
  *   panel asks for a current code (or a recovery code) before it shows anything. Codes cannot be replayed.
  * - Sessions last 12 hours, are stored hashed, and end when the configured credentials change, on sign-out, or when the
  *   second factor is reset.
@@ -19,12 +20,13 @@ import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security/c
 import { generateTotpSecret, matchTotp, otpauthUri } from "../auth/totp";
 import { assertNotLocked, clearLoginFailures, recordLoginFailure } from "../auth/lockout";
 import { platformAudit } from "../platform/audit";
-import { ADMIN_SESSION_HOURS, adminPanelConfig, credentialFingerprint, credentialsMatch } from "./config";
+import { ADMIN_SESSION_HOURS, adminPanelConfig, adminSetupCode, credentialFingerprint, credentialsMatch, setupCodeMatches } from "./config";
 
 export const ADMIN_ACTOR = "admin-panel";
 export const RECOVERY_CODE_COUNT = 10;
 
-export interface AdminSession { tokenHash: string; mfaVerified: boolean; expiresAt: Date }
+/** enrollAllowed: this session proved the setup code (or just reset the second factor itself) and may enroll. */
+export interface AdminSession { tokenHash: string; mfaVerified: boolean; enrollAllowed: boolean; expiresAt: Date }
 
 const invalidCode = () => new AppError(401, "invalid_mfa_code", "That code is not correct. Check your authenticator app and try again.");
 const lockKey = (ip: string | null | undefined) => `admin-panel:${ip || "unknown"}`;
@@ -59,10 +61,10 @@ export async function getAdminSession(token: string | null | undefined): Promise
   if (!token || token.length > 200) return null;
   const cfg = adminPanelConfig();
   if (!cfg.ok) return null;
-  const r = await queryOne<{ token_hash: string; mfa_verified: boolean; expires_at: Date }>(
-    "SELECT token_hash, mfa_verified, expires_at FROM admin_panel_sessions WHERE token_hash=$1 AND expires_at > now() AND credential_fp=$2",
+  const r = await queryOne<{ token_hash: string; mfa_verified: boolean; enroll_allowed: boolean; expires_at: Date }>(
+    "SELECT token_hash, mfa_verified, enroll_allowed, expires_at FROM admin_panel_sessions WHERE token_hash=$1 AND expires_at > now() AND credential_fp=$2",
     [sha256(token), credentialFingerprint(cfg)]);
-  return r ? { tokenHash: r.token_hash, mfaVerified: r.mfa_verified, expiresAt: r.expires_at } : null;
+  return r ? { tokenHash: r.token_hash, mfaVerified: r.mfa_verified, enrollAllowed: r.enroll_allowed, expiresAt: r.expires_at } : null;
 }
 
 export async function adminLogout(token: string | null | undefined, ip?: string | null): Promise<void> {
@@ -80,10 +82,26 @@ export async function adminMfaState(): Promise<{ enabled: boolean; recoveryCodes
 
 /**
  * Starts (or restarts) the second-factor set-up: a new secret, its otpauth link and a QR code image (PNG data URL) to
- * scan with an authenticator app. Refused once the second factor is on.
+ * scan with an authenticator app. Refused once the second factor is on. A session that may not enroll yet must first
+ * present the setup code; wrong codes count towards the same per-address lock as wrong passwords.
  */
-export async function startAdminMfaSetup(): Promise<{ secret: string; otpauthUri: string; qrCode: string }> {
+export async function startAdminMfaSetup(session: AdminSession, setupCode?: string | null, ip?: string | null): Promise<{ secret: string; otpauthUri: string; qrCode: string }> {
   requireConfig();
+  if ((await adminMfaState()).enabled) throw conflict("Two-step verification is already on");
+  if (!session.enrollAllowed) {
+    if (!adminSetupCode()) throw new AppError(403, "setup_code_not_configured", "Set ADMIN_PANEL_SETUP_CODE (at least 16 characters) in the deployment settings, redeploy, then enter it here.");
+    if (!setupCode) throw new AppError(403, "setup_code_required", "Enter the setup code from the deployment settings to set up two-step verification.");
+    await assertNotLocked(lockKey(ip));
+    if (!setupCodeMatches(setupCode)) {
+      const locked = await recordLoginFailure(lockKey(ip), ip);
+      if (locked) await query("DELETE FROM admin_panel_sessions WHERE token_hash=$1", [session.tokenHash]);
+      await platformAudit({ actorLabel: ADMIN_ACTOR, action: locked ? "platform.admin.locked" : "platform.admin.setup_code_failed", ip: ip ?? null });
+      throw new AppError(403, "invalid_setup_code", "That setup code is not correct.");
+    }
+    await clearLoginFailures(lockKey(ip));
+    await query("UPDATE admin_panel_sessions SET enroll_allowed=true WHERE token_hash=$1", [session.tokenHash]);
+    await platformAudit({ actorLabel: ADMIN_ACTOR, action: "platform.admin.setup_code_accepted", ip: ip ?? null });
+  }
   const secret = generateTotpSecret();
   const res = await queryOne(
     `INSERT INTO admin_panel_mfa(id, secret_enc) VALUES (1, $1)
@@ -127,10 +145,12 @@ async function replaceRecoveryCodes(c: Queryable): Promise<string[]> {
 export async function enableAdminMfa(session: AdminSession, code: string, ip?: string | null): Promise<{ recoveryCodes: string[] }> {
   requireConfig();
   return transaction(async (c) => {
+    const allowed = await queryOne<{ ok: boolean }>("SELECT enroll_allowed AS ok FROM admin_panel_sessions WHERE token_hash=$1 FOR UPDATE", [session.tokenHash], c);
+    if (!allowed?.ok) throw new AppError(403, "enrollment_not_allowed", "Enter the setup code before setting up two-step verification.");
     if (!(await acceptTotp(code, false, c))) throw invalidCode();
     await query("UPDATE admin_panel_mfa SET enabled_at=now() WHERE id=1", [], c);
     const recoveryCodes = await replaceRecoveryCodes(c);
-    await query("UPDATE admin_panel_sessions SET mfa_verified=true WHERE token_hash=$1", [session.tokenHash], c);
+    await query("UPDATE admin_panel_sessions SET mfa_verified=true, enroll_allowed=false WHERE token_hash=$1", [session.tokenHash], c);
     const ended = await query("DELETE FROM admin_panel_sessions WHERE token_hash <> $1 RETURNING 1", [session.tokenHash], c);
     await platformAudit({ actorLabel: ADMIN_ACTOR, action: "platform.admin.mfa_enabled", metadata: { otherSessionsEnded: ended.length }, ip: ip ?? null }, c);
     return { recoveryCodes };
@@ -175,12 +195,14 @@ export async function regenerateAdminRecoveryCodes(code: string, ip?: string | n
  * Removes the second factor (a current code or recovery code is required) so it can be set up again, e.g. on a new
  * phone. Every session, this one included, must pass the new set-up before using the panel again.
  */
-export async function resetAdminMfa(code: string, ip?: string | null, opts: { label?: string; skipCode?: boolean; reason?: string } = {}): Promise<void> {
+export async function resetAdminMfa(code: string, ip?: string | null, opts: { label?: string; skipCode?: boolean; reason?: string; sessionTokenHash?: string } = {}): Promise<void> {
   await transaction(async (c) => {
     if (!opts.skipCode && !(await acceptTotp(code, true, c)) && !(await acceptRecoveryCode(code, c))) throw invalidCode();
     await query("DELETE FROM admin_panel_mfa", [], c);
     await query("DELETE FROM admin_panel_recovery_codes", [], c);
-    await query("UPDATE admin_panel_sessions SET mfa_verified=false", [], c);
+    await query("UPDATE admin_panel_sessions SET mfa_verified=false, enroll_allowed=false", [], c);
+    // The session that just proved the old factor may enroll the new one without the setup code; nobody else may.
+    if (opts.sessionTokenHash) await query("UPDATE admin_panel_sessions SET enroll_allowed=true WHERE token_hash=$1", [opts.sessionTokenHash], c);
     await platformAudit({ actorLabel: opts.label ?? ADMIN_ACTOR, action: "platform.admin.mfa_reset", reason: opts.reason ?? null, ip: ip ?? null }, c);
   });
 }

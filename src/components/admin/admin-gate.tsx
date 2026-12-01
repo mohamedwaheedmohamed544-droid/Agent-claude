@@ -31,18 +31,31 @@ export function RecoveryCodes({ codes }: { codes: string[] }) {
   );
 }
 
-/** QR code + manual key + code field. Used for the first set-up and after a reset. */
+/** Setup code (first enrollment only), then QR code + manual key + code field. Used for the first set-up and after a reset. */
 function SetupStep({ onEnabled }: { onEnabled: (codes: string[]) => void }) {
   const { t } = useT();
   const toMessage = useAdminError();
   const [setup, setSetup] = useState<Setup | null>(null);
+  const [needCode, setNeedCode] = useState<"required" | "not_configured" | null>(null);
+  const [setupCode, setSetupCode] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api<Setup>("/api/admin/auth/mfa/setup", { method: "POST" }).then(setSetup).catch((e) => setError(toMessage(e)));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const start = async (withCode?: string) => {
+    setBusy(true); setError(null);
+    try {
+      setSetup(await api<Setup>("/api/admin/auth/mfa/setup", { body: withCode ? { setupCode: withCode } : {} }));
+      setNeedCode(null);
+    } catch (e) {
+      const c = (e as { code?: string }).code;
+      if (c === "setup_code_required") setNeedCode("required");
+      else if (c === "setup_code_not_configured") setNeedCode("not_configured");
+      else { if (c === "invalid_setup_code") setNeedCode("required"); setError(toMessage(e)); }
+      if ((e as { code?: string }).code === "account_locked") setTimeout(() => window.location.assign("/admin-panel/login"), 2500);
+    } finally { setBusy(false); }
+  };
+  useEffect(() => { void start(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const confirm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,6 +65,20 @@ function SetupStep({ onEnabled }: { onEnabled: (codes: string[]) => void }) {
       onEnabled(r.recoveryCodes);
     } catch (err) { setError(toMessage(err)); setBusy(false); }
   };
+
+  if (needCode === "not_configured") return <div data-testid="admin-setup-code-missing"><Alert tone="warning">{t("adm.2fa.setupCodeMissing")}</Alert></div>;
+  if (needCode === "required") {
+    return (
+      <form onSubmit={(e) => { e.preventDefault(); void start(setupCode); }} className="space-y-4" data-testid="admin-setup-code">
+        <p className="text-[13px] text-fg-2">{t("adm.2fa.setupCodeHelp")}</p>
+        <Field label={t("adm.2fa.setupCode")}>
+          <Input type="password" autoComplete="off" value={setupCode} onChange={(e) => setSetupCode(e.target.value)} dir="ltr" required autoFocus />
+        </Field>
+        {error && <Alert tone="danger">{error}</Alert>}
+        <Button type="submit" className="w-full" loading={busy} disabled={!setupCode.trim()}>{t("adm.2fa.setupCodeSubmit")}</Button>
+      </form>
+    );
+  }
 
   return (
     <form onSubmit={confirm} className="space-y-4" data-testid="admin-2fa-setup">

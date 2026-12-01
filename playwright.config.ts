@@ -52,6 +52,7 @@ export default defineConfig({
       // The owner-only admin panel at /admin-panel.
       ADMIN_PANEL_USERNAME: "e2e-owner",
       ADMIN_PANEL_PASSWORD: "e2e-admin-password-2026",
+      ADMIN_PANEL_SETUP_CODE: "e2e-owner-setup-code-2026",
     },
   },
 });

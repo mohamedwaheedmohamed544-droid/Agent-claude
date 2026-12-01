@@ -9,6 +9,7 @@ const PORT = Number(process.env.E2E_PORT ?? 3100);
 const ADMIN = `http://localhost:${PORT}`;
 const ADMIN_USER = "e2e-owner";
 const ADMIN_PASS = "e2e-admin-password-2026";
+const SETUP_CODE = "e2e-owner-setup-code-2026";
 const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
 const SECRET = `SECRET-${randomUUID()}`;
 
@@ -39,7 +40,7 @@ async function adminApi(page: Page, path: string, init: { method?: string; body?
 async function adminSession(page: Page) {
   await resetPanel();
   expect((await adminApi(page, "/api/admin/auth/session", { body: { username: ADMIN_USER, password: ADMIN_PASS } })).status).toBe(200);
-  const setup = (await adminApi(page, "/api/admin/auth/mfa/setup", { method: "POST" })).json;
+  const setup = (await adminApi(page, "/api/admin/auth/mfa/setup", { body: { setupCode: SETUP_CODE } })).json;
   expect((await adminApi(page, "/api/admin/auth/mfa/enable", { body: { code: totpAt(setup.secret, timeStep() - 1) } })).status).toBe(200);
   return setup.secret as string;
 }
@@ -100,9 +101,18 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
   await login.getByLabel("Password").fill(ADMIN_PASS);
   await login.getByRole("button", { name: "Sign in" }).click();
 
-  // First sign-in: nothing but the set-up screen.
+  // First sign-in: nothing but the set-up screen, which first asks for the setup code from the deployment.
   const setup = page.getByTestId("admin-2fa-setup");
   await expect(page.getByRole("heading", { name: "Set up two-step verification" })).toBeVisible();
+  const gate = page.getByTestId("admin-setup-code");
+  await expect(gate).toBeVisible();
+  await expect(page.getByTestId("admin-2fa-qr")).toHaveCount(0); // no secret before the setup code
+  expect((await adminApi(page, "/api/admin/auth/mfa/setup", { body: {} })).json.error.code).toBe("setup_code_required");
+  await gate.getByLabel("Setup code").fill("not-the-setup-code-xx");
+  await gate.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("That setup code is not correct.")).toBeVisible();
+  await gate.getByLabel("Setup code").fill(SETUP_CODE);
+  await gate.getByRole("button", { name: "Continue" }).click();
   const qr = page.getByTestId("admin-2fa-qr");
   await expect(qr).toBeVisible();
   expect(await qr.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth >= 200)).toBe(true);
@@ -154,11 +164,12 @@ test("sign-in, then two-step verification set up inside the panel with a QR code
   await card.getByLabel("Authenticator code or recovery code").fill(fresh[0]);
   await card.getByRole("button", { name: "Remove and set up again" }).click();
   await expect(page.getByRole("heading", { name: "Set up two-step verification" })).toBeVisible();
+  await expect(page.getByTestId("admin-2fa-qr")).toBeVisible(); // the session that reset it re-enrolls without the setup code
   await page.getByText("Can't scan it? Enter this key in the app instead").click();
   expect((await page.getByTestId("admin-2fa-secret").innerText()).replace(/\s/g, "")).not.toBe(secret);
 
-  const actions = (await sql("SELECT action FROM platform_audit_log WHERE actor_label='admin-panel' AND action LIKE 'platform.admin.%' ORDER BY id DESC LIMIT 8")).map((r) => r.action).reverse();
-  expect(actions).toEqual(expect.arrayContaining(["platform.admin.login_failed", "platform.admin.login", "platform.admin.mfa_enabled", "platform.admin.logout",
+  const actions = (await sql("SELECT action FROM platform_audit_log WHERE actor_label='admin-panel' AND action LIKE 'platform.admin.%' ORDER BY id DESC LIMIT 10")).map((r) => r.action).reverse();
+  expect(actions).toEqual(expect.arrayContaining(["platform.admin.login_failed", "platform.admin.login", "platform.admin.setup_code_failed", "platform.admin.setup_code_accepted", "platform.admin.mfa_enabled", "platform.admin.logout",
     "platform.admin.mfa_verified", "platform.admin.recovery_codes_regenerated", "platform.admin.mfa_reset"]));
 });
 
