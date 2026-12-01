@@ -8,6 +8,7 @@ import { checkIntegrationHealth } from "@/lib/integrations/health";
 import { applyRetention, purgeDueWorkspaces } from "@/lib/data-lifecycle";
 import { pruneCache } from "@/lib/optimizer/cache";
 import { reencryptBatch } from "@/lib/security/key-rotation";
+import { cronHttpStatus, runCronJobs } from "@/lib/cron";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -20,27 +21,41 @@ function authorized(req: NextRequest): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** Vercel Cron: resumes stalled tasks, runs schedules, re-checks integration health, expires approvals, prunes old rows. */
+const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+
+/**
+ * Vercel Cron: resumes stalled tasks, runs schedules, expires approvals, purges workspaces due for deletion, applies
+ * retention, re-encrypts, re-checks integration health and prunes old rows. Every job runs even if an earlier one
+ * fails; the response lists each job's outcome and is HTTP 500 when a critical job failed (see src/lib/cron.ts).
+ */
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: { code: "unauthorized", message: "Unauthorized" } }, { status: 401 });
-  // Each job is isolated: one failing job is logged and the others still run.
-  const job = async <T>(name: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
-    try { return await fn(); } catch (e) { console.error(JSON.stringify({ level: "error", msg: "cron.job_failed", job: name, error: (e as Error).message?.slice(0, 300) })); return fallback; }
-  };
-  const resumed = await job("resume_stale_tasks", () => resumeStaleTasks(10), [] as string[]);
-  const schedulesRun = await job("schedules", () => runDueSchedules(20), [] as string[]);
-  // Pending decisions and approved-but-never-executed actions both lapse at expiry (an executing claim is left to
-  // the executor's recovery, which knows whether repeating is safe).
-  const expired = await job("expire_approvals", () => query("UPDATE approvals SET status='expired' WHERE status IN ('pending','approved') AND expires_at < now() RETURNING id"), []);
-  const integrationsChecked = await job("integration_health", () => checkIntegrationHealth(20), [] as unknown[]);
-  const workspacesDeleted = await job("workspace_purge", () => purgeDueWorkspaces(5), [] as unknown[]);
-  const retention = await job("retention", () => applyRetention(), null);
-  await job("prune_cache", () => pruneCache(), undefined);
-  const reencryption = await job("reencryption", () => reencryptBatch(200), null);
-  await job("prune_rate_limits", () => pruneRateLimits(), undefined);
-  await job("prune_sessions", () => query("DELETE FROM sessions WHERE expires_at < now()"), []);
-  await job("prune_admin_sessions", () => query("DELETE FROM admin_panel_sessions WHERE expires_at < now()"), []);
-  await job("prune_oauth_states", () => query("DELETE FROM oauth_states WHERE expires_at < now()"), []);
-  await job("prune_request_logs", () => query("DELETE FROM api_request_logs WHERE created_at < now() - interval '30 days'"), []);
-  return NextResponse.json({ resumed: resumed.length, approvalsExpired: expired.length, schedulesRun: schedulesRun.length, integrationsChecked: integrationsChecked.length, workspacesDeleted: workspacesDeleted.length, retention, reencryption });
+  const summary = await runCronJobs([
+    { name: "resume_stale_tasks", critical: true, run: () => resumeStaleTasks(10) },
+    { name: "schedules", critical: true, run: () => runDueSchedules(20) },
+    // Pending decisions and approved-but-never-executed actions both lapse at expiry (an executing claim is left to
+    // the executor's recovery, which knows whether repeating is safe).
+    { name: "expire_approvals", critical: true, run: () => query("UPDATE approvals SET status='expired' WHERE status IN ('pending','approved') AND expires_at < now() RETURNING id") },
+    { name: "workspace_purge", critical: true, run: () => purgeDueWorkspaces(5) },
+    { name: "retention", critical: true, run: () => applyRetention() },
+    { name: "integration_health", critical: false, run: () => checkIntegrationHealth(20) },
+    { name: "reencryption", critical: false, run: () => reencryptBatch(200) },
+    { name: "prune_cache", critical: false, run: () => pruneCache() },
+    { name: "prune_rate_limits", critical: false, run: () => pruneRateLimits() },
+    { name: "prune_sessions", critical: false, run: () => query("DELETE FROM sessions WHERE expires_at < now()") },
+    { name: "prune_admin_sessions", critical: false, run: () => query("DELETE FROM admin_panel_sessions WHERE expires_at < now()") },
+    { name: "prune_oauth_states", critical: false, run: () => query("DELETE FROM oauth_states WHERE expires_at < now()") },
+    { name: "prune_request_logs", critical: false, run: () => query("DELETE FROM api_request_logs WHERE created_at < now() - interval '30 days'") },
+  ]);
+  const r = summary.results;
+  return NextResponse.json({
+    status: summary.status,
+    failedJobs: summary.failedJobs,
+    failedCriticalJobs: summary.failedCriticalJobs,
+    jobs: summary.jobs,
+    // Counts kept from the previous response shape.
+    resumed: count(r.resume_stale_tasks), approvalsExpired: count(r.expire_approvals), schedulesRun: count(r.schedules),
+    integrationsChecked: count(r.integration_health), workspacesDeleted: count(r.workspace_purge),
+    retention: r.retention ?? null, reencryption: r.reencryption ?? null,
+  }, { status: cronHttpStatus(summary) });
 }

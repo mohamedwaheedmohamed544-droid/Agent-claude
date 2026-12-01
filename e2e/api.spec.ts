@@ -145,7 +145,10 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
   test("cron endpoint requires the secret", async ({ request }) => {
     expect((await request.get("/api/cron/tick")).status()).toBe(401);
     const ok = await request.get("/api/cron/tick", { headers: { authorization: "Bearer e2e-cron-secret" } });
-    expect(ok.status()).toBe(200);
+    expect(ok.status(), await ok.text()).toBe(200);
+    const body = await ok.json();
+    expect(body).toMatchObject({ status: "ok", failedJobs: [], failedCriticalJobs: [] });
+    expect(body.jobs.length).toBeGreaterThanOrEqual(10);
   });
 
   test("analytics and admin health report usage and configuration presence only", async ({ request }) => {
