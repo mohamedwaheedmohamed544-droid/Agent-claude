@@ -377,6 +377,7 @@ After each phase I report: what was implemented, the files changed, the database
   - legacy workspace skills.
 - **Full unit and integration suite:** 51 files, 442 tests, all passing.
 - **Production build:** passing.
+- **End-to-end suite (Playwright, all 14 projects):** 53 passed.
 - **Upgrade check on a populated database:** a database at migration 030 was seeded with built-in, workspace, instruction and executable skills (including a published v1 plus a draft v2), then upgraded to 031. Every skill stayed `active` and was placed in a domain, version numbers were preserved, and global skills received content.
 
 **Security notes**
