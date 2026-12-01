@@ -164,7 +164,7 @@ export default function IntegrationsPage() {
                 <h2 id={`grp-${group}`} className="text-[15px] font-semibold tracking-tight text-fg">{t(`integrations.group.${group}`)}</h2>
                 <p className="text-[13px] text-fg-3">{t(`integrations.group.${group}.desc`)}</p>
               </div>
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {cards.map(({ key, provider, service }) => {
                   const entry = provider ? byProvider.get(provider) : undefined;
                   const svc = service ? entry?.services?.find((s) => s.key === service) : undefined;
