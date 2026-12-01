@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { redirect } from "next/navigation";
 import { AdminGate } from "@/components/admin/admin-gate";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { adminMfaState, getAdminSession } from "@/lib/admin-panel/auth";
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  * again on the server.
  */
 export default async function AdminPanelLayout({ children }: { children: React.ReactNode }) {
-  if (!adminPanelConfig().ok) notFound();
+  if (!adminPanelConfig().ok) redirect("/admin-panel/login"); // the sign-in page explains what is missing
   const session = await getAdminSession((await cookies()).get(ADMIN_COOKIE)?.value);
   if (!session) redirect("/admin-panel/login");
   if (!session.mfaVerified) {
