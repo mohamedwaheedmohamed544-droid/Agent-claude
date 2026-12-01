@@ -19,6 +19,12 @@ const FADE_TIME = 0.6;
 const ARRIVE = 0.12;
 const LOUNGE_AFTER_MS = 60_000;
 const TOOL_ANIM_SECONDS = 6;
+/**
+ * Minimum time a started step is shown as work. Presence is sampled about once a second by the stream, so a step that
+ * finishes faster than that (a cached answer, a fast model) would otherwise never appear as work at all. Driven only by
+ * the real step_started event; presence still decides anything longer.
+ */
+const STEP_MIN_SECONDS = 4;
 const CELEBRATE_SECONDS = 2.2;
 const ERROR_SECONDS = 4;
 const QUEUE_MAX_AGE_MS = 45_000;
@@ -112,6 +118,8 @@ export interface AgentRuntime {
   awaySpot: { key: string; spot: Spot } | null;
 
   toolAnim: CharacterAnimation | null; toolUntil: number;
+  /** Shown as working until this time after a real step_started event (see STEP_MIN_SECONDS). */
+  stepUntil: number;
   celebrateUntil: number; errorUntil: number;
   speakUntil: number;
   listenTo: string | null; listenUntil: number;
@@ -240,7 +248,7 @@ export class OfficeSim {
       goal: null, arrived: false, path: null, pathIdx: 0, replanAt: 0, waitT: 0, progressT: 0, progressDist: Infinity, ghostUntil: 0,
       status: "idle", presenceZone: null, meetingId: null, waitingFor: null, idleSinceMs: Date.now(), placed: false,
       meetingSeat: null, loungeSeat: null, awaySpot: null,
-      toolAnim: null, toolUntil: 0, celebrateUntil: 0, errorUntil: 0, speakUntil: 0,
+      toolAnim: null, toolUntil: 0, stepUntil: 0, celebrateUntil: 0, errorUntil: 0, speakUntil: 0,
       listenTo: null, listenUntil: 0, visit: null, queue: [], bubble: null,
       anim: "idle", idleVariant: null, animStart: 0, look: 0, phase: 0, gait: 0,
       pose: new Float32Array(CHANNELS), target: new Float32Array(CHANNELS), out: new Float32Array(CHANNELS), snapPose: true,
@@ -355,10 +363,14 @@ export class OfficeSim {
         }
         break;
       }
+      case "step_started":
+        a.stepUntil = this.time + STEP_MIN_SECONDS;
+        break;
       case "task_completed":
         if (a.profile.isOrchestrator && a.status !== "meeting") a.celebrateUntil = this.time + CELEBRATE_SECONDS;
         break;
       case "step_failed":
+        a.stepUntil = 0;
         a.errorUntil = this.time + ERROR_SECONDS;
         break;
       default:
@@ -864,6 +876,8 @@ export class OfficeSim {
     if (a.errorUntil > t) return "error";
     if (a.speakUntil > t) return "talking";
     if (a.listenTo && a.listenUntil > t) return "listening";
+    // A step that just started counts as work even if presence has not caught up (or the step already finished).
+    if (a.stepUntil > t && (a.status === "idle" || a.status === "working")) return a.toolAnim && a.toolUntil > t ? a.toolAnim : "typing";
     switch (a.status) {
       case "working": return a.toolAnim && a.toolUntil > t ? a.toolAnim : "typing";
       case "thinking": return "thinking";

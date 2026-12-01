@@ -67,7 +67,22 @@ test.describe("Nexus Office acceptance (real backend → live 3D scene)", () => 
     const p = await presence(page, "research");
     expect(["working", "idle"]).toContain(p.status);
 
-    await waitForTask(page.request, taskId, ["completed"], 60_000);
+    const detail = await waitForTask(page.request, taskId, ["completed"], 60_000);
+    // A (backend): the research step really ran and its result is persisted, and the office's persisted event stream
+    // shows the delegation, then the step starting and completing, in order (the scene is driven by these events).
+    const step = (detail.steps as Array<{ agent: string; status: string; output: string | null; startedAt: string; completedAt: string; id: string }>).find((x) => x.agent === "research");
+    expect(step).toMatchObject({ status: "completed" });
+    expect(new Date(step!.startedAt).getTime()).toBeLessThanOrEqual(new Date(step!.completedAt).getTime());
+    expect(step!.output).toContain("[mock] Step complete");
+    const evs = ((await (await page.request.get("/api/office/state")).json()).events as Array<{ id: string; agent: string; type: string; taskId: string | null; stepId: string | null; relatedAgent: string | null }>)
+      .filter((e) => e.taskId === taskId);
+    const at = (pred: (e: (typeof evs)[number]) => boolean) => evs.findIndex(pred);
+    const delegated = at((e) => e.agent === "orchestrator" && e.type === "delegated" && e.relatedAgent === "research");
+    const started = at((e) => e.agent === "research" && e.type === "step_started" && e.stepId === step!.id);
+    const completed = at((e) => e.agent === "research" && e.type === "step_completed" && e.stepId === step!.id);
+    expect(delegated, "delegation event").toBeGreaterThanOrEqual(0);
+    expect(started, "step_started after delegation").toBeGreaterThan(delegated);
+    expect(completed, "step_completed after step_started").toBeGreaterThan(started);
     // C: the actual result message from باحث to راشد is shown in the live activity feed and stored
     const msgs = (await (await page.request.get("/api/office/agents/research")).json()).messages as Array<{ from: string; to: string; kind: string; content: string }>;
     const result = msgs.find((m) => m.from === "research" && m.to === "orchestrator" && m.kind === "result");
