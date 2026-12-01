@@ -34,7 +34,7 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
 /** fetch() with SSRF checks on every redirect hop, a timeout and a response size cap. */
 export async function safeFetch(
   raw: string, init: RequestInit = {}, opts: { timeoutMs?: number; maxBytes?: number; maxRedirects?: number } = {},
-): Promise<{ status: number; headers: Headers; body: string; finalUrl: string; truncated: boolean }> {
+): Promise<{ status: number; headers: Headers; body: string; bytes: Buffer; finalUrl: string; truncated: boolean }> {
   const maxBytes = opts.maxBytes ?? 1_500_000;
   let url = (await assertPublicUrl(raw)).toString();
   for (let hop = 0; hop <= (opts.maxRedirects ?? 3); hop++) {
@@ -59,7 +59,8 @@ export async function safeFetch(
           chunks.push(value);
         }
       }
-      return { status: res.status, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), finalUrl: url, truncated };
+      const bytes = Buffer.concat(chunks);
+      return { status: res.status, headers: res.headers, body: bytes.toString("utf8"), bytes, finalUrl: url, truncated };
     } finally {
       clearTimeout(timer);
     }

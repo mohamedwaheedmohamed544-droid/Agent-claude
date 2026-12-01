@@ -1,0 +1,173 @@
+/**
+ * Skills Factory: parsing of importable formats into a library draft (docs/NSIP_ARCHITECTURE.md §7).
+ *
+ *   SKILL.md   — Markdown with a front-matter block (name, description, license, …); the body is the method.
+ *   skill.json — NSIP format: { key, content, contract?, resources?, license? }.
+ *   .zip       — a package containing SKILL.md or skill.json plus supporting files (templates/, references/,
+ *                examples/, …). Executable files are dropped (skills are declarative; decision D3).
+ *
+ * Parsing never trusts the input: sizes are bounded, paths are normalised, and the result is screened separately.
+ */
+import JSZip from "jszip";
+import { AppError } from "../../errors";
+import { keywordsFrom } from "../discovery";
+import { MAX_RESOURCE_BYTES, RESOURCE_PATH_RE, SKILL_KEY_RE, type ResourceKind, type SkillContentInput } from "../library-schema";
+import { isExecutablePath, type Finding } from "./screening";
+
+export interface ParsedResource { path: string; kind: ResourceKind; mediaType: string; text?: string; base64?: string; sizeBytes: number }
+export interface ParsedSkill {
+  key: string;
+  content: SkillContentInput;
+  contract: unknown | null;
+  resources: ParsedResource[];
+  license: string | null;
+  /** Things parsing changed or dropped (shown to the reviewer). */
+  notes: Finding[];
+}
+
+export const PACKAGE_LIMITS = { maxEntries: 300, maxUncompressedBytes: 20 * 1024 * 1024, maxMarkdownChars: 200_000 };
+const INSTRUCTIONS_MAX = 18_000;
+
+const reject = (msg: string) => new AppError(400, "invalid_skill_package", msg);
+
+// ───────────────────────── front matter ─────────────────────────
+
+/** A small, safe YAML subset: `key: value`, quoted strings, `[a, b]` lists and `- item` lists. Nothing is evaluated. */
+export function parseFrontMatter(md: string): { data: Record<string, string | string[]>; body: string } {
+  const m = md.replace(/^﻿/, "").match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
+  if (!m) return { data: {}, body: md };
+  const data: Record<string, string | string[]> = {};
+  let listKey: string | null = null;
+  const unquote = (v: string) => v.trim().replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  for (const line of m[1].split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const item = line.match(/^\s+-\s+(.*)$/) ?? line.match(/^-\s+(.*)$/);
+    if (item && listKey) { (data[listKey] as string[]).push(unquote(item[1])); continue; }
+    const kv = line.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase().replace(/-/g, "_");
+    const value = kv[2].trim();
+    if (!value) { data[key] = []; listKey = key; continue; }
+    listKey = null;
+    data[key] = /^\[.*\]$/.test(value) ? value.slice(1, -1).split(",").map(unquote).filter(Boolean) : unquote(value);
+  }
+  return { data, body: md.slice(m[0].length) };
+}
+
+const str = (v: string | string[] | undefined) => (Array.isArray(v) ? v.join(", ") : v ?? "").trim();
+const list = (v: string | string[] | undefined) => (Array.isArray(v) ? v : v ? v.split(",") : []).map((x) => x.trim()).filter(Boolean);
+
+export function toKey(raw: string): string {
+  const k = raw.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "s_$1").slice(0, 60);
+  return SKILL_KEY_RE.test(k) ? k : `skill_${Date.now().toString(36)}`;
+}
+
+function humanize(name: string): string {
+  const s = name.replace(/[-_]+/g, " ").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/** SKILL.md → draft. */
+export function parseSkillMarkdown(md: string, fallbackName = "Imported skill"): ParsedSkill {
+  if (md.length > PACKAGE_LIMITS.maxMarkdownChars) throw reject(`SKILL.md is too long (${md.length} characters; limit ${PACKAGE_LIMITS.maxMarkdownChars})`);
+  const { data, body } = parseFrontMatter(md);
+  const notes: Finding[] = [];
+  const rawName = str(data.name) || body.match(/^#\s+(.+)$/m)?.[1]?.trim() || fallbackName;
+  const name = humanize(str(data.title) || rawName).slice(0, 80);
+  const description = str(data.description);
+  const firstPara = body.replace(/^#.*$/gm, "").split(/\n\s*\n/).map((x) => x.trim()).find((x) => x.length > 20) ?? "";
+  const summary = (description || firstPara).replace(/\s+/g, " ").slice(0, 300);
+  const nameAr = str(data.name_ar) || str(data.namear);
+  if (!nameAr) notes.push({ severity: "warn", code: "missing_arabic_name", message: "No Arabic name was provided; the English name is used until a reviewer adds one", location: "content.nameAr" });
+  const resources: ParsedResource[] = [];
+  let instructions = body.trim();
+  if (instructions.length > INSTRUCTIONS_MAX) {
+    const cut = instructions.lastIndexOf("\n\n", INSTRUCTIONS_MAX);
+    instructions = `${instructions.slice(0, cut > 2000 ? cut : INSTRUCTIONS_MAX).trim()}\n\n(The complete method is in the resource SKILL.md.)`;
+    resources.push({ path: "SKILL.md", kind: "reference", mediaType: "text/markdown", text: md, sizeBytes: Buffer.byteLength(md) });
+    notes.push({ severity: "warn", code: "instructions_truncated", message: "The method was longer than the instructions limit; the full text is attached as the resource SKILL.md", location: "content.instructions" });
+  }
+  const tools = list(data.required_tools ?? data.nexus_tools);
+  if (data.allowed_tools) notes.push({ severity: "warn", code: "foreign_tools_ignored", message: `Ignored "allowed-tools" (${str(data.allowed_tools)}): they refer to another agent runtime; Nexus tools must be listed as required-tools`, location: "frontmatter.allowed-tools" });
+  return {
+    key: toKey(str(data.key) || rawName),
+    content: {
+      name, nameAr: nameAr || name, summary, description: description.slice(0, 2000),
+      keywords: (list(data.keywords).length ? list(data.keywords) : keywordsFrom(`${rawName} ${summary}`)).slice(0, 30),
+      domainKey: str(data.domain) || null, instructions, requiredTools: tools,
+    },
+    contract: null, resources, license: str(data.license) || null, notes,
+  };
+}
+
+/** skill.json (NSIP format) → draft. */
+export function parseSkillJson(text: string): ParsedSkill {
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(text); } catch { throw reject("skill.json is not valid JSON"); }
+  if (!j || typeof j !== "object" || typeof j.content !== "object") throw reject('skill.json must contain a "content" object');
+  const content = j.content as SkillContentInput;
+  const resources = Array.isArray(j.resources) ? (j.resources as ParsedResource[]).map((r) => ({
+    path: String(r.path ?? ""), kind: (r.kind ?? "reference") as ResourceKind, mediaType: String(r.mediaType ?? "text/plain"),
+    text: typeof r.text === "string" ? r.text : undefined, base64: typeof r.base64 === "string" ? r.base64 : undefined,
+    sizeBytes: typeof r.text === "string" ? Buffer.byteLength(r.text) : Math.floor(String(r.base64 ?? "").length * 0.75),
+  })) : [];
+  return { key: toKey(String(j.key ?? content.name ?? "imported_skill")), content, contract: j.contract ?? null, resources, license: typeof j.license === "string" ? j.license : null, notes: [] };
+}
+
+// ───────────────────────── packages ─────────────────────────
+
+const TEXT_TYPES: Record<string, string> = {
+  md: "text/markdown", markdown: "text/markdown", txt: "text/plain", json: "application/json", csv: "text/csv", yaml: "text/yaml", yml: "text/yaml",
+  xml: "application/xml", html: "text/html", htm: "text/html", tsv: "text/tab-separated-values",
+};
+const BINARY_TYPES: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+function kindOf(path: string): ResourceKind {
+  const top = path.split("/")[0].toLowerCase();
+  if (/^templates?$/.test(top)) return "template";
+  if (/^(references?|docs?|reference)$/.test(top)) return "reference";
+  if (/^examples?$/.test(top)) return "example";
+  if (/^schemas?$/.test(top)) return "schema";
+  return "asset";
+}
+
+/** A .zip package → draft. */
+export async function parseSkillPackage(buf: Buffer): Promise<ParsedSkill> {
+  let zip: JSZip;
+  try { zip = await JSZip.loadAsync(buf); } catch { throw reject("The package is not a valid .zip file"); }
+  const entries = Object.values(zip.files).filter((e) => !e.dir);
+  if (entries.length > PACKAGE_LIMITS.maxEntries) throw reject(`The package has too many files (${entries.length}; limit ${PACKAGE_LIMITS.maxEntries})`);
+  let declared = 0;
+  for (const e of entries) declared += (e as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
+  if (declared > PACKAGE_LIMITS.maxUncompressedBytes) throw reject("The package expands to an unsafe size");
+  const usable = entries.filter((e) => !/(^|\/)(__MACOSX|\.git|\.DS_Store|\.[^/]+)(\/|$)/.test(e.name));
+  const manifest = usable.find((e) => /(^|\/)SKILL\.md$/i.test(e.name) && e.name.split("/").length <= 2) ?? usable.find((e) => /(^|\/)skill\.json$/i.test(e.name) && e.name.split("/").length <= 2);
+  if (!manifest) throw reject("The package must contain SKILL.md or skill.json at its root (or in one top-level folder)");
+  const root = manifest.name.includes("/") ? manifest.name.slice(0, manifest.name.lastIndexOf("/") + 1) : "";
+  const text = await manifest.async("string");
+  const parsed = /\.json$/i.test(manifest.name) ? parseSkillJson(text) : parseSkillMarkdown(text, root.replace(/\/$/, "") || "Imported skill");
+  let total = 0;
+  for (const e of usable) {
+    if (e === manifest || !e.name.startsWith(root)) continue;
+    const path = e.name.slice(root.length);
+    if (/^LICEN[SC]E(\.(md|txt))?$/i.test(path) && !parsed.license) { parsed.license = (await e.async("string")).split("\n")[0].trim().slice(0, 200) || null; }
+    if (isExecutablePath(path)) {
+      parsed.notes.push({ severity: "warn", code: "executable_dropped", message: "Executable file not imported (skills are declarative; decision D3)", location: `resources.${path}` });
+      continue;
+    }
+    if (!RESOURCE_PATH_RE.test(path)) { parsed.notes.push({ severity: "warn", code: "path_dropped", message: "File skipped: unsupported path", location: `resources.${path}` }); continue; }
+    const ext = path.split(".").pop()!.toLowerCase();
+    const bytes = await e.async("nodebuffer");
+    if (bytes.length > MAX_RESOURCE_BYTES) { parsed.notes.push({ severity: "warn", code: "resource_too_large", message: "File skipped: larger than 4 MB", location: `resources.${path}` }); continue; }
+    total += bytes.length;
+    if (TEXT_TYPES[ext]) parsed.resources.push({ path, kind: kindOf(path), mediaType: TEXT_TYPES[ext], text: bytes.toString("utf8"), sizeBytes: bytes.length });
+    else if (BINARY_TYPES[ext]) parsed.resources.push({ path, kind: kindOf(path), mediaType: BINARY_TYPES[ext], base64: bytes.toString("base64"), sizeBytes: bytes.length });
+    else parsed.notes.push({ severity: "warn", code: "type_dropped", message: `File skipped: unsupported type ".${ext}"`, location: `resources.${path}` });
+  }
+  if (total > PACKAGE_LIMITS.maxUncompressedBytes) throw reject("The package's files are too large in total");
+  return parsed;
+}
