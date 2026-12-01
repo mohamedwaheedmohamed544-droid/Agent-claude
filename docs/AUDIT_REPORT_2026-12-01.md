@@ -20,6 +20,8 @@ All tests ran against isolated local PostgreSQL databases (`nexus_test`, `nexus_
 | 6 | Low (defense in depth) | "Run schedule now" updated `last_run_at` by id only. It was not exploitable, because ownership is checked first. | `src/lib/schedules/store.ts` (`runScheduleNow`) | The update is scoped to the workspace. | Cross-tenant e2e (below) |
 | 7 | High (introduced and caught in this session, never deployed) | The admin panel's new Usage page crashed: the chart components required the customer session. | `src/components/analytics/charts.tsx`, `format.ts` | Switched to the session-independent translation hook. | e2e `admin-panel.spec.ts`, plus a page-error guard on every panel test |
 | 8 | Medium | Responsive layout: grids with no explicit single column sized themselves to their widest content and scrolled sideways. | `/agents/new` (phone +703px, tablet +281px) in `src/components/agent-management/builder.tsx`; `/integrations` in Arabic on phone (+8px) in `src/app/(app)/integrations/page.tsx`; admin Platform health and Usage on phone (+123px) in `platform-health-view.tsx` and `usage-view.tsx` | `grid-cols-[minmax(0,1fr)]` on small screens. | New `e2e/responsive.spec.ts`: failed before the fix, 4/4 after |
+| 10 | **Critical** (npm advisory) | `cross-spawn` 7.0.6: command injection when spawning batch files on Windows (GHSA-ghv9-86vm-4v8m). Pulled in transitively via eslint and cross-env. | `package-lock.json` | Upgraded to 7.1.2, a patch release; lockfile change only. | `npm audit --omit=dev`: no high or critical findings remain |
+| 11 | Medium | On phones, any table with a screen-reader-only header label widened the whole page. The label is absolutely positioned and escaped the table's scroll box (scrollWidth 828px at 390px). Found on the admin Usage page once tool data existed. | `src/components/ui.tsx` (`Table`) | The table's scroll wrapper is `relative`, so these labels stay inside it. Applies to every table in the app. | `e2e/responsive.spec.ts` now seeds wide data; 4/4 pass |
 | 9 | Owner request | Customers could change the AI models, providers and tools, and could see technical analytics (model usage, tool outcomes, API requests, system health). | `src/components/settings/*`, `analytics-dashboard.tsx` | Removed from the customer UI. `PATCH /api/settings` refuses `ai`, `models` and `disabledTools` (403 `managed_by_platform`). New admin page `/admin-panel/usage` (`GET /api/admin/usage`). | e2e `admin-panel.spec.ts` |
 
 ## 2. Reviewed, no defect found
@@ -52,8 +54,8 @@ All tests ran against isolated local PostgreSQL databases (`nexus_test`, `nexus_
 | `next build` (Next.js 16.4.6, Turbopack) | pass |
 | Migrations on an empty database, run twice | 31 applied, then 0 (idempotent) |
 | Vitest (unit + integration on real PostgreSQL) | **433 / 433** passed, 52 files |
-| Playwright end-to-end, full suite (production build) | see section 6 |
-| `npm audit --omit=dev` | 2 moderate (`uuid` via `exceljs`, buffer-argument edge case); no high or critical |
+| Playwright end-to-end, full suite (production build) | **60 / 60** passed in 9.4 minutes (final run, after all fixes) |
+| `npm audit --omit=dev` | after the fix: 2 moderate (`uuid` via `exceljs`, buffer-argument edge case); no high or critical |
 
 Suites covered by Playwright:
 - API: auth, CSRF, roles, emergency stop, approvals bound to parameters, cron secret;
@@ -67,7 +69,7 @@ Suites covered by Playwright:
 - organizations, data export/deletion, learning, workflows, onboarding;
 - desktop UI in EN/AR, light and dark;
 - mobile drawer;
-- responsive (4);
+- responsive (4, phone and tablet, EN/AR, with seeded data);
 - agents and the 3D office.
 
 ## 4. Not verified, and why
@@ -88,4 +90,4 @@ Suites covered by Playwright:
 
 - The production build passes locally.
 - This branch is **not merged and not deployed**. Merging deploys to production, so it waits for the owner's go-ahead.
-- Final full e2e run: recorded in the PR description.
+- Earlier full runs during this audit failed on three things: the Usage-page crash (#7), phone overflow (#8, #11) and once the known 3D-office timing test under CPU load. Each failure was fixed or re-run alone before the final 60/60 run.
