@@ -18,11 +18,11 @@ test.describe("Security hardening", () => {
     }
   });
 
-  test("a workspace owner has no platform access: the admin API does not exist on the platform domain", async ({ baseURL }) => {
+  test("a workspace owner has no platform access: a customer session is not an admin panel session", async ({ baseURL }) => {
     const ctx = await pwRequest.newContext({ baseURL });
     await signup(ctx); // owner of their own workspace
-    expect((await ctx.get("/api/admin/encryption")).status()).toBe(404);
-    expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(404);
+    expect((await ctx.get("/api/admin/encryption")).status()).toBe(401);
+    expect((await ctx.post("/api/admin/encryption", { headers: { origin: baseURL! } })).status()).toBe(401);
     const health = await ctx.get("/api/health/workspace");
     expect(health.status()).toBe(200);
     expect((await health.json()).encryption ?? null).toBeNull(); // encryption status lives in the admin panel only
