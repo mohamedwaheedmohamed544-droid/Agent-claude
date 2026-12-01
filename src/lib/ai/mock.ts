@@ -95,7 +95,13 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     const m = userText.match(/<user_request>([\s\S]*?)<\/user_request>/);
     return done(JSON.stringify(planFor((m?.[1] ?? userText).trim())));
   }
-  if (req.jsonSchema?.name === "skill_output") return done(JSON.stringify(sampleFromJsonSchema(req.jsonSchema.schema)));
+  if (req.jsonSchema?.name === "skill_output") {
+    // Test hooks: "[invalid-once]" breaks the contract on the first attempt only; "[invalid-always]" on every attempt.
+    const retry = userText.includes("Previous attempt failed validation");
+    if (userText.includes("[invalid-always]") || (userText.includes("[invalid-once]") && !retry)) return done("{}");
+    if (userText.includes("[fail-skill]")) throw new Error("mock: simulated provider failure in skill");
+    return done(JSON.stringify(sampleFromJsonSchema(req.jsonSchema.schema)));
+  }
   if (req.jsonSchema?.name === "step_condition") return done(JSON.stringify({ proceed: true, reason: "mock: condition satisfied" }));
   if (req.jsonSchema?.name === "agent_draft") {
     const m = userText.match(/<request>([\s\S]*?)<\/request>/);
