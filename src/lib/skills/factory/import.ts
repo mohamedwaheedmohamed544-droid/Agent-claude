@@ -44,16 +44,20 @@ export async function findDuplicates(scope: Scope, key: string, content: SkillCo
   for (const r of identical) if (r.key !== excludeKey) out.push({ key: r.key, scope: r.ws ? "workspace" : "global", kind: "identical", similarity: 1 });
   const same = await queryOne<{ ws: string | null }>(`SELECT s.workspace_id AS ws FROM skills s WHERE ${visible} AND s.key=$2 LIMIT 1`, [scope ?? ZERO, key]);
   if (same && key !== excludeKey && !out.some((d) => d.key === key)) out.push({ key, scope: same.ws ? "workspace" : "global", kind: "same_key", similarity: 1 });
-  // Near duplicates: same normalised name, or strongly overlapping name + summary + keywords.
-  const mine = termSet(`${content.name} ${content.summary} ${content.keywords.join(" ")}`);
+  // Near duplicates: the same normalised name, or names that overlap AND descriptions that overlap strongly.
+  // (Overlap of descriptions alone is not enough: skills written from a common template share most of their wording.)
+  const mine = termSet(`${content.summary} ${content.keywords.join(" ")}`);
+  const myName = termSet(content.name);
   const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const rows = await query<{ key: string; ws: string | null; name: string; name_ar: string; summary: string; keywords: string[] }>(
     `SELECT s.key, s.workspace_id AS ws, s.name, s.name_ar, s.summary, s.keywords FROM skills s WHERE ${visible} AND s.lifecycle <> 'deprecated'`, [scope ?? ZERO]);
   for (const r of rows) {
     if (r.key === excludeKey || out.some((d) => d.key === r.key)) continue;
-    const sim = norm(r.name) === norm(content.name) || (content.nameAr !== content.name && norm(r.name_ar) === norm(content.nameAr)) ? 0.95
-      : jaccard(mine, termSet(`${r.name} ${r.summary} ${r.keywords.join(" ")}`));
-    if (sim >= 0.6) out.push({ key: r.key, scope: r.ws ? "workspace" : "global", kind: "similar", similarity: Math.round(sim * 100) / 100 });
+    const sameName = norm(r.name) === norm(content.name) || (content.nameAr !== content.name && norm(r.name_ar) === norm(content.nameAr));
+    const nameOverlap = jaccard(myName, termSet(r.name));
+    const bodyOverlap = jaccard(mine, termSet(`${r.summary} ${r.keywords.join(" ")}`));
+    const sim = sameName ? 0.95 : nameOverlap >= 0.5 && bodyOverlap >= 0.5 ? (nameOverlap + bodyOverlap) / 2 : 0;
+    if (sim >= 0.5) out.push({ key: r.key, scope: r.ws ? "workspace" : "global", kind: "similar", similarity: Math.round(sim * 100) / 100 });
   }
   return out.sort((a, b) => b.similarity - a.similarity).slice(0, 10);
 }
