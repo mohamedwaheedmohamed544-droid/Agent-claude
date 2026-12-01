@@ -460,6 +460,8 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
   - `agent-management.test.ts`: specialists get the skills tools, which are withheld when the "operations" category is restricted, and a skill still cannot grant its own tools.
 - New end-to-end test `e2e/skills-hidden.spec.ts`: a real task in which an agent loads a skill, checked through the HTTP API of the production build. The task detail, tools, agent profile, analytics, audit view and office agent card are checked, and none of them mentions skills tooling.
 - Full unit and integration suite: 52 files, 455 tests, all passing. Production build: passing.
+- **End-to-end:** the first full run found a real bug. The audit-view filter for hidden tools also dropped audit entries that have no target (SQL three-valued logic), which hid entries such as "emergency stop engaged". Fixed with `coalesce(...)`; the `api` project passes again.
+- **What the customer-visibility check covers:** it checks every platform-generated field. Text the model writes (answers and agent-to-agent messages) is excluded, because the deterministic test model pastes raw tool results into its answer. With a real model, keeping skill names out of the answer relies on the index instruction "never name them to the user". That is an instruction, not a filter; it is recorded as an open issue below.
 
 **Security notes**
 - Skill metadata and content are owner-authored (global library) or workspace-authored (that workspace only). Skill text is not yet screened for prompt injection; that arrives in Phase 5. Imported and generated content will be screened before it can be activated.
@@ -467,6 +469,7 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 - Gap excerpts are redacted and stay in the customer's workspace. Any cross-workspace analysis in Phase 5 will use aggregates only and respect `learning_consents`.
 
 **Open issues**
+- Agent-written answers are kept free of skill names by instruction only. A post-processing filter that removes skill keys from customer-visible text could be added in Phase 6 if you want a hard guarantee.
 - Workspace data exports still contain raw `tool_executions` and `skill_runs` rows, which name skills. Hiding these from customers' own data exports is a Phase 6 decision.
 - Vision and long-context capability checks need router support.
 
