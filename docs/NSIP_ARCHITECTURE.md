@@ -461,6 +461,7 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 - New end-to-end test `e2e/skills-hidden.spec.ts`: a real task in which an agent loads a skill, checked through the HTTP API of the production build. The task detail, tools, agent profile, analytics, audit view and office agent card are checked, and none of them mentions skills tooling.
 - Full unit and integration suite: 52 files, 455 tests, all passing. Production build: passing.
 - **End-to-end:** the first full run found a real bug. The audit-view filter for hidden tools also dropped audit entries that have no target (SQL three-valued logic), which hid entries such as "emergency stop engaged". Fixed with `coalesce(...)`; the `api` project passes again.
+- **Full end-to-end suite after the fix:** all 15 projects, 54 passed (including the new `skills-hidden` project).
 - **What the customer-visibility check covers:** it checks every platform-generated field. Text the model writes (answers and agent-to-agent messages) is excluded, because the deterministic test model pastes raw tool results into its answer. With a real model, keeping skill names out of the answer relies on the index instruction "never name them to the user". That is an instruction, not a filter; it is recorded as an open issue below.
 
 **Security notes**
