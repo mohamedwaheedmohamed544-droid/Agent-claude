@@ -21,6 +21,7 @@ export default defineConfig({
     { name: "tenancy", testMatch: /tenancy\.spec\.ts/ },
     { name: "hardening", testMatch: /hardening\.spec\.ts/ },
     { name: "admin-panel", testMatch: /admin-panel\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "admin-skills", testMatch: /admin-skills\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "mfa", testMatch: /mfa\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "organizations", testMatch: /organizations\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "data", testMatch: /data\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
