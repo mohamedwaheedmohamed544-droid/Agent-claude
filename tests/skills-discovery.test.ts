@@ -77,7 +77,8 @@ describe("relevance and rejection", () => {
   it("offers nothing for unrelated requests, and a single generic word is never auto-selected", async () => {
     const u = await makeUser();
     for (const text of ["Write a Python function that parses JSON logs", "Plan a wedding menu for 200 guests", "Translate this poem into French", "ما هي عاصمة اليابان"]) {
-      const r = await discoverSkills({ workspaceId: u.workspaceId, agent: agent(), text });
+      // Nothing is auto-offered (other suites may add library skills that weakly share a word, e.g. "planning").
+      const r = await discoverSkills({ workspaceId: u.workspaceId, agent: agent(), text, minScore: DISCOVERY.autoSelect });
       expect(r.skills, text).toEqual([]);
     }
     const generic = await discoverSkills({ workspaceId: u.workspaceId, agent: agent(), text: "Help this customer", minScore: 0 });
