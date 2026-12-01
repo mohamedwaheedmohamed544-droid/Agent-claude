@@ -1,49 +1,13 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 import { timeStep, totpAt } from "../src/lib/auth/totp";
 import { PASSWORD } from "./helpers";
+import { ADMIN, ADMIN_PASS, ADMIN_USER, PORT, SETUP_CODE, adminApi, adminSession, resetPanel, sql } from "./admin-helpers";
 
 /** Owner-only admin panel at /admin-panel: its own sign-in, mandatory two-step verification, no customer access. */
-const PORT = Number(process.env.E2E_PORT ?? 3100);
-const ADMIN = `http://localhost:${PORT}`;
-const ADMIN_USER = "e2e-owner";
-const ADMIN_PASS = "e2e-admin-password-2026";
-const SETUP_CODE = "e2e-owner-setup-code-2026";
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
 const SECRET = `SECRET-${randomUUID()}`;
 
 test.describe.configure({ mode: "serial" });
-
-async function sql(text: string, params: unknown[] = []) {
-  const c = new Client({ connectionString: DB });
-  await c.connect();
-  try { return (await c.query(text, params)).rows; } finally { await c.end(); }
-}
-async function resetPanel() {
-  await sql("DELETE FROM admin_panel_sessions");
-  await sql("DELETE FROM admin_panel_mfa");
-  await sql("DELETE FROM admin_panel_recovery_codes");
-  await sql("DELETE FROM login_failures WHERE email LIKE 'admin-panel:%'");
-}
-/** Calls the panel's API from inside the page, exactly as the panel's own screens do. */
-async function adminApi(page: Page, path: string, init: { method?: string; body?: unknown } = {}) {
-  if (!page.url().startsWith(ADMIN)) await page.goto(`${ADMIN}/admin-panel/login`);
-  return page.evaluate(async ({ path, init }) => {
-    const res = await fetch(path, { method: init.method ?? (init.body !== undefined ? "POST" : "GET"), credentials: "same-origin",
-      headers: init.body !== undefined ? { "content-type": "application/json" } : undefined, body: init.body !== undefined ? JSON.stringify(init.body) : undefined });
-    const text = await res.text();
-    return { status: res.status, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
-  }, { path, init });
-}
-/** Signs in to the panel through its API and turns the second factor on (fresh set-up). */
-async function adminSession(page: Page) {
-  await resetPanel();
-  expect((await adminApi(page, "/api/admin/auth/session", { body: { username: ADMIN_USER, password: ADMIN_PASS } })).status).toBe(200);
-  const setup = (await adminApi(page, "/api/admin/auth/mfa/setup", { body: { setupCode: SETUP_CODE } })).json;
-  expect((await adminApi(page, "/api/admin/auth/mfa/enable", { body: { code: totpAt(setup.secret, timeStep() - 1) } })).status).toBe(200);
-  return setup.secret as string;
-}
 /** A customer of the platform, in its own browser context, with planted content and some usage. */
 async function customer(browser: Browser) {
   const ctx = await browser.newContext({ baseURL: `http://localhost:${PORT}` });
