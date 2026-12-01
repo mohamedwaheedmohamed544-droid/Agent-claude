@@ -120,7 +120,7 @@ export function DataSection({ data, onSaved }: { data: SettingsResponse; onSaved
   );
 }
 
-const SCOPES = ["quality_signals", "deidentified_patterns"] as const;
+const SCOPES = ["quality_signals", "deidentified_patterns", "capability_gaps"] as const;
 
 /** Central platform learning (Product Master V1.1 §8.2): explicit, scoped, withdrawable; off by default. */
 function ConsentCard({ owner }: { owner: boolean }) {

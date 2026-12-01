@@ -132,8 +132,7 @@ export async function learningInsights(workspaceId: string, quality?: AgentQuali
 
 /**
  * capability_gaps: keywords of requests no specialised skill matched may feed the platform's skill-gap recommendations
- * (terms shared by several requests only; never excerpts). Not shown in the customer settings yet — pending the owner's
- * decision on wording (docs/NSIP_ARCHITECTURE.md, phase 5).
+ * (terms shared by several requests only; never excerpts). Offered in Settings → Data with the owner-approved wording.
  */
 export const CENTRAL_SCOPES = ["quality_signals", "deidentified_patterns", "capability_gaps"] as const;
 export type CentralScope = (typeof CENTRAL_SCOPES)[number];
