@@ -195,7 +195,7 @@ const META_SELECT = `
   SELECT s.id, s.key, s.workspace_id AS "workspaceId", s.name, s.name_ar AS "nameAr", s.summary, s.keywords, d.key AS "domainKey", s.domain_id AS "domainId",
          s.lifecycle, s.enabled, s.executable, s.active_version AS "activeVersion",
          COALESCE((SELECT max(v.version) FROM skill_versions v WHERE v.workspace_id IS NOT DISTINCT FROM s.workspace_id AND v.skill_key=s.key), 0) AS "latestVersion",
-         s.classification, s.required_tools AS "requiredTools", s.depends_on AS "dependsOn", s.source,
+         s.classification, s.required_clearance AS "requiredClearance", s.required_tools AS "requiredTools", s.depends_on AS "dependsOn", s.source,
          (s.workspace_id IS NULL AND s.source->>'kind' IS DISTINCT FROM 'authored' AND s.source->>'kind' IS DISTINCT FROM 'imported'
            AND s.source->>'kind' IS DISTINCT FROM 'generated' AND s.source->>'kind' IS DISTINCT FROM 'external') AS builtin,
          s.created_at AS "createdAt", s.updated_at AS "updatedAt"

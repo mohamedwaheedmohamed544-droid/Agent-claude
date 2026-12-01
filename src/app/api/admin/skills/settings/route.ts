@@ -9,9 +9,12 @@ import { query } from "@/lib/db";
 /** Configuration: billing workspace for generation/tests, discovery switch and thresholds; plus workspaces to choose from. */
 export const GET = adminRoute(async ({ req }) => {
   const q = (new URL(req.url).searchParams.get("q") ?? "").trim().slice(0, 100);
+  const settings = await getSkillSettings();
+  // The chosen billing workspace is always included so its name shows even when it is not in the first page.
   const workspaces = await query<{ id: string; name: string; createdAt: string }>(
-    `SELECT id, name, created_at AS "createdAt" FROM workspaces WHERE ($1 = '' OR name ILIKE '%' || $1 || '%') ORDER BY created_at LIMIT 50`, [q]);
-  return { settings: await getSkillSettings(), platformSwitch: discoveryEnabled(), envBillingWorkspace: Boolean(process.env.NEXUS_PLATFORM_WORKSPACE_ID), workspaces };
+    `SELECT id, name, created_at AS "createdAt" FROM workspaces WHERE ($1 = '' OR name ILIKE '%' || $1 || '%') OR id = $2
+      ORDER BY (id = $2) DESC, created_at LIMIT 51`, [q, settings.billingWorkspaceId ?? "00000000-0000-0000-0000-000000000000"]);
+  return { settings, platformSwitch: discoveryEnabled(), envBillingWorkspace: Boolean(process.env.NEXUS_PLATFORM_WORKSPACE_ID), workspaces };
 }, { rate: SKILLS_READ });
 
 const Put = z.object({

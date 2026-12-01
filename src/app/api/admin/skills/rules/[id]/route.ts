@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { readJson } from "@/lib/api";
 import { adminRoute } from "@/lib/admin-panel/route";
-import { ownerActor, Reason, SKILLS_WRITE } from "@/lib/admin-panel/skills-api";
+import { ownerActor, Reason, SKILLS_READ, SKILLS_WRITE } from "@/lib/admin-panel/skills-api";
 import { listRules, removeRule } from "@/lib/skills/governance";
 
-export const GET = adminRoute(async () => ({ rules: await listRules() }));
+/** All access rules (the `:id` segment is ignored for GET; the UI uses `rules/all`). */
+export const GET = adminRoute(async () => ({ rules: await listRules() }), { rate: SKILLS_READ });
 
 export const DELETE = adminRoute(async ({ req, ip, params }) => {
   const b = z.object({ reason: Reason }).strict().parse(await readJson(req));

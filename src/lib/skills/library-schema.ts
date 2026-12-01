@@ -84,7 +84,7 @@ export interface SkillSource { kind: "builtin" | "authored" | "imported" | "gene
 export interface SkillMeta {
   id: string; key: string; workspaceId: string | null; name: string; nameAr: string; summary: string; keywords: string[];
   domainKey: string | null; domainPath: string[]; lifecycle: SkillLifecycle; enabled: boolean; executable: boolean;
-  activeVersion: number | null; latestVersion: number; classification: string; requiredTools: string[]; dependsOn: string[];
+  activeVersion: number | null; latestVersion: number; classification: string; requiredClearance: string; requiredTools: string[]; dependsOn: string[];
   source: SkillSource; builtin: boolean; createdAt: string; updatedAt: string;
 }
 

@@ -132,7 +132,7 @@ export async function importSkill(p: IntakeOptions & { filename: string; data: B
 export async function listImports(scope: Scope | "all", limit = 50) {
   return query(
     `SELECT id, workspace_id AS "workspaceId", source_type AS "sourceType", source_ref AS "sourceRef", license, status, skill_key AS "skillKey", version,
-            report->'screening'->>'verdict' AS verdict, jsonb_array_length(coalesce(report->'duplicates','[]'::jsonb)) AS duplicates, created_by AS "createdBy", created_at AS "createdAt"
+            report->'screening'->>'verdict' AS verdict, jsonb_array_length(coalesce(report->'duplicates','[]'::jsonb)) AS duplicates, report->'screening'->'findings' AS findings, created_by AS "createdBy", created_at AS "createdAt"
        FROM skill_imports WHERE ($1::text = 'all' OR workspace_id IS NOT DISTINCT FROM $2::uuid) ORDER BY created_at DESC LIMIT $3`,
     [scope === "all" ? "all" : "one", scope === "all" ? null : scope, Math.min(200, limit)]);
 }

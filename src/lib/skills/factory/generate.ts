@@ -120,7 +120,7 @@ export async function generateSkill(p: { scope: Scope; brief: string; domainKey?
 export async function listGenerations(scope: Scope | "all", limit = 50) {
   return query(
     `SELECT id, brief, status, skill_key AS "skillKey", version, model, input_tokens AS "inputTokens", output_tokens AS "outputTokens", cost_usd AS "costUsd",
-            report->'screening'->>'verdict' AS verdict, created_by AS "createdBy", created_at AS "createdAt"
+            report->'screening'->>'verdict' AS verdict, report->'screening'->'findings' AS findings, created_by AS "createdBy", created_at AS "createdAt"
        FROM skill_generations WHERE ($1::text = 'all' OR workspace_id IS NOT DISTINCT FROM $2::uuid) ORDER BY created_at DESC LIMIT $3`,
     [scope === "all" ? "all" : "one", scope === "all" ? null : scope, Math.min(200, limit)]);
 }
