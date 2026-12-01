@@ -32,7 +32,7 @@ export const EXPORTED: Record<string, { omit?: string[]; base64?: string[] }> = 
   meeting_messages: {}, meetings: {},
   memory_items: { omit: ["embedding"] },
   messages: {}, model_eval_results: {}, model_eval_runs: {}, office_settings: {}, office_workstations: {}, office_zones: {},
-  scheduled_tasks: {}, skill_gap_signals: {}, skill_generations: {}, skill_imports: {}, skill_resources: { base64: ["content"] }, skill_runs: {}, skill_versions: {}, skills: { omit: ["embedding", "tsv"] }, task_steps: {}, tasks: {}, tool_executions: {},
+  scheduled_tasks: {}, skill_gap_signals: {}, skill_generations: {}, skill_imports: {}, skill_resources: { base64: ["content"] }, skill_reviews: {}, skill_runs: {}, skill_versions: {}, skills: { omit: ["embedding", "tsv"] }, task_steps: {}, tasks: {}, tool_executions: {},
   usage_records: {}, work_items: {},
   workflow_triggers: { omit: ["secret_hash"] },
   workflows: {}, workforce_blueprints: {},
@@ -47,6 +47,7 @@ export const NOT_EXPORTED: Record<string, string> = {
   embeddings: "derived vectors (re-created by processing)",
   agent_presence: "transient live state of the virtual office",
   llm_cache: "derived, expiring cache of internal model decisions",
+  skill_access_rules: "platform governance rules set by the platform owner (not workspace data)",
   workspace_members: "exported separately as `members` (name, email, role)",
 };
 
