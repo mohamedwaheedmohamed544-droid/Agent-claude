@@ -1,0 +1,47 @@
+# migrations — commit 1ccfbbe01886f59b8650053e9e8064355ce74509 — 2026-12-01T12:56:00Z — node v22.23.5
+# command: fresh database nexus_verify: migrate twice, then schema checks
+
+NOTICE:  database "nexus_verify" does not exist, skipping
+## run 1
+[migrate] applying 001_init.sql
+[migrate] applying 002_file_dedupe_index.sql
+[migrate] applying 003_claude_voyage_embeddings.sql
+[migrate] applying 004_virtual_office.sql
+[migrate] applying 005_dynamic_agents.sql
+[migrate] applying 006_presence_statuses.sql
+[migrate] applying 007_onboarding.sql
+[migrate] applying 008_scheduled_tasks.sql
+[migrate] applying 009_invitations.sql
+[migrate] applying 010_workflows.sql
+[migrate] applying 011_data_classification_protocol.sql
+[migrate] applying 012_executable_skills.sql
+[migrate] applying 013_memory_classification.sql
+[migrate] applying 014_workflow_triggers.sql
+[migrate] applying 015_multi_provider.sql
+[migrate] applying 016_connector_health.sql
+[migrate] applying 017_budgets.sql
+[migrate] applying 018_organizations.sql
+[migrate] applying 019_data_lifecycle.sql
+[migrate] applying 020_feedback_learning.sql
+[migrate] applying 021_runtime_optimizer.sql
+[migrate] applying 021a_dedupe_live_approvals.sql
+[migrate] applying 022_execution_reliability.sql
+[migrate] applying 023_observability.sql
+[migrate] applying 024_cache_policy.sql
+[migrate] applying 025_platform_roles.sql
+[migrate] applying 026_mfa_lockout.sql
+[migrate] applying 027_platform_audit_log.sql
+[migrate] applying 028_platform_ai_policy.sql
+[migrate] applying 029_customer_accounts.sql
+[migrate] applying 030_admin_panel.sql
+[migrate] applying 031_admin_panel_enroll_gate.sql
+[migrate] done — 32 applied, 0 already up to date
+exit=0
+## run 2 (idempotency)
+[migrate] done — 0 applied, 32 already up to date
+exit=0
+## checks
+schema_migrations rows: 32
+tables: 74
+admin_panel_sessions.enroll_allowed: 1
+audit log triggers: 2

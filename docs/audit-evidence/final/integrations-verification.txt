@@ -1,0 +1,13 @@
+# integrations — commit 1ccfbbe01886f59b8650053e9e8064355ce74509 — 2026-12-01T12:56:46Z
+# command: npx tsx scripts/verify-integrations.ts   (credentials available in this environment: none)
+
+SKIPPED  Anthropic                            no API key in this environment — not tested
+SKIPPED  OpenAI                               no API key in this environment — not tested
+SKIPPED  Gemini                               no API key in this environment — not tested
+SKIPPED  Google OAuth                         missing GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, NEXUS_ENCRYPTION_KEY — not tested
+SKIPPED  Microsoft OAuth                      missing MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, NEXUS_ENCRYPTION_KEY — not tested
+SKIPPED  HubSpot                              per-workspace key; needs --workspace — not tested
+SKIPPED  E-mail delivery                      not sent (opt-in: --send-test-email <address> --via google|microsoft)
+
+0 passed, 0 failed, 7 not tested
+exit=0
