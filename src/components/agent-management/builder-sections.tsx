@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, Check, Info, Plus, Search, ShieldAlert, Star, X } from "lucide-react";
+import { Info, Plus, ShieldAlert } from "lucide-react";
 import { Alert, Badge, Button, Dialog, Field, Input, RiskBadge, Select, Switch, Textarea, cx } from "@/components/ui";
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
@@ -11,14 +11,12 @@ import { AVATAR_PRESETS } from "@/lib/office/avatars";
 import type { CharacterAppearance, LayoutMeetingRoom } from "@/lib/office/types";
 import type { AgentPermissions, AvatarAnimation, ModelTier } from "@/lib/agents/types";
 import { AgentFace, AgentMultiPick, ChipsInput, ListInput } from "./shared";
-import { SkillDialog } from "./skill-dialog";
 import {
-  TOOL_CATEGORY_ORDER, localDept, localName, localSkill, slugPreview,
-  type AgentDefinitionInput, type AgentListItem, type AgentValidation, type DepartmentRecord, type ModelsResponse, type SkillRecord, type ToolInfo,
+  TOOL_CATEGORY_ORDER, localDept, localName, slugPreview,
+  type AgentDefinitionInput, type AgentListItem, type AgentValidation, type DepartmentRecord, type ModelsResponse, type ToolInfo,
 } from "./types";
 
 export interface BuilderLookups {
-  skills: SkillRecord[];
   tools: ToolInfo[];
   models: ModelsResponse | null;
   agents: AgentListItem[];
@@ -26,7 +24,6 @@ export interface BuilderLookups {
   meetingRooms: LayoutMeetingRoom[];
   validation: AgentValidation | null;
   validating: boolean;
-  reloadSkills: () => Promise<void>;
   reloadDepartments: () => Promise<void>;
 }
 
@@ -310,137 +307,7 @@ export function AISection({ c, set, err, lk }: SectionProps) {
   );
 }
 
-// ───────────── 4. Skills ─────────────
-
-export function SkillsSection({ c, set, err, lk }: SectionProps) {
-  const { t, locale } = useApp();
-  const [q, setQ] = useState("");
-  const [cat, setCat] = useState("");
-  const [creating, setCreating] = useState(false);
-  const byKey = useMemo(() => new Map(lk.skills.map((s) => [s.key, s])), [lk.skills]);
-  const toolMap = useMemo(() => new Map(lk.tools.map((x) => [x.name, x])), [lk.tools]);
-  const assigned = new Set(c.skills.map((s) => s.key));
-  const cats = [...new Set(lk.skills.map((s) => s.category))].sort();
-  const available = lk.skills.filter((s) => !assigned.has(s.key) && (!cat || s.category === cat)
-    && (!q.trim() || `${s.name} ${s.nameAr} ${s.description} ${s.key}`.toLowerCase().includes(q.trim().toLowerCase())));
-  const v = lk.validation;
-
-  const assign = (key: string) => set((x) => (x.skills.some((s) => s.key === key) ? x : { ...x, skills: [...x.skills, { key, mandatory: false }] }));
-  const addTool = (name: string) => set((x) => ({ ...x, tools: x.tools.includes(name) ? x.tools : [...x.tools, name] }));
-
-  return (
-    <div className="space-y-6">
-      <Alert tone="info">{t("agents.skills.grantNote")}</Alert>
-
-      <Group title={t("agents.builder.skills.assigned", { n: c.skills.length })}>
-        {c.skills.length === 0 ? <p className="text-[13px] text-fg-3">{t("agents.builder.skills.none")}</p> : (
-          <ul className="space-y-2">
-            {c.skills.map((a) => {
-              const s = byKey.get(a.key);
-              const missTools = (s?.requiredTools ?? []).filter((x) => !c.tools.includes(x));
-              const missDeps = (s?.dependsOn ?? []).filter((x) => !assigned.has(x));
-              return (
-                <li key={a.key} className="rounded-xl border border-border p-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-fg">{s ? localSkill(s, locale) : a.key}</p>
-                      {s ? <p className="truncate text-[12px] text-fg-3">{s.description}</p> : <p className="text-[12px] text-warning">{t("agents.builder.skills.unknown")}</p>}
-                    </div>
-                    <label className="inline-flex items-center gap-1.5 text-[12.5px] text-fg-2">
-                      <input type="checkbox" checked={a.mandatory} className="size-4 accent-[var(--accent)]"
-                        onChange={(e) => set((x) => ({ ...x, skills: x.skills.map((k) => (k.key === a.key ? { ...k, mandatory: e.target.checked } : k)) }))} />
-                      <Star className="size-3.5" aria-hidden />{t("agents.builder.skills.mandatory")}
-                    </label>
-                    <Button type="button" size="icon" variant="ghost" aria-label={t("agents.common.removeItem", { item: s ? localSkill(s, locale) : a.key })}
-                      onClick={() => set((x) => ({ ...x, skills: x.skills.filter((k) => k.key !== a.key) }))}><X className="size-4" /></Button>
-                  </div>
-                  {(missTools.length > 0 || missDeps.length > 0) ? (
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px]">
-                      <AlertTriangle className="size-3.5 text-warning" aria-hidden />
-                      {missTools.map((x) => <Badge key={x} tone="warning"><span dir="ltr" className="font-mono">{x}</span></Badge>)}
-                      {missDeps.map((x) => <Badge key={x} tone="warning">{byKey.get(x) ? localSkill(byKey.get(x)!, locale) : x}</Badge>)}
-                    </div>
-                  ) : s && (s.requiredTools.length > 0 || s.dependsOn.length > 0) ? (
-                    <p className="mt-2 inline-flex items-center gap-1 text-[12px] text-success"><Check className="size-3.5" />{t("agents.builder.skills.depsOk")}</p>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {err("skills") && <p className="text-xs text-danger">{err("skills")}</p>}
-      </Group>
-
-      {v && (v.missingTools.length > 0 || v.missingSkills.length > 0) && (
-        <Group title={t("agents.builder.skills.missingTitle")} description={t("agents.builder.skills.missingHint")}>
-          <ul className="space-y-2">
-            {v.missingTools.map((name) => {
-              const tool = toolMap.get(name);
-              const tooRisky = tool ? tool.riskLevel > c.permissions.maxRiskLevel : false;
-              const restricted = tool ? c.permissions.restrictedCategories.includes(tool.category) : false;
-              return (
-                <li key={`t-${name}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-warning-soft px-3 py-2 text-[13px]">
-                  <span className="text-warning">{t("agents.builder.skills.missingTool")}</span>
-                  <span className="font-mono text-fg" dir="ltr">{name}</span>
-                  {tool && <RiskBadge level={tool.riskLevel} />}
-                  <span className="ms-auto">
-                    {!tool ? <span className="text-xs text-fg-3">{t("agents.builder.skills.toolUnavailable")}</span>
-                      : tooRisky || restricted ? <span className="text-xs text-fg-2">{tooRisky ? t("agents.builder.skills.raiseRisk", { n: tool.riskLevel }) : t("agents.builder.skills.unrestrict")}</span>
-                        : <Button type="button" size="sm" variant="outline" onClick={() => addTool(name)}>{t("agents.builder.skills.addTool")}</Button>}
-                  </span>
-                </li>
-              );
-            })}
-            {v.missingSkills.map((key) => {
-              const s = byKey.get(key);
-              return (
-                <li key={`s-${key}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-warning-soft px-3 py-2 text-[13px]">
-                  <span className="text-warning">{t("agents.builder.skills.missingSkill")}</span>
-                  <span className="text-fg">{s ? localSkill(s, locale) : key}</span>
-                  <span className="ms-auto">
-                    {s ? <Button type="button" size="sm" variant="outline" onClick={() => assign(key)}>{t("agents.builder.skills.addSkill")}</Button>
-                      : <span className="text-xs text-fg-3">{t("agents.builder.skills.unknown")}</span>}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </Group>
-      )}
-
-      <Group title={t("agents.builder.skills.library")}>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-fg-3" aria-hidden />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("agents.skills.search")} aria-label={t("agents.skills.search")} className="ps-9" />
-          </div>
-          <Select value={cat} onChange={(e) => setCat(e.target.value)} aria-label={t("agents.skills.category")} className="sm:w-48">
-            <option value="">{t("agents.filter.allCategories")}</option>
-            {cats.map((x) => <option key={x} value={x}>{tOr(t, `agents.skillCategory.${x}`, x)}</option>)}
-          </Select>
-          <Button type="button" variant="outline" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>{t("agents.skills.createNew")}</Button>
-        </div>
-        {available.length === 0 ? <p className="text-[13px] text-fg-3">{lk.skills.length ? t("agents.empty.noMatch") : t("agents.skills.empty")}</p> : (
-          <ul className="grid max-h-[420px] gap-2 overflow-y-auto pe-1 sm:grid-cols-2">
-            {available.map((s) => (
-              <li key={s.key} className="flex items-start gap-2 rounded-xl border border-border p-3">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-fg">{localSkill(s, locale)}</p>
-                  <p className="line-clamp-2 text-[12px] text-fg-3">{s.description}</p>
-                  {s.requiredTools.length > 0 && <p className="mt-1 truncate font-mono text-[11px] text-fg-3" dir="ltr">{s.requiredTools.join(", ")}</p>}
-                </div>
-                <Button type="button" size="sm" variant="secondary" onClick={() => assign(s.key)} aria-label={t("agents.builder.skills.assignNamed", { name: localSkill(s, locale) })}>{t("agents.builder.skills.assign")}</Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Group>
-      <SkillDialog open={creating} onClose={() => setCreating(false)} onSaved={(s) => { void lk.reloadSkills(); assign(s.key); }} />
-    </div>
-  );
-}
-
-// ───────────── 5. Tools & permissions ─────────────
+// ───────────── 4. Tools & permissions ─────────────
 
 export function ToolsSection({ c, set, err, lk }: SectionProps) {
   const { t } = useApp();
@@ -587,7 +454,7 @@ export function ToolsSection({ c, set, err, lk }: SectionProps) {
   );
 }
 
-// ───────────── 6. Relationships ─────────────
+// ───────────── 5. Relationships ─────────────
 
 export function RelationshipsSection({ c, set, err, lk, slug }: SectionProps) {
   const { t, locale } = useApp();
@@ -624,7 +491,7 @@ export function RelationshipsSection({ c, set, err, lk, slug }: SectionProps) {
   );
 }
 
-// ───────────── 7. Office ─────────────
+// ───────────── 6. Office ─────────────
 
 const ANIMATIONS: AvatarAnimation[] = ["working", "idle", "reading", "thinking"];
 

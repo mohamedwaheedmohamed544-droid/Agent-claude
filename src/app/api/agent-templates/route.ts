@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
 import { listTemplates, saveTemplate } from "@/lib/agents/registry";
+import { asCustomer, customerTemplate, withServerSkills } from "@/lib/agents/customer-view";
 
-export const GET = workspaceRoute(async ({ workspaceId }) => ({ templates: await listTemplates(workspaceId) }));
+/** Templates as customers see them: without skill assignments (agents created from them still get those skills). */
+export const GET = workspaceRoute(async ({ workspaceId }) => ({ templates: (await listTemplates(workspaceId)).map(customerTemplate) }));
 
 const Body = z.object({
   fromAgent: z.string().max(80).optional(), config: z.unknown().optional(),
@@ -13,6 +15,8 @@ const Body = z.object({
 /** Save an agent (or a configuration) as a reusable template (admins). */
 export const POST = workspaceRoute(async ({ req, user, workspaceId }) => {
   const b = Body.parse(await readJson(req, 200_000));
-  const template = await saveTemplate(workspaceId, user.id, b);
-  return new Response(JSON.stringify({ template }), { status: 201, headers: { "content-type": "application/json" } });
+  // From an agent, the template keeps that agent's skills (server-side); a submitted config's `skills` are ignored.
+  const input = b.fromAgent ? b : { ...b, config: withServerSkills(b.config, []) };
+  const template = await asCustomer(() => saveTemplate(workspaceId, user.id, input));
+  return new Response(JSON.stringify({ template: customerTemplate(template) }), { status: 201, headers: { "content-type": "application/json" } });
 }, { minRole: "admin" });

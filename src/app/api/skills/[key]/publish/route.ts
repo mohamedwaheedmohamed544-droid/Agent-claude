@@ -1,9 +1,5 @@
-import { z } from "zod";
-import { readJson, workspaceRoute } from "@/lib/api";
-import { publishVersion } from "@/lib/skills/store";
+import { workspaceRoute } from "@/lib/api";
+import { notFound } from "@/lib/errors";
 
-/** Publishes a tested draft version; agents use it from now on. */
-export const POST = workspaceRoute(async ({ req, user, role, workspaceId, params, ip }) => {
-  const b = z.object({ version: z.number().int().min(1) }).parse(await readJson(req));
-  return { version: await publishVersion({ workspaceId, userId: user.id, role, key: params.key, version: b.version, ip }) };
-}, { minRole: "admin" });
+/** Skills are backend-only (managed in the owner-only admin panel); not available to customers. */
+export const POST = workspaceRoute(async () => { throw notFound(); });

@@ -9,28 +9,27 @@ import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { AgentFace } from "./shared";
 import { ConfigSummary, ValidationList } from "./config-summary";
-import { SkillDialog, type SkillDraft } from "./skill-dialog";
 import {
   normalizeConfig, stashDraft, type AgentDefinitionInput, type AgentListResponse, type AgentRecord, type AgentValidation,
-  type DepartmentRecord, type SkillRecord, type ToolInfo,
+  type DepartmentRecord, type TemplateRecord, type ToolInfo,
 } from "./types";
-import type { AgentDraftProposal, TemplateRecord } from "@/lib/agents/types";
+import type { CustomerDraftProposal as AgentDraftProposal } from "@/lib/agents/customer-view";
 
 /** Lookups shared by the preview dialogs; only fetched while a dialog is open. */
 function useLookups(open: boolean) {
-  const skills = useApi<{ skills: SkillRecord[] }>(open ? "/api/skills" : null);
   const tools = useApi<{ tools: ToolInfo[] }>(open ? "/api/tools" : null);
   const departments = useApi<{ departments: DepartmentRecord[] }>(open ? "/api/departments" : null);
   const agents = useApi<AgentListResponse>(open ? "/api/agents?lifecycle=all" : null);
   const agentsBySlug = useMemo(() => new Map((agents.data?.agents ?? []).map((a) => [a.slug, a])), [agents.data]);
-  return { skills: skills.data?.skills, tools: tools.data?.tools, departments: departments.data?.departments, agentsBySlug, reloadSkills: skills.reload };
+  return { tools: tools.data?.tools, departments: departments.data?.departments, agentsBySlug };
 }
 
 // ───────────── Natural-language creation ─────────────
 
 /**
  * "Ask راشد to design an agent": POST /api/agents/draft returns a proposal that is never saved. The admin reviews
- * it, can create missing skills, then either opens it in the builder or explicitly clicks "Create agent".
+ * it, then either opens it in the builder or explicitly clicks "Create agent". The capabilities راشد chose stay
+ * server-side (sealed in `draftToken`) and are applied when the agent is created.
  */
 export function NaturalLanguageDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useApp();
@@ -42,10 +41,8 @@ export function NaturalLanguageDialog({ open, onClose }: { open: boolean; onClos
   const [proposal, setProposal] = useState<AgentDraftProposal | null>(null);
   const [config, setConfig] = useState<AgentDefinitionInput | null>(null);
   const [validation, setValidation] = useState<AgentValidation | null>(null);
-  const [skillFor, setSkillFor] = useState<{ capability: string; draft: Partial<SkillDraft> } | null>(null);
-  const [created, setCreated] = useState<string[]>([]);
 
-  const reset = () => { setProposal(null); setConfig(null); setValidation(null); setError(null); setCreated([]); };
+  const reset = () => { setProposal(null); setConfig(null); setValidation(null); setError(null); };
   const close = () => { reset(); setPrompt(""); onClose(); };
 
   const draft = async () => {
@@ -53,31 +50,15 @@ export function NaturalLanguageDialog({ open, onClose }: { open: boolean; onClos
     setBusy("draft"); setError(null);
     try {
       const p = await api<AgentDraftProposal>("/api/agents/draft", { body: { prompt: prompt.trim() } });
-      setProposal(p); setConfig(normalizeConfig(p.config)); setValidation(p.validation); setCreated([]);
+      setProposal(p); setConfig(normalizeConfig(p.config)); setValidation(p.validation);
     } catch (err) { setError((err as Error).message); } finally { setBusy(null); }
-  };
-
-  const revalidate = async (c: AgentDefinitionInput) => {
-    setBusy("validate");
-    try { setValidation(await api<AgentValidation>("/api/agents/validate", { body: { config: c } })); }
-    catch (err) { setError((err as Error).message); }
-    finally { setBusy(null); }
-  };
-
-  const onSkillCreated = (skill: SkillRecord) => {
-    if (!config || !skillFor) return;
-    const next = { ...config, skills: config.skills.some((s) => s.key === skill.key) ? config.skills : [...config.skills, { key: skill.key, mandatory: false }] };
-    setConfig(next);
-    setCreated((c) => [...c, skillFor.capability]);
-    void lookups.reloadSkills();
-    void revalidate(next);
   };
 
   const create = async () => {
     if (!config) return;
     setBusy("create"); setError(null);
     try {
-      const res = await api<{ agent: AgentRecord }>("/api/agents", { body: { config, lifecycle: "active" } });
+      const res = await api<{ agent: AgentRecord }>("/api/agents", { body: { config, lifecycle: "active", draftToken: proposal?.draftToken ?? undefined } });
       close();
       router.push(`/agents/${res.agent.slug}?created=active`);
     } catch (err) { setError((err as Error).message); setBusy(null); }
@@ -85,7 +66,7 @@ export function NaturalLanguageDialog({ open, onClose }: { open: boolean; onClos
 
   const editInBuilder = () => {
     if (!config) return;
-    if (!stashDraft(config, "nl")) { setError(t("agents.nl.storageError")); return; }
+    if (!stashDraft(config, "nl", proposal?.draftToken ?? null)) { setError(t("agents.nl.storageError")); return; }
     close();
     router.push("/agents/new?source=draft");
   };
@@ -126,47 +107,19 @@ export function NaturalLanguageDialog({ open, onClose }: { open: boolean; onClos
                   <p className="whitespace-pre-line text-[13px] leading-relaxed text-fg-2">{proposal.rationale}</p>
                 </section>
               )}
-              {proposal.missingCapabilities.length > 0 && (
-                <section>
-                  <h3 className="mb-1.5 text-[13px] font-semibold text-fg">{t("agents.nl.missing")}</h3>
-                  <ul className="space-y-2">
-                    {proposal.missingCapabilities.map((m) => {
-                      const done = created.includes(m.capability);
-                      return (
-                        <li key={m.capability} className="rounded-xl border border-border p-3">
-                          <p className="text-[13px] font-medium text-fg">{m.capability}</p>
-                          <p className="mt-0.5 text-[12.5px] text-fg-3">{m.suggestedSkill.name} — {m.suggestedSkill.description}</p>
-                          {m.suggestedSkill.requiredTools.length > 0 && <p className="mt-1 font-mono text-[11.5px] text-fg-3" dir="ltr">{m.suggestedSkill.requiredTools.join(", ")}</p>}
-                          <div className="mt-2">
-                            {done ? <Badge tone="success"><CheckCircle2 className="size-3" />{t("agents.nl.skillCreated")}</Badge> : (
-                              <Button size="sm" variant="outline" onClick={() => setSkillFor({
-                                capability: m.capability,
-                                draft: { key: m.suggestedSkill.key, name: m.suggestedSkill.name, nameAr: "", description: m.suggestedSkill.description, instructions: m.suggestedSkill.description, requiredTools: m.suggestedSkill.requiredTools },
-                              })}>{t("agents.nl.createSkill")}</Button>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              )}
-              {validation && (validation.errors.length > 0 || validation.warnings.length > 0 || validation.missingTools.length > 0 || validation.missingSkills.length > 0) && (
+              {validation && (validation.errors.length > 0 || validation.warnings.length > 0) && (
                 <section>
                   <h3 className="mb-1.5 text-[13px] font-semibold text-fg">{t("agents.nl.validation")}</h3>
                   <ValidationList errors={validation.errors} warnings={validation.warnings} />
-                  {validation.missingTools.length > 0 && <p className="mt-2 text-[12.5px] text-warning">{t("agents.builder.skills.missingTools", { list: validation.missingTools.join(", ") })}</p>}
-                  {validation.missingSkills.length > 0 && <p className="mt-1 text-[12.5px] text-warning">{t("agents.builder.skills.missingSkills", { list: validation.missingSkills.join(", ") })}</p>}
                   {errors.length > 0 && <p className="mt-2 text-[12.5px] text-fg-3">{t("agents.nl.fixInBuilder")}</p>}
                 </section>
               )}
               {error && <Alert tone="danger">{error}</Alert>}
             </div>
-            <ConfigSummary config={config} skills={lookups.skills} tools={lookups.tools} departments={lookups.departments} agentsBySlug={lookups.agentsBySlug} />
+            <ConfigSummary config={config} tools={lookups.tools} departments={lookups.departments} agentsBySlug={lookups.agentsBySlug} />
           </div>
         )}
       </Dialog>
-      <SkillDialog open={!!skillFor} onClose={() => setSkillFor(null)} initial={skillFor?.draft} onSaved={onSkillCreated} />
     </>
   );
 }
@@ -224,7 +177,7 @@ export function TemplateGallery({ onPick, manage, compact }: { onPick: (tpl: Tem
                   </div>
                 </div>
                 <p className="mt-2 line-clamp-3 flex-1 text-[13px] leading-relaxed text-fg-2">{tpl.description}</p>
-                <p className="mt-2 text-[12px] text-fg-3">{t("agents.templates.contents", { skills: c.skills.length, tools: c.tools.length })}</p>
+                <p className="mt-2 text-[12px] text-fg-3">{t("agents.templates.contents", { tools: c.tools.length })}</p>
                 <div className="mt-3 flex items-center gap-2">
                   {can("admin") && <Button size="sm" onClick={() => onPick(tpl)}>{t("agents.templates.use")}</Button>}
                   {manage && can("admin") && !tpl.builtin && (
@@ -318,7 +271,7 @@ export function ImportDialog({ open, onClose }: { open: boolean; onClose: () => 
                 <option value="active">{t("agents.lifecycle.active")}</option>
               </Select>
             </Field>
-            <ConfigSummary config={normalizeConfig(file.data.config)} skills={lookups.skills} tools={lookups.tools} departments={lookups.departments} agentsBySlug={lookups.agentsBySlug} />
+            <ConfigSummary config={normalizeConfig(file.data.config)} tools={lookups.tools} departments={lookups.departments} agentsBySlug={lookups.agentsBySlug} />
           </>
         )}
       </div>

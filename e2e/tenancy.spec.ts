@@ -43,10 +43,6 @@ async function seedTenantA(a: APIRequestContext): Promise<Res> {
   expect(dept.status(), await dept.text()).toBe(201);
   ids.department = (await dept.json()).department.key;
 
-  const skill = await a.post("/api/skills", { data: { key: "tenant_a_skill", name: "Tenant A skill", nameAr: "مهارة", description: "", category: "general", instructions: "Do tenant A things", requiredTools: [], dependsOn: [] } });
-  expect(skill.status(), await skill.text()).toBe(201);
-  ids.skill = "tenant_a_skill";
-
   const meeting = await a.post("/api/office/meetings", { data: { objective: "Plan the tenant A quarter", participants: ["research", "analytics"] } });
   expect(meeting.status(), await meeting.text()).toBeLessThan(300);
   const mt = await meeting.json();
@@ -91,8 +87,6 @@ test.describe("Tenant isolation (release gate)", () => {
     // Slug/key resources are workspace-local names: B's call must resolve inside B's workspace only.
     deny((await b.patch(`/api/departments/${id.department}`, { data: { name: "pwned dept" } })).status());
     deny((await b.delete(`/api/departments/${id.department}`)).status());
-    deny((await b.patch(`/api/skills/${id.skill}`, { data: { instructions: "pwned instructions" } })).status());
-    deny((await b.delete(`/api/skills/${id.skill}`)).status());
 
     // ── Forged workspace selection ──
     const forged = { headers: { "x-nexus-workspace": id.workspace } };
@@ -112,10 +106,10 @@ test.describe("Tenant isolation (release gate)", () => {
     // ── Discovery through list/search endpoints ──
     const leaks: string[] = [];
     for (const path of ["/api/tasks", "/api/conversations", "/api/approvals", "/api/memory", "/api/files", "/api/knowledge/bases",
-      "/api/audit", "/api/office/state", "/api/skills", "/api/departments", "/api/artifacts"]) {
+      "/api/audit", "/api/office/state", "/api/departments", "/api/artifacts"]) {
       const r = await b.get(path);
       const text = await r.text();
-      if (text.includes(MARKER) || text.includes(id.task) || text.includes(id.file) || text.includes(id.workspace) || text.includes("tenant_a_skill") || text.includes(id.department)) leaks.push(path);
+      if (text.includes(MARKER) || text.includes(id.task) || text.includes(id.file) || text.includes(id.workspace) || text.includes(id.department)) leaks.push(path);
     }
     const search = await b.post("/api/knowledge/search", { data: { query: MARKER } });
     if ((await search.text()).includes(MARKER)) leaks.push("POST /api/knowledge/search");
@@ -130,9 +124,6 @@ test.describe("Tenant isolation (release gate)", () => {
     const mems = await (await a.get("/api/memory")).text();
     expect(mems).toContain(MARKER);
     expect(mems).not.toContain("pwned memory");
-    const skills = await (await a.get("/api/skills")).text();
-    expect(skills).toContain("tenant_a_skill");
-    expect(skills).not.toContain("pwned instructions");
     const depts = await (await a.get("/api/departments")).text();
     expect(depts).toContain(id.department);
     expect(depts).not.toContain("pwned dept");

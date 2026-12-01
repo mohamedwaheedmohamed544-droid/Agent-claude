@@ -121,7 +121,7 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
       expertise: ["Procurement research"], deliverables: ["Opportunity reports"], methodology: "Search, analyse, report.", successCriteria: ["Accurate, cited findings"],
       skills, tools: ["web_search", "fetch_url", "knowledge_search", "list_files", "read_file", "create_document"], maxRiskLevel: 2,
       departmentKey: "research", supervisor: "orchestrator", collaboratesWith: ["documents"], avatarPreset: "neutral_turtleneck", tier: "standard",
-      rationale: "[mock] Research + document skills match the request; drafting only (risk level 2).",
+      rationale: "[mock] Research and document work match the request; drafting only (risk level 2).",
       missingCapabilities: lower.includes("procurement") ? [{ capability: "Monitoring government procurement portals", skillKey: "procurement_monitoring", skillName: "Procurement monitoring", skillDescription: "Track government tender portals and summarise new opportunities.", requiredTools: ["web_search", "fetch_url"] }] : [],
     }));
   }
