@@ -45,7 +45,7 @@ All tests ran against isolated local PostgreSQL databases (`nexus_test`, `nexus_
   - hash-chained, append-only audit log.
 - **Code health:** no TODO/FIXME markers and no unreferenced modules.
 
-## 3. Tests actually executed (final run on this branch)
+## 3. Tests executed during the audit (HISTORICAL — superseded by section 8)
 
 | Check | Result |
 |---|---|
@@ -98,7 +98,7 @@ Suites covered by Playwright:
 
 This review covered four areas: cron failure visibility, a complete dependency audit, verifiable test evidence, and external integrations. Everything below was produced on this branch.
 - Code commit: `d12466d`.
-- Evidence files: `docs/audit-evidence/`. Each one starts with its commit, UTC timestamp and exact command. Their output is unedited, apart from removed terminal colour codes.
+- Evidence files: `docs/audit-evidence/historical-d12466d/`. Each one starts with its commit, UTC timestamp and exact command. Their output is unedited, apart from removed terminal colour codes.
 
 ### 7.1 Additional finding and correction: cron failure visibility (Medium)
 
@@ -132,7 +132,7 @@ Raw output: `npm-audit-full.txt` (all dependencies, dev included) and `npm-audit
 
 Totals: full audit **2 moderate, 0 high, 0 critical**; production-only audit the same. No speculative upgrades were made.
 
-### 7.3 Test evidence (executed, not reported from memory)
+### 7.3 Test evidence at `d12466d` (HISTORICAL — superseded by section 8; files moved to `docs/audit-evidence/historical-d12466d/`)
 
 | Check | Evidence file | Result |
 |---|---|---|
@@ -200,5 +200,120 @@ Evidence: `integrations-verification.txt` (all checks SKIPPED, exit 0) and `inte
   1. run `docs/INTEGRATION_VERIFICATION.md` with the real credentials;
   2. stabilize or quarantine-with-tracking the office acceptance test and obtain a clean full run;
   3. after deploying, check that the next cron run returns `status: ok` and that the runtime logs are clean.
+
+Per the instructions, PR #20 is **not merged** and nothing was deployed.
+
+---
+
+## 8. Final merge gate and release validation: authoritative results
+
+> **Sections 3 and 7.3 are historical.** Every final result is below. They were produced from commit **`1ccfbbe01886f59b8650053e9e8064355ce74509`** (`1ccfbbe`), the last code commit on the PR #20 branch. Later commits change only documentation and evidence files.
+>
+> Raw, unedited output is in `docs/audit-evidence/final/`. Each file begins with the full commit SHA, a UTC timestamp and the exact command.
+
+### 8.1 Code issues resolved in this gate
+
+**1. Intermittent 3D-office acceptance failure: root cause found and fixed** (`src/components/office/scene/simulation.ts`).
+
+- **Root cause.** The live office showed an agent as working only from *presence*. The event stream samples presence about once a second (`POLL_MS = 1000` in `src/app/api/office/stream/route.ts`) from live `task_steps` rows (`getPresence`, `src/lib/office/events.ts`).
+  - A step that finished inside that gap was never displayed as work, even though its events and results were persisted correctly.
+  - The mock model takes about 1–2 s; in production, a cached answer or a fast model would do the same.
+  - Under the load of a long suite the sample missed the window. The failure snapshot shows Rashid already walking back while Bahith was idle.
+- **Fix.** The real `step_started` event, which the stream delivers reliably by cursor, now shows the agent working for at least 4 s (`STEP_MIN_SECONDS`).
+  - Presence still governs longer steps, and `step_failed` clears the state.
+  - Nothing is synthesized on the client: the display follows a persisted backend event.
+- **The acceptance criteria were not weakened.** The test (`e2e/office.spec.ts`, "A + B + C") keeps every visual assertion: Rashid walks to the research desk, Bahith plays a work animation, the result message appears in the feed and in Bahith's panel. It now also checks the backend lifecycle:
+  - the research step is `completed` with its output persisted, and `startedAt` ≤ `completedAt`;
+  - the persisted office event stream shows `delegated` → `step_started` → `step_completed`, in order, for that step.
+- **Evidence:**
+  - office suite alone: 5/5 runs during development, plus a final run at `1ccfbbe` (`playwright-office.txt`, 4/4);
+  - full suite at `1ccfbbe`: **60/60** (`playwright.txt`).
+
+**2. Admin panel initial enrollment could be claimed by anyone who knew the password** (High). Fixed in `src/lib/admin-panel/{auth,config}.ts`, the setup and reset routes, `admin-gate.tsx`, and migration `031_admin_panel_enroll_gate.sql`.
+- The first two-step enrollment now requires `ADMIN_PANEL_SETUP_CODE`: at least 16 characters, set only in the deployment environment, compared in constant time.
+- With no setup code configured, enrollment stays closed. Panels that already have 2FA enabled are unaffected.
+
+### 8.2 Security controls verified (with the test that proves each)
+
+| Control | Verified by |
+|---|---|
+| Only the platform owner can initialize the panel. Credentials come only from the deployment environment; there are no defaults. The panel is closed when they are missing or the password is weak. | `tests/admin-panel.test.ts` "stays closed unless…", "nothing works when the panel is not configured" |
+| Another person cannot claim the initial TOTP enrollment. Without the setup code: `setup_code_required` / `invalid_setup_code`, and no secret is created. | `admin-panel.test.ts` "needs the setup code…"; e2e `admin-panel.spec.ts` (setup-code screen, wrong code refused, no QR shown before the code) |
+| Initial enrollment cannot be bypassed. A second password-only session cannot confirm the owner's pending secret, even with a valid TOTP (`enrollment_not_allowed`). Turning 2FA on ends every other session. Every panel API returns 403 `mfa_required` until the second factor passes. | `admin-panel.test.ts` "enrollment cannot be bypassed…"; e2e (`/api/admin/overview` returns 403 before enrollment) |
+| Enrollment is closed when no setup code is configured, or it is too short | `admin-panel.test.ts` "is closed when no setup code is configured" |
+| Wrong setup codes, passwords and TOTP codes share the per-address lock (5 in 15 minutes); the lock ends the session; failures are audited | `admin-panel.test.ts` "wrong setup codes…", "five from one address…", "wrong codes count towards the address lock…"; e2e "five wrong passwords lock the address" |
+| Recovery codes: 10, shown once, stored as SHA-256 hashes (never in plain text), single-use, case-insensitive. Replacing them needs a current TOTP; a reset needs a code. | `admin-panel.test.ts` "recovery codes are stored hashed and are single-use…", "every later sign-in needs a code…", "new recovery codes need a current code…" |
+| Re-enrollment after an in-panel reset is limited to the session that proved the old factor. A command-line reset requires the setup code again. | `admin-panel.test.ts` "a reset needs a code…", "after a command-line reset…" |
+| Session invalidation: sessions are stored hashed and last 12 hours; they end on sign-out, on a credential change in the environment, on enabling 2FA (other sessions) and on lockout | `admin-panel.test.ts` "a correct sign-in opens a session… ends when the password changes", "…ends other sessions"; e2e sign-out flow |
+| Audit trail for every panel action, with the hash chain intact | `admin-panel.test.ts` "panel actions are recorded…"; e2e audit integrity check |
+| Tenant isolation | e2e `[tenancy]` 2/2, `[api]` workspace isolation; unit `security`, `organizations`, `memory-permissions` |
+| Authentication, CSRF, security headers, roles, cron secret, approval binding | e2e `[api]` 12/12, `[hardening]` 5/5, `[mfa]` 3/3 |
+
+### 8.3 Tests actually executed: final, at `1ccfbbe`
+
+| Check | Started (UTC) | Result | File |
+|---|---|---|---|
+| TypeScript (`tsc --noEmit`) | 2026-12-01 12:54:08 | exit 0, no errors | `tsc.txt` |
+| ESLint | 12:54:12 | exit 0: 0 errors, 11 warnings (all `no-location-assign`: intentional full-page navigations) | `eslint.txt` |
+| `npm audit` (all dependencies, dev included) | 12:54:33 | 2 moderate, 0 high, 0 critical; `cross-spawn@7.1.2` | `npm-audit-full.txt` |
+| `npm audit --omit=dev` | 12:54:34 | 2 moderate, 0 high, 0 critical | `npm-audit-production.txt` |
+| Vitest, all files (verbose) | 12:54:45 | **445 / 445 passed**, 53 files, exit 0 | `vitest.txt` |
+| Migrations, empty database, run twice | 12:56:00 | 32 applied, then 0; `enroll_allowed` present; audit triggers present | `migrations.txt` |
+| Production build (`next build`, Next.js 16.4.6) | 12:56:01 | compiled successfully, exit 0 | `build.txt` |
+| Playwright, full suite (15 projects, production build) | 12:56:41 → 13:06:03 | **60 / 60 passed**, 0 failed, 0 skipped, exit 0 | `playwright.txt` |
+| Playwright `office`, run alone | 13:06:03 | 4 / 4 passed | `playwright-office.txt` |
+| Integration verification script | 12:56:46 | 0 passed, 0 failed, 7 not tested (no credentials in this environment) | `integrations-verification.txt` |
+
+Playwright projects in the full run: admin-panel 8, agents 5, api 12, data 1, desktop 4, hardening 5, learning 1, mfa 3, mobile 1, office 4, onboarding 4, organizations 1, responsive 4, tenancy 2, workflows 5.
+
+All of these ran against isolated local PostgreSQL databases with the deterministic mock AI provider. No production data was used. No real external calls were made, except the deliberate fake-key negative test recorded historically.
+
+### 8.4 Dependency audit (final)
+
+| Package | Severity | Status |
+|---|---|---|
+| `cross-spawn` | Critical (GHSA-ghv9-86vm-4v8m) | Resolved: 7.1.2 everywhere (`npm ls` output in `npm-audit-full.txt`) |
+| `uuid` < 11.1.1, via `exceljs` | Moderate ×2 (GHSA-w5hq-g745-h8pq) | Open, not exploitable here: `exceljs` only calls `uuid` v4 without a buffer. The only fix offered is a breaking downgrade of `exceljs`, which was not applied. |
+
+### 8.5 Items requiring production credentials (not verified)
+
+| Integration | Mocked tests | Real verification |
+|---|---|---|
+| OpenAI, Anthropic, Gemini | passing (local fakes) | **Not performed.** It needs the platform API keys in Vercel; run `scripts/verify-integrations.ts`. |
+| Google OAuth, Microsoft OAuth | passing (local fakes) | **Not performed.** It needs the app credentials, plus a browser consent by a workspace admin. |
+| HubSpot | passing (local fake) | **Not performed.** It needs a connected workspace. |
+| E-mail delivery (Gmail / Outlook, approval-gated) | passing (fakes, idempotent send) | **Not performed.** Opt-in send with `--send-test-email`. |
+| Production runtime logs and the first cron result after deploy | — | **Not reviewed.** The Vercel connector's team access has expired. |
+
+The procedure is in `docs/INTEGRATION_VERIFICATION.md`.
+
+### 8.6 Remaining known risks
+
+1. Real external integrations are unverified (section 8.5).
+2. **Deployment configuration required before 2FA can be set up:** `ADMIN_PANEL_SETUP_CODE` must be added in Vercel. Panels that already have 2FA enabled are unaffected. A panel without it cannot enroll a first authenticator, by design.
+3. Background cadence: the daily cron (`0 3 * * *`), plus opportunistic runs on user activity.
+4. The `uuid` moderate advisory: not exploitable through this code path.
+5. Production logs have not been reviewed since the earlier deploys.
+
+### 8.7 Does PR #20 satisfy its acceptance criteria?
+
+| Criterion | Status at `1ccfbbe` |
+|---|---|
+| Successful production build | **Met** |
+| No unresolved critical or high-severity security issues | **Met.** The admin enrollment claim (High) is fixed; npm audit shows 0 high and 0 critical. |
+| Verified tenant isolation | **Met** (mocked AI) |
+| Core user journeys succeed | **Met** (mocked AI): full e2e 60/60 |
+| Essential admin panel workflows succeed | **Met**: admin-panel 8/8, 18 unit tests |
+| Regression tests pass | **Met**: Vitest 445/445, Playwright 60/60 |
+| No known critical runtime failures | **Met** for everything testable here; production logs not reviewed |
+| Limitations documented | **Met**: sections 8.5 and 8.6 |
+
+**Verdict:**
+- **PR #20 satisfies its acceptance criteria as a code change and is ready for the owner's approval to merge.**
+- **This is not a statement of production readiness.** Production validation still needs:
+  1. the integration procedure run with real credentials;
+  2. `ADMIN_PANEL_SETUP_CODE` added in Vercel before any first 2FA enrollment;
+  3. after the merge, a check that the next cron run returns `status: ok` and that runtime logs are clean.
+- A green Vercel Preview is not evidence of production readiness.
 
 Per the instructions, PR #20 is **not merged** and nothing was deployed.
