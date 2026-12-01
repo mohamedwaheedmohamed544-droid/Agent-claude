@@ -603,6 +603,7 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
   - clustering keeps unrelated topics apart;
   - a recommendation turned into a draft.
 - Full unit and integration suite: 57 files, 498 tests, all passing. Production build: passing.
+- **End-to-end suite (all projects):** 61 passed.
 
 **Findings fixed during the phase**
 - The first near-duplicate rule compared descriptions only. That flagged unrelated skills written from a common template, so names must now overlap too.
@@ -613,6 +614,8 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 - All factory functions are backend-only. The owner-facing screens come in Phase 6.
 
 **Decisions needed from the owner**
+*(Owner decisions received: the wording below is approved; generation is billed to the owner's own workspace, selected in the admin panel in Phase 6; no external sources for now.)*
+
 1. **Customer consent wording for `capability_gaps`.** Proposed English: *"Capability gaps: keywords shared by several of your requests that our assistants had no specialised method for, used to add new capabilities. Never your content or names."* (Arabic to match.) Until it's approved, no customer can opt in from the UI, so gap recommendations will only come from workspaces that grant consent through the API (for example your own).
 2. **`NEXUS_PLATFORM_WORKSPACE_ID`.** Which workspace pays for generating skills for the global library? It must be set in Vercel before generation can work.
 3. **Approved sources.** The list is empty (D6). Name any repositories you want approved.
