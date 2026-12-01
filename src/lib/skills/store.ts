@@ -64,7 +64,7 @@ export async function listVersions(workspaceId: string, key: string): Promise<Sk
   const row = await skillRow(workspaceId, key);
   return query<SkillVersionRecord>(
     `SELECT version, status, definition, created_at AS "createdAt", published_at AS "publishedAt" FROM skill_versions
-      WHERE workspace_id IS NOT DISTINCT FROM $1 AND skill_key=$2 ORDER BY version DESC`, [row.workspace_id, row.key]);
+      WHERE workspace_id IS NOT DISTINCT FROM $1 AND skill_key=$2 AND definition IS NOT NULL ORDER BY version DESC`, [row.workspace_id, row.key]);
 }
 
 /** Validates a definition structurally and against the platform (tools exist; test inputs match the input fields). */
@@ -189,9 +189,12 @@ export async function publishVersion(p: { workspaceId: string; userId: string; r
   const failing = ver.definition.tests.filter((t) => byName.get(t.name) !== "succeeded").map((t) => t.name);
   if (failing.length) throw new AppError(400, "untested", `These tests have not passed on version ${p.version}: ${failing.join(", ")}`);
   await transaction(async (c) => {
-    await query("UPDATE skill_versions SET status='superseded' WHERE workspace_id=$1 AND skill_key=$2 AND status='published'", [p.workspaceId, p.key], c);
-    await query("UPDATE skill_versions SET status='published', published_by=$4, published_at=now() WHERE workspace_id=$1 AND skill_key=$2 AND version=$3", [p.workspaceId, p.key, p.version, p.userId], c);
-    await query("UPDATE skills SET executable=true, published_version=$3, required_tools=$4, updated_at=now() WHERE workspace_id=$1 AND key=$2", [p.workspaceId, p.key, p.version, ver.definition.requiredTools], c);
+    await query("UPDATE skill_versions SET status='superseded', stage='superseded' WHERE workspace_id=$1 AND skill_key=$2 AND (status='published' OR stage='active')", [p.workspaceId, p.key], c);
+    await query("UPDATE skill_versions SET status='published', stage='active', published_by=$4, published_at=now() WHERE workspace_id=$1 AND skill_key=$2 AND version=$3", [p.workspaceId, p.key, p.version, p.userId], c);
+    await query("UPDATE skills SET executable=true, published_version=$3, active_version=$3, required_tools=$4, updated_at=now() WHERE workspace_id=$1 AND key=$2", [p.workspaceId, p.key, p.version, ver.definition.requiredTools], c);
+    // Keep the skills library in step: the published version carries the skill's library content.
+    const { syncLegacyWorkspaceSkill } = await import("./library");
+    await syncLegacyWorkspaceSkill(p.workspaceId, p.key, c);
   });
   // Agents with this skill must recompile to pick up use_skill and the new contract.
   const { invalidateRuntime } = await import("../agents/runtime");

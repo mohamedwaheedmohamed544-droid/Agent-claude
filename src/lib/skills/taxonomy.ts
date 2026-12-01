@@ -1,0 +1,33 @@
+/**
+ * Where the built-in skills sit in the library taxonomy (db/migrations/031 seeds the domains and categories),
+ * plus discovery keywords in English and Arabic. Data only.
+ */
+export const BUILTIN_PLACEMENT: Record<string, { domain: string; keywords: string[] }> = {
+  web_research:           { domain: "desk_research", keywords: ["research", "internet", "sources", "current information", "بحث", "مصادر", "الإنترنت"] },
+  source_verification:    { domain: "desk_research", keywords: ["fact check", "verify", "citations", "تحقق", "تدقيق الحقائق", "مصادر"] },
+  knowledge_retrieval:    { domain: "desk_research", keywords: ["knowledge base", "documents", "memory", "internal search", "قاعدة المعرفة", "المستندات"] },
+  competitor_analysis:    { domain: "competitive_intelligence", keywords: ["competitors", "benchmark", "market landscape", "منافسين", "مقارنة", "تحليل المنافسة"] },
+  document_analysis:      { domain: "document_processing", keywords: ["pdf", "docx", "summarize document", "extract", "تحليل مستند", "ملخص", "استخراج"] },
+  tender_analysis:        { domain: "tenders_contracts", keywords: ["tender", "rfp", "bid", "etimad", "مناقصة", "كراسة الشروط", "منافسة حكومية"] },
+  compliance_matrix:      { domain: "tenders_contracts", keywords: ["compliance", "requirements matrix", "rfp", "مصفوفة الامتثال", "متطلبات", "مطابقة"] },
+  requirement_extraction: { domain: "tenders_contracts", keywords: ["requirements", "rfp", "contract", "shall", "must", "متطلبات", "عقد", "إلزامي"] },
+  proposal_writing:       { domain: "proposals", keywords: ["proposal", "technical offer", "bid response", "عرض فني", "عرض", "مقترح"] },
+  business_writing:       { domain: "business_writing", keywords: ["report", "memo", "executive summary", "تقرير", "مذكرة", "ملخص تنفيذي"] },
+  arabic_writing:         { domain: "business_writing", keywords: ["arabic", "formal arabic", "translation", "عربي", "الفصحى", "صياغة"] },
+  email_drafting:         { domain: "business_writing", keywords: ["email", "reply", "follow up", "بريد", "رسالة", "متابعة"] },
+  data_analysis:          { domain: "analysis_reporting", keywords: ["spreadsheet", "excel", "csv", "statistics", "تحليل بيانات", "إكسل", "إحصاء"] },
+  kpi_reporting:          { domain: "analysis_reporting", keywords: ["kpi", "dashboard", "metrics", "performance report", "مؤشرات الأداء", "لوحة", "تقرير أداء"] },
+  kpi_digest:             { domain: "analysis_reporting", keywords: ["kpi", "weekly report", "highlights", "risks", "مؤشرات", "ملخص أسبوعي"] },
+  forecasting:            { domain: "forecasting", keywords: ["forecast", "projection", "trend", "prediction", "تنبؤ", "توقعات", "اتجاه"] },
+  financial_analysis:     { domain: "financial_analysis", keywords: ["finance", "budget", "p&l", "cash flow", "ratios", "مالي", "ميزانية", "تدفق نقدي"] },
+  lead_research:          { domain: "prospecting", keywords: ["leads", "prospects", "companies", "decision makers", "عملاء محتملين", "شركات"] },
+  lead_qualification:     { domain: "prospecting", keywords: ["qualify", "lead score", "fit", "icp", "تأهيل", "تقييم العميل"] },
+  crm_preparation:        { domain: "prospecting", keywords: ["crm", "hubspot", "pipeline", "contacts", "إدارة علاقات العملاء", "جهات اتصال"] },
+  customer_support:       { domain: "customer_success", keywords: ["support", "ticket", "customer reply", "complaint", "دعم", "شكوى", "خدمة العملاء"] },
+  market_research:        { domain: "market_research", keywords: ["market size", "trends", "industry", "saudi market", "أبحاث السوق", "حجم السوق", "اتجاهات"] },
+  positioning_strategy:   { domain: "positioning", keywords: ["positioning", "messaging", "value proposition", "brand", "تموضع", "عرض القيمة", "رسائل"] },
+  task_coordination:      { domain: "coordination_scheduling", keywords: ["coordination", "follow up", "action items", "تنسيق", "متابعة", "مهام"] },
+  scheduling:             { domain: "coordination_scheduling", keywords: ["meeting", "calendar", "schedule", "اجتماع", "تقويم", "جدولة"] },
+  executive_support:      { domain: "coordination_scheduling", keywords: ["executive assistant", "briefing", "agenda", "مساعد تنفيذي", "إحاطة", "جدول أعمال"] },
+  quality_review:         { domain: "quality_assurance", keywords: ["review", "proofread", "quality check", "مراجعة", "تدقيق", "جودة"] },
+};

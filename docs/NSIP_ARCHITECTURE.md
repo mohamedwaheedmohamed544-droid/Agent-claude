@@ -322,3 +322,69 @@ After each phase I report: what was implemented, the files changed, the database
 | D4 | Discovery scope | **Any active skill is usable by any agent that already has its tools and clearance**, with admin allow/deny/require rules. The alternative is that only explicitly assigned skills are usable. |
 | D5 | Large skill resources | **Postgres for now (up to 4 MB per file).** Add Vercel Blob later if packages grow. |
 | D6 | External sources | **Start with none**: import by file only, and add approved repositories one at a time. |
+
+---
+
+## Phase log
+
+### Phase 2: Skills Library and data (branch `feature/skills-intelligence`)
+
+**Implemented**
+- **Migration `031_skills_library.sql`** (additive, manual rollback in its header):
+  - `skill_domains`: the tree, with 15 domains and 15 categories seeded in English and Arabic.
+  - New columns on `skills`: domain, summary, keywords, translations, lifecycle, kill switch, classification, source, active version, and a weighted full-text search document kept up to date by a trigger. Also a `vector(1024)` embedding column with an HNSW index, which Phase 3 will fill.
+  - New columns on `skill_versions`: full content, integrity hash, change note, validation report and stage. `definition` (the executable contract) is now optional.
+  - `skill_resources`: L3 files with sha256 hashes, at most 4 MB each, path-validated by a CHECK constraint.
+  - Backfill: every existing skill becomes `active` in a domain mapped from its old category. Every global skill gets an active v1 that holds its content.
+- **`src/lib/skills/library-schema.ts`**: the content model with every field from blueprint §3. It covers multilingual text, examples, evaluation criteria, dependencies with optional minimum versions, required tools and model capabilities, clearance, references and output format.
+- **`src/lib/skills/library.ts`**:
+  - Domains: create, update, move (no cycles, at most 4 levels), disable, and delete (only empty, owner-created domains).
+  - Skills: create as a draft, then save versions. A draft is edited in place; a released version is immutable and the next edit opens a new draft.
+  - `activateVersion`, which is also how rollback works. It checks the integrity hash first, then copies the version into the `skills` row that agents read.
+  - Kill switch.
+  - L1 metadata, L2 version detail and L3 resources (integrity-checked on read).
+  - Version history and field-level comparison of two versions.
+  - Search (English and Arabic), domain-subtree filter, sort and pagination.
+  - Validation: tools must exist, the domain must exist, dependencies must exist and meet any minimum version, a skill can't depend on itself, and executable contracts are checked.
+  - Audit: global changes require a reason and write to the hash-chained platform audit log; workspace changes write to that workspace's audit log.
+- **Built-in sync** (`syncBuiltinLibrary`): places all 25 built-in skills in their categories, adds English and Arabic discovery keywords (`taxonomy.ts`), and keeps their v1 content and hash in step with the release. It is idempotent and writes only what changed.
+- **Compatibility with existing code**:
+  - Agents (`loadSkills`) and the agent-management skill list now ignore skills that are not `active` or are switched off. Every existing skill is `active`, so current agents are unaffected.
+  - The existing executable-skill publish path keeps the library in step: it sets the active version and stage and fills in the content.
+  - `invalidateRuntime()` with no workspace clears every compiled agent; this is used when a global skill changes.
+  - Workspace data export includes `skill_resources`. It leaves out the derived `embedding` and `tsv` columns of `skills`.
+
+**Deviations from the plan (and why)**
+- **Later-phase tables move to later migrations.** Access rules, reviews, imports, generations, gap signals, recommendations, evaluations, the token and cost columns on `skill_runs`, and `optimizer_observations.skill_key` each arrive with the phase that uses them. This keeps every pull request small and reviewable.
+- **There is no separate `skill_dependencies` table.** Dependencies, including optional ones and minimum versions, live in each version's content. The required keys are mirrored in the existing `skills.depends_on` column, which now has a GIN index for "who depends on X" lookups. This avoids storing the same fact twice.
+- **Built-in skills are versioned by the platform release.** Their single v1 is updated in place on deploy, and git holds their history. They can't be edited through the library; an owner who wants a variant creates a new skill.
+- **Workspace instruction skills created in Agent Management keep their old version numbering.** That numbering belongs to the existing executable-skill workflow, and changing it broke 3 existing tests. Until such a skill is versioned, the library reads it from the skill row as an implicit "version 0".
+- **Disabling a domain hides its skills from discovery (Phase 3), not from agents that were explicitly assigned them.** The skill-level kill switch hides a skill everywhere.
+
+**Tests**
+- New `tests/skills-library.test.ts` has 14 tests against real Postgres with pgvector and the real agent runtime. It covers:
+  - built-in placement and hashing,
+  - the domain tree, cycle and depth limits,
+  - the reason requirement and platform audit entries,
+  - draft invisibility to agents,
+  - editing, activation and rollback with the exact audit trail,
+  - invalid content and dependency minimum versions,
+  - the kill switch,
+  - an executable library skill run through the existing `runSkill`,
+  - resources: integrity, path traversal, the 4 MB cap, draft-only changes and tamper detection,
+  - Arabic search, domain filter and pagination,
+  - tenant isolation between two workspaces, plus global/workspace key clashes,
+  - legacy workspace skills.
+- **Full unit and integration suite:** 51 files, 442 tests, all passing.
+- **Production build:** passing.
+- **Upgrade check on a populated database:** a database at migration 030 was seeded with built-in, workspace, instruction and executable skills (including a published v1 plus a draft v2), then upgraded to 031. Every skill stayed `active` and was placed in a domain, version numbers were preserved, and global skills received content.
+
+**Security notes**
+- The library does not authorise callers itself. Every entry point added in Phase 6 must authorise first: the owner-only admin panel for global skills, and the existing workspace roles for workspace skills.
+- No new HTTP route exposes the library yet, so nothing new is reachable by customers.
+- Skill text is not yet screened for prompt injection; that arrives in Phase 5. Until then the only way to write library content is through code and tests.
+- Resource paths are validated in both the application and the database. Content is hashed, verified on every read, and verified again before a version is activated.
+
+**Next-phase dependencies (Phase 3: discovery)**
+- The `skills.tsv` and `skills.embedding` columns, keywords and domain placement are in place.
+- Phase 3 adds: the embedding job (Voyage, optional), a shared RRF helper lifted out of `knowledge/search.ts`, the permission filter, thresholds, the `find_skills` and `load_skill` tools, and the compact skill index in agent prompts.
