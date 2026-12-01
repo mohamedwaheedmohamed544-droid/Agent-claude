@@ -166,7 +166,7 @@ test("customers: list, detail with usage and cost, no customer content, every vi
   const c = await customer(browser);
   await adminSession(page);
   await page.goto(`${ADMIN}/admin-panel`);
-  await page.getByRole("link", { name: "Customers" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Customers" }).click();
   await page.getByLabel("Search by name or owner email").fill(c.email);
   const row = page.getByTestId("customer-row").filter({ hasText: c.email });
   await expect(row).toHaveCount(1);
@@ -267,7 +267,7 @@ test("models & tools: changes reach customers, are audited and reversible", asyn
   const c = await customer(browser);
   await adminSession(page);
   await page.goto(`${ADMIN}/admin-panel`);
-  await page.getByRole("link", { name: "Models & tools" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Models & tools" }).click();
   await expect(page.getByTestId("registry-model").first()).toBeVisible();
   await page.getByTestId("registry-providers").getByRole("switch", { name: "OpenAI" }).click();
   await page.getByLabel("Reason for this change").fill("vendor contract paused");
@@ -316,9 +316,9 @@ test("AI models, tools and technical analytics are only in the panel; customers 
   // Panel side: the Usage page shows model usage, tool results and API requests.
   await adminSession(page);
   await page.goto(`${ADMIN}/admin-panel`);
-  await page.getByRole("link", { name: "Usage" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Usage" }).click();
   await expect(page.getByTestId("admin-usage")).toBeVisible();
-  for (const title of ["Model usage", "Tool outcomes", "API requests"]) await expect(page.getByText(title, { exact: true })).toBeVisible();
+  for (const title of ["Model usage", "Tool outcomes", "API requests"]) await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   const usage = (await adminApi(page, `/api/admin/usage?days=7&workspace=${c.workspaceId}`)).json;
   expect(usage.models).toEqual([expect.objectContaining({ provider: "anthropic", model: "m", calls: 1, costUsd: 3.5 })]);
   expect((await adminApi(page, "/api/admin/usage?workspace=not-a-uuid")).status).toBe(400);

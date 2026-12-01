@@ -142,4 +142,50 @@ test.describe("Tenant isolation (release gate)", () => {
     await a.dispose();
     await b.dispose();
   });
+
+  test("tenant B cannot reach tenant A's schedules, workflows, triggers, invitations, work items, task trace or feedback", async ({ baseURL }) => {
+    const a = await pwRequest.newContext({ baseURL });
+    const b = await pwRequest.newContext({ baseURL });
+    await signup(a, "Tenant A2");
+    await signup(b, "Tenant B2");
+    const deny = (s: number, what: string) => expect([403, 404], what).toContain(s);
+    const ok = async (r: Promise<import("@playwright/test").APIResponse>, code = 201) => { const x = await r; expect(x.status(), await x.text()).toBe(code); return x.json(); };
+
+    const sched = (await ok(a.post("/api/schedules", { data: { title: "A weekly digest", prompt: `Summarize ${MARKER} weekly`, frequency: "daily", timeOfDay: "09:00", timezone: "UTC" } }))).schedule;
+    const wf = (await ok(a.post("/api/workflows", { data: { name: "A intake", definition: {
+      inputs: [{ key: "company", label: "Company", required: true }],
+      steps: [{ key: "r", agent: "research", title: "Research {{input.company}}", instruction: "Research {{input.company}}" }] } } }))).workflow;
+    await ok(a.post(`/api/workflows/${wf.id}/status`, { data: { status: "published" } }), 200);
+    const trig = (await ok(a.post(`/api/workflows/${wf.id}/triggers`, { data: { name: "A hook" } }))).trigger;
+    const inv = (await ok(a.post("/api/workspaces/members", { data: { email: `invitee-${Date.now()}@example.com`, role: "member" } }))).invitation;
+    const item = (await ok(a.post("/api/work-items", { data: { title: `A item ${MARKER}` } }), 200)).item;
+    const chat = await (await a.post("/api/chat", { data: { message: `Research ${MARKER}` } })).json();
+    await waitForTask(a, chat.taskId, ["completed", "failed"]);
+
+    deny((await b.patch(`/api/schedules/${sched.id}`, { data: { enabled: false } })).status(), "PATCH schedule");
+    deny((await b.delete(`/api/schedules/${sched.id}`)).status(), "DELETE schedule");
+    deny((await b.post(`/api/schedules/${sched.id}/run`)).status(), "run schedule");
+    deny((await b.get(`/api/workflows/${wf.id}`)).status(), "GET workflow");
+    deny((await b.patch(`/api/workflows/${wf.id}`, { data: { name: "pwned" } })).status(), "PATCH workflow");
+    deny((await b.post(`/api/workflows/${wf.id}/status`, { data: { status: "archived" } })).status(), "workflow status");
+    deny((await b.post(`/api/workflows/${wf.id}/run`, { data: { inputs: { company: "x" } } })).status(), "run workflow");
+    deny((await b.get(`/api/workflows/${wf.id}/triggers`)).status(), "list triggers");
+    deny((await b.post(`/api/workflows/${wf.id}/triggers`, { data: { name: "pwned" } })).status(), "create trigger");
+    deny((await b.delete(`/api/workflows/${wf.id}/triggers/${trig.id}`)).status(), "revoke trigger");
+    deny((await b.delete(`/api/workspaces/invitations/${inv.id}`)).status(), "revoke invitation");
+    deny((await b.get(`/api/tasks/${chat.taskId}/trace`)).status(), "task trace");
+    deny((await b.post(`/api/tasks/${chat.taskId}/feedback`, { data: { rating: -1, comment: "pwned" } })).status(), "task feedback");
+    deny((await b.patch("/api/work-items", { data: { id: item.id, title: "pwned" } })).status(), "PATCH work item");
+    deny((await b.patch("/api/work-items", { data: { id: item.id, remove: true } })).status(), "DELETE work item");
+
+    // A's resources are unchanged.
+    const schedules = await (await a.get("/api/schedules")).json();
+    expect(schedules.schedules.find((x: { id: string }) => x.id === sched.id)).toMatchObject({ enabled: true });
+    expect((await (await a.get(`/api/workflows/${wf.id}`)).json()).workflow).toMatchObject({ name: "A intake", status: "published" });
+    expect((await (await a.get(`/api/workflows/${wf.id}/triggers`)).json()).triggers[0]).toMatchObject({ id: trig.id, enabled: true });
+    expect((await (await a.get("/api/workspaces/invitations")).json()).invitations.map((x: { id: string }) => x.id)).toContain(inv.id);
+    expect(JSON.stringify(await (await a.get("/api/work-items")).json())).toContain(`A item ${MARKER}`);
+    expect(JSON.stringify(await (await a.get("/api/work-items")).json())).not.toContain("pwned");
+    expect((await (await a.get(`/api/tasks/${chat.taskId}/feedback`)).json()).feedback).toEqual([]);
+  });
 });

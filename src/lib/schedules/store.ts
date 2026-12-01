@@ -211,6 +211,6 @@ export async function runDueSchedules(limit = 5, workspaceId?: string): Promise<
 export async function runScheduleNow(workspaceId: string, id: string, userId: string, role: Role): Promise<{ taskId: string | null }> {
   await assertCanManage(workspaceId, id, userId, role);
   const s = await queryOne<DueRow>(`SELECT ${DUE_COLS} FROM scheduled_tasks WHERE workspace_id=$1 AND id=$2`, [workspaceId, id]);
-  await query("UPDATE scheduled_tasks SET last_run_at=now() WHERE id=$1", [id]);
+  await query("UPDATE scheduled_tasks SET last_run_at=now() WHERE workspace_id=$1 AND id=$2", [workspaceId, id]);
   return { taskId: await startRun(s!, "manual") };
 }
