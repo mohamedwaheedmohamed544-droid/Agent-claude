@@ -14,10 +14,10 @@ const ADMIN_PAGES = ["/admin-panel", "/admin-panel/customers", "/admin-panel/usa
 const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
 const VIEWPORTS = [{ name: "phone", width: 390, height: 844 }, { name: "tablet", width: 820, height: 1180 }];
 
-async function sql(text: string) {
+async function sql(text: string, params: unknown[] = []) {
   const c = new Client({ connectionString: DB });
   await c.connect();
-  try { await c.query(text); } finally { await c.end(); }
+  try { return (await c.query(text, params)).rows; } finally { await c.end(); }
 }
 async function overflowOf(page: Page) {
   await page.waitForLoadState("networkidle");
@@ -56,6 +56,15 @@ for (const vp of VIEWPORTS) {
     await page.setViewportSize(vp);
     await sql("DELETE FROM admin_panel_sessions"); await sql("DELETE FROM admin_panel_mfa"); await sql("DELETE FROM admin_panel_recovery_codes");
     await sql("DELETE FROM login_failures WHERE email LIKE 'admin-panel:%'");
+    // Wide tables (long tool and model names, every outcome column) must scroll inside their cards, not widen the page.
+    const r = await page.request.post("/api/auth/signup", { data: { name: "Data owner", email: `d-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+    const ws = (await r.json()).workspaceId as string;
+    await sql("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd, provider) VALUES ($1,'claude-opus-5-5','step',100,20,3.5,'anthropic')", [ws]);
+    for (const t of ["web_search", "send_webhook_notification_to_external_system"]) {
+      await sql("INSERT INTO tool_executions(workspace_id, tool_name, risk_level, input, status, duration_ms) VALUES ($1,$2,1,'{}','failed',16200),($1,$2,1,'{}','blocked',10)", [ws, t]);
+    }
+    await sql("INSERT INTO api_request_logs(workspace_id, method, route, status, duration_ms) VALUES ($1,'GET','/x',500,10),($1,'GET','/x',404,10)", [ws]);
+    await page.context().clearCookies();
     await page.goto("/admin-panel/login");
     const call = (path: string, body?: unknown) => page.evaluate(async ({ path, body }) => {
       const res = await fetch(path, { method: "POST", headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });

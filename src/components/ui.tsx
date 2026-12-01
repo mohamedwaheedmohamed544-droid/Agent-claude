@@ -353,7 +353,9 @@ export function useCopy(): [boolean, (text: string) => void] {
 }
 
 export function Table({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cx("overflow-x-auto", className)}><table className="w-full text-sm">{children}</table></div>;
+  // `relative` keeps absolutely positioned descendants (e.g. sr-only header labels) inside the scroll box; otherwise they
+  // escape it and widen the page on small screens.
+  return <div className={cx("relative overflow-x-auto", className)}><table className="w-full text-sm">{children}</table></div>;
 }
 export function Th({ children, className }: { children?: React.ReactNode; className?: string }) {
   return <th className={cx("border-b border-border px-4 py-2.5 text-start text-xs font-medium uppercase tracking-wide text-fg-3 whitespace-nowrap", className)}>{children}</th>;
