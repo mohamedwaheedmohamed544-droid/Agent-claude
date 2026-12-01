@@ -619,3 +619,83 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 1. **Customer consent wording for `capability_gaps`.** Proposed English: *"Capability gaps: keywords shared by several of your requests that our assistants had no specialised method for, used to add new capabilities. Never your content or names."* (Arabic to match.) Until it's approved, no customer can opt in from the UI, so gap recommendations will only come from workspaces that grant consent through the API (for example your own).
 2. **`NEXUS_PLATFORM_WORKSPACE_ID`.** Which workspace pays for generating skills for the global library? It must be set in Vercel before generation can work.
 3. **Approved sources.** The list is empty (D6). Name any repositories you want approved.
+
+### Phase 6: Governance, the Skills Intelligence Center, and backend-only skills (branch `feature/skills-governance`)
+
+**Implemented**
+- **Migration `035_skills_governance.sql`** (additive, manual rollback in its header) adds three tables:
+  - `skill_reviews`: append-only, enforced by a trigger; workspace purge still cascades.
+  - `skill_access_rules`: allow, deny or require, by workspace, agent or department, either platform-wide or for one workspace.
+  - `platform_skill_settings`: a single row holding the billing workspace, the discovery switch and the thresholds.
+- **Governance** (`src/lib/skills/governance.ts`) enforces the full lifecycle on the server:
+  - Submitting a draft runs **validation**: the definition is re-checked and *all* content is re-screened, including content the owner wrote.
+  - It then runs **testing**: every test case of an executable contract, billed to the platform workspace.
+  - The version then moves to **review**. On failure it returns to draft with the report.
+  - Approval requires acknowledging screening findings that need a person.
+  - Only approved versions can be activated.
+  - Rejection is final for that version.
+  - Rollback restores a previously active version, and re-runs its tests first.
+  - A skill can be deprecated and restored, and switched on or off.
+  - Every step needs a reason and writes `skill_reviews` plus the platform audit log.
+- **Access rules in discovery and execution:**
+  - Deny always wins.
+  - Allow rules limit a skill to the agents they match.
+  - Require offers the skill to matching agents at the auto-offer level, even when the request doesn't mention it.
+  - Rules never grant tools.
+- **Settings:**
+  - The admin-panel discovery switch works together with the `NEXUS_SKILL_DISCOVERY` hard override.
+  - Thresholds and index size come from settings, validated so that search ≤ auto-offer.
+  - The billing workspace for generation and library tests is chosen in Configuration (the owner's own workspace, per their decision), with `NEXUS_PLATFORM_WORKSPACE_ID` as a fallback.
+- **Admin APIs:** 23 routes under `/api/admin/skills/**`. All are owner-only with 2FA, schema-validated and rate-limited; changes require a reason. Cross-workspace figures are aggregates and run metadata only, never skill inputs, outputs or request text.
+- **Admin UI: the "Skills" section of `/admin-panel`**, about 520 strings in English and Arabic, RTL-ready, responsive. It covers all 11 required sections:
+  - Overview, Library, Domains & Categories, Factory, Assignments, Dependencies, Testing Center, Performance Analytics, Security & Permissions, Configuration.
+  - A skill page covering definition and editing, version control (history, compare, rollback), governance, tests, resources, assignments, usage and review history.
+- **Backend only for customers:**
+  - All `/api/skills/**` routes and the Skill Studio page return 404.
+  - Removed from customer screens: the Agent Management Skills tab and the skill picker, summary, chips and validation messages in the builder and profile.
+  - Customer agent, template, draft and onboarding APIs no longer contain skills (shared helper `src/lib/agents/customer-view.ts`). The "Skills you apply" section is removed from prompt previews.
+  - Any `skills` field customers send is ignored, and existing assignments are preserved. A create uses the template's skills, or the AI draft's through an encrypted, workspace-bound draft token.
+  - The customer audit view excludes `skill.*` events.
+- **Consent:** the owner-approved "Capability gaps" option is now shown in Settings → Data (English and Arabic). Its wording does not mention skills.
+
+**Tests**
+- New `tests/skills-governance.test.ts` has 9 tests. It covers:
+  - the full lifecycle, with the exact review trail and rollback, deprecate and restore;
+  - failing tests and unsafe authored content returning to draft, and rejection being final;
+  - acknowledgement of screening findings;
+  - reasons being required, and append-only history;
+  - deny, allow and require rules, scoped per workspace;
+  - settings: the switch, thresholds, validation and billing;
+  - read models that never contain customer text;
+  - the dependency graph.
+- New `tests/skills-customer-boundary.test.ts` has 8 tests against the real customer route handlers:
+  - every skills route returns 404, and there is no skill data in agent, template or export responses;
+  - customer PATCHes cannot change skill assignments;
+  - creates from templates and drafts carry the right skills;
+  - draft tokens are workspace-bound and tamper-proof.
+- New `e2e/admin-skills.spec.ts` has 8 tests covering:
+  - every tab, and a 401 after sign-out;
+  - creating a skill in the form, including a server validation error;
+  - submit → review → approve → activate, with badges, review history and the audit log;
+  - a v2 draft and version comparison;
+  - search and filters;
+  - creating a category;
+  - choosing the billing workspace and threshold validation;
+  - a SKILL.md import;
+  - the Arabic RTL view.
+- `e2e/skills-hidden.spec.ts` is extended: skills API and page 404s, no skill data over HTTP, and the UI has no Skills tab.
+- Full unit and integration suite: 59 files, 515 tests, all passing. Production build: passing.
+
+**Findings fixed during the phase**
+- The review history was sorted as text (id "10" before "9"). It is now sorted numerically.
+- Two tests relied on data left behind by other test files (the billing setting, and library skills added later). They now isolate their state, and the discovery test asserts the actual guarantee: nothing is *auto-offered* for unrelated requests.
+
+**Where skill information can still reach customers (decisions for the owner)**
+1. **Text written by the model** (answers, draft rationales, agent messages) is kept free of skill names by instruction, not by a filter.
+2. **The workspace data export** (`/api/workspaces/export`, the compliance export of *all* workspace data) still contains the skills tables and stored agent configurations.
+3. **A customer edit that removes a tool needed by a mandatory skill** is refused with "This agent's built-in capabilities need these tools: …". Skills are never named, but customers can tell hidden capabilities exist.
+4. **AI-draft creates need `NEXUS_ENCRYPTION_KEY`** for the draft token. Without it, agents created from drafts get no skills.
+
+**Known limitations**
+- The Testing Center shows results of runs started in the session; there is no cross-skill test history list yet.
+- Library search uses full-text matching, so words in a key can also match other skills.
