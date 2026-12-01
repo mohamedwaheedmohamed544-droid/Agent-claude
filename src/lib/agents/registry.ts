@@ -122,6 +122,8 @@ async function doSyncCatalog(): Promise<void> {
   }
   const { syncBuiltinSkills } = await import("../skills/store");
   await syncBuiltinSkills();
+  const { syncBuiltinLibrary } = await import("../skills/library");
+  await syncBuiltinLibrary();
   catalogSynced = true;
 }
 
@@ -526,7 +528,8 @@ export async function listSkills(workspaceId: string): Promise<SkillRecord[]> {
     `SELECT DISTINCT ON (s.key) s.key, s.name, s.name_ar AS "nameAr", s.description, s.category, s.instructions, s.required_tools AS "requiredTools",
             s.depends_on AS "dependsOn", (s.workspace_id IS NULL) AS builtin, s.executable, s.published_version AS "publishedVersion",
             (SELECT count(*)::int FROM agent_skills x JOIN agents a ON a.id=x.agent_id WHERE x.skill_key=s.key AND a.workspace_id=$1 AND a.deleted_at IS NULL) AS "agentCount"
-       FROM skills s WHERE s.workspace_id=$1 OR s.workspace_id IS NULL ORDER BY s.key, (s.workspace_id IS NULL)`, [workspaceId],
+       FROM skills s WHERE (s.workspace_id=$1 OR s.workspace_id IS NULL) AND s.lifecycle='active' AND s.enabled
+      ORDER BY s.key, (s.workspace_id IS NULL)`, [workspaceId],
   );
 }
 
@@ -557,6 +560,8 @@ export async function saveSkill(workspaceId: string, userId: string, raw: unknow
       [workspaceId, key, s.name, s.nameAr, s.description, s.category, s.instructions, s.requiredTools, s.dependsOn, userId]);
   }
   invalidateRuntime(workspaceId);
+  const { syncLegacyWorkspaceSkill } = await import("../skills/library");
+  await syncLegacyWorkspaceSkill(workspaceId, key);
   await audit({ workspaceId, userId, actorType: "user", action: existingKey ? "skill.updated" : "skill.created", targetType: "skill", targetId: key });
   return (await listSkills(workspaceId)).find((x) => x.key === key)!;
 }

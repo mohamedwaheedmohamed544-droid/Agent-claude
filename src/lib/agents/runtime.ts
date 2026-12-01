@@ -55,7 +55,9 @@ type Row = {
 
 const cache = new Map<string, AgentRuntime>();
 
-export function invalidateRuntime(workspaceId: string, slug?: string) {
+/** Drops compiled runtimes: one agent, one workspace, or (no workspace: a global skill changed) every workspace. */
+export function invalidateRuntime(workspaceId?: string, slug?: string) {
+  if (!workspaceId) { cache.clear(); return; }
   for (const k of cache.keys()) if (k.startsWith(`${workspaceId}:`) && (!slug || k === `${workspaceId}:${slug}`)) cache.delete(k);
 }
 
@@ -66,7 +68,8 @@ export async function loadSkills(workspaceId: string, keys: string[], client?: Q
             s.depends_on AS "dependsOn", (s.workspace_id IS NULL) AS builtin, s.executable, s.published_version AS "publishedVersion",
             CASE WHEN s.executable THEN jsonb_build_object('inputs', v.definition->'inputs', 'outputs', v.definition->'outputs') END AS io
        FROM skills s LEFT JOIN skill_versions v ON v.workspace_id IS NOT DISTINCT FROM s.workspace_id AND v.skill_key=s.key AND v.version=s.published_version
-      WHERE (s.workspace_id=$1 OR s.workspace_id IS NULL) AND s.key = ANY($2) ORDER BY s.key, (s.workspace_id IS NULL)`,
+      WHERE (s.workspace_id=$1 OR s.workspace_id IS NULL) AND s.key = ANY($2) AND s.lifecycle='active' AND s.enabled
+      ORDER BY s.key, (s.workspace_id IS NULL)`,
     [workspaceId, keys], client,
   );
 }
