@@ -14,7 +14,6 @@ import { badRequest, forbidden, notFound } from "../errors";
 import { audit } from "../audit";
 import { ROLE_RANK, type Role } from "../auth/session";
 import { publicError } from "../public-errors";
-import { redactSecrets } from "../security/crypto";
 
 export const FREQUENCIES = ["daily", "weekdays", "weekly", "monthly"] as const;
 export type Frequency = (typeof FREQUENCIES)[number];

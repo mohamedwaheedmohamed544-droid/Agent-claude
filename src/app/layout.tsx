@@ -22,7 +22,7 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('nexus-theme')|
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const locale = normalizeLocale((await cookies()).get("nexus_locale")?.value);
-  const nonce = (await headers()).get("x-nonce") ?? undefined; // per-request CSP nonce from src/middleware.ts
+  const nonce = (await headers()).get("x-nonce") ?? undefined; // per-request CSP nonce from src/proxy.ts
   return (
     <html lang={locale} dir={dirOf(locale)} data-theme="light" suppressHydrationWarning className={`${inter.variable} ${arabic.variable}`}>
       <head>
