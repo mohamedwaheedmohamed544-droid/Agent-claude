@@ -35,7 +35,7 @@ export function clientIp(req: NextRequest): string {
 }
 
 /** Rejects cross-site state-changing requests (CSRF defence in addition to SameSite=Lax cookies). */
-function assertSameOrigin(req: NextRequest) {
+export function assertSameOrigin(req: NextRequest) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
   const origin = req.headers.get("origin");
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
@@ -58,7 +58,7 @@ export function requestId(req: NextRequest): string {
   return inbound && /^[A-Za-z0-9._:-]{8,80}$/.test(inbound) ? inbound : randomUUID();
 }
 
-function withRequestId(res: Response, rid: string): Response {
+export function withRequestId(res: Response, rid: string): Response {
   try { res.headers.set("x-request-id", rid); } catch { /* immutable headers (e.g. a proxied response) */ }
   return res;
 }
@@ -81,12 +81,12 @@ export function errorResponse(e: unknown, rid?: string): NextResponse {
   return NextResponse.json({ error: { code: "internal_error", message: "Something went wrong. The error has been logged.", requestId: rid } }, { status: 500 });
 }
 
-function toResponse(result: unknown): Response {
+export function toResponse(result: unknown): Response {
   if (result instanceof Response) return result;
   return NextResponse.json(result ?? { ok: true });
 }
 
-function logRequest(req: NextRequest, rid: string, status: number, started: number, userId?: string, workspaceId?: string) {
+export function logRequest(req: NextRequest, rid: string, status: number, started: number, userId?: string, workspaceId?: string) {
   const route = new URL(req.url).pathname.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id");
   query(
     "INSERT INTO api_request_logs(workspace_id, user_id, method, route, status, duration_ms, request_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",

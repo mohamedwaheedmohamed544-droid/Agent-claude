@@ -4,11 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { query, queryOne, transaction } from "@/lib/db";
-import { createSession, userFromToken } from "@/lib/auth/session";
 import { listPlatformAudit, platformAudit, verifyPlatformAudit } from "@/lib/platform/audit";
-import { authorizePlatform } from "@/lib/platform/guard";
-import { grantPlatformRole, revokePlatformRole } from "@/lib/platform/role-store";
-import { completeChallenge, confirmEnrollment, createChallenge, startEnrollment } from "@/lib/auth/mfa";
+import { confirmEnrollment, startEnrollment } from "@/lib/auth/mfa";
 import { MAX_FAILURES, recordLoginFailure } from "@/lib/auth/lockout";
 import { timeStep, totpAt } from "@/lib/auth/totp";
 import { makeUser } from "./helpers";
@@ -22,33 +19,6 @@ const inRolledBackTx = async (fn: (c: import("pg").PoolClient) => Promise<void>)
 };
 
 describe("Recording", () => {
-  it("grant, change and revoke are recorded with actor, reason and before/after", async () => {
-    const owner = await makeUser("Owner");
-    const u = await makeUser("Staff");
-    await grantPlatformRole({ userId: owner.userId, role: "owner", grantedBy: null, actorLabel: "cli", reason: "set up the platform" });
-    await grantPlatformRole({ userId: u.userId, role: "support", grantedBy: owner.userId, reason: "joins support" });
-    await grantPlatformRole({ userId: u.userId, role: "finance", grantedBy: owner.userId, reason: "moved to finance" });
-    await revokePlatformRole(u.userId, { actorUserId: owner.userId, reason: "left the company", ip: "203.0.113.9" });
-    const e = await entriesFor(u.userId);
-    expect(e.map((x) => [x.action, x.metadata.from, x.metadata.to ?? null, x.reason])).toEqual([
-      ["platform.role.granted", null, "support", "joins support"],
-      ["platform.role.changed", "support", "finance", "moved to finance"],
-      ["platform.role.revoked", "finance", null, "left the company"],
-    ]);
-    expect(e.every((x) => x.actor_user_id === owner.userId && x.actor_label === owner.email)).toBe(true);
-    expect((await entriesFor(owner.userId))[0]).toMatchObject({ actor_label: "cli", actor_user_id: null, reason: "set up the platform" });
-  });
-
-  it("a refused change leaves no entry (the entry commits with the action)", async () => {
-    await query("DELETE FROM platform_roles");
-    const solo = await makeUser("Only owner");
-    await grantPlatformRole({ userId: solo.userId, role: "owner", grantedBy: null });
-    const before = (await entriesFor(solo.userId)).length;
-    await expect(revokePlatformRole(solo.userId, { reason: "oops" })).rejects.toMatchObject({ status: 409 });
-    await expect(grantPlatformRole({ userId: solo.userId, role: "readonly", grantedBy: null })).rejects.toMatchObject({ status: 409 });
-    expect(await entriesFor(solo.userId)).toHaveLength(before);
-  });
-
   it("secrets in metadata are redacted", async () => {
     const id = `t-${Date.now()}`;
     await platformAudit({ actorLabel: "system", action: "test.redaction", targetId: id, metadata: { note: "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" } });
@@ -98,37 +68,6 @@ describe("Immutability and integrity", () => {
 });
 
 describe("Security events", () => {
-  it("a refused platform user is recorded; a refused customer is not", async () => {
-    const staff = await makeUser("Support");
-    await grantPlatformRole({ userId: staff.userId, role: "support", grantedBy: null });
-    const customer = await makeUser("Customer");
-    const s = (await userFromToken((await createSession(staff.userId)).token))!;
-    const c = (await userFromToken((await createSession(customer.userId)).token))!;
-    await expect(authorizePlatform(s, "platform.health.view", { route: "test" })).rejects.toMatchObject({ code: "mfa_required" });
-    await expect(authorizePlatform({ ...s, mfaVerified: true }, "platform.roles.manage", { route: "test" })).rejects.toMatchObject({ status: 403 });
-    await expect(authorizePlatform(c, "platform.health.view")).rejects.toMatchObject({ status: 403 });
-    const denied = await query<{ actor_user_id: string; metadata: { permission: string; reason: string } }>(
-      "SELECT actor_user_id, metadata FROM platform_audit_log WHERE action='platform.access.denied' AND actor_user_id = ANY($1::uuid[]) ORDER BY id",
-      [[staff.userId, customer.userId]]);
-    expect(denied.map((d) => [d.actor_user_id, d.metadata.permission, d.metadata.reason])).toEqual([
-      [staff.userId, "platform.health.view", "mfa_required"],
-      [staff.userId, "platform.roles.manage", "forbidden"],
-    ]);
-    await revokePlatformRole(staff.userId);
-  });
-
-  it("MFA enrollment, MFA sign-in and lockout of a platform user are recorded", async () => {
-    const u = await makeUser("Finance");
-    await grantPlatformRole({ userId: u.userId, role: "finance", grantedBy: null });
-    const { secret } = await startEnrollment(u.userId, u.email, "password12345");
-    await confirmEnrollment(u.userId, totpAt(secret, timeStep() - 1), null);
-    await completeChallenge(await createChallenge(u.userId), totpAt(secret, timeStep()), {});
-    for (let i = 0; i < MAX_FAILURES; i++) await recordLoginFailure(u.email);
-    const actions = (await entriesFor(u.userId)).map((e) => e.action);
-    expect(actions).toEqual(expect.arrayContaining(["platform.mfa.enabled", "platform.session.started", "platform.account.locked"]));
-    await revokePlatformRole(u.userId);
-  });
-
   it("customers' MFA and lockouts do not go to the platform log", async () => {
     const u = await makeUser("Customer");
     const { secret } = await startEnrollment(u.userId, u.email, "password12345");

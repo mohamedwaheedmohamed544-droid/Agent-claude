@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { readJson, userRoute } from "@/lib/api";
-import { authorizePlatform } from "@/lib/platform/guard";
+import { readJson } from "@/lib/api";
+import { adminRoute } from "@/lib/admin-panel/route";
+import { ADMIN_ACTOR } from "@/lib/admin-panel/auth";
 import { updatePlatformAiPolicy } from "@/lib/platform/ai-policy";
 
 const Body = z.object({
@@ -9,9 +10,8 @@ const Body = z.object({
   reason: z.string().trim().min(3).max(1000),
 }).strict();
 
-/** Replaces the platform AI policy (owner). At least one provider stays enabled; the change and its reason are audited. */
-export const PUT = userRoute(async ({ req, user, ip }) => {
-  await authorizePlatform(user, "platform.registry.manage", { ip, route: "PUT /api/admin/registry/ai-policy" });
+/** Replaces the platform AI policy. At least one provider stays enabled; the change and its reason are audited. */
+export const PUT = adminRoute(async ({ req, ip }) => {
   const b = Body.parse(await readJson(req));
-  return updatePlatformAiPolicy({ ...b, actorUserId: user.id, ip });
+  return updatePlatformAiPolicy({ ...b, actorLabel: ADMIN_ACTOR, ip });
 }, { rate: { limit: 30, windowSec: 600, bucket: "platform-registry" } });

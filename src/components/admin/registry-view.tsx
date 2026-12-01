@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Button, Card, CardHeader, Dialog, ErrorState, Field, Input, PageHeader, Skeleton, Switch, Table, Td, Textarea, Th } from "@/components/ui";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -16,7 +16,7 @@ interface Registry {
 const cap = (v: boolean | null) => (v === true ? "✓" : v === false ? "✗" : "?");
 
 export function RegistryView({ canManage }: { canManage: boolean }) {
-  const { t } = useApp();
+  const { t } = useT();
   const { data, error, reload } = useApi<Registry>("/api/admin/registry");
   const [disabled, setDisabled] = useState<string[]>([]);
   const [blocked, setBlocked] = useState("");

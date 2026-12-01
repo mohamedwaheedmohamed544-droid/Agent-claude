@@ -6,8 +6,6 @@
 import { query, queryOne, transaction } from "../db";
 import { AppError } from "../errors";
 import { audit } from "../audit";
-import { platformAudit } from "../platform/audit";
-import { getPlatformRole } from "../platform/role-store";
 
 export const MAX_FAILURES = 5;
 export const LOCK_MINUTES = 15;
@@ -48,9 +46,6 @@ export async function recordLoginFailure(email: string, ip?: string | null): Pro
     if (u) await query("DELETE FROM mfa_challenges WHERE user_id=$1", [u.id]);
     await audit({ workspaceId: u?.last_workspace_id ?? null, userId: u?.id ?? null, actorType: "system", action: "auth.account_locked",
       metadata: { email: e, minutes: LOCK_MINUTES }, ip });
-    if (u && (await getPlatformRole(u.id)) !== null) {
-      await platformAudit({ actorLabel: "system", action: "platform.account.locked", targetType: "user", targetId: u.id, metadata: { minutes: LOCK_MINUTES }, ip });
-    }
   }
   return locked;
 }

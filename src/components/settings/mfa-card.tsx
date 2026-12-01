@@ -7,7 +7,7 @@ import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 
-interface Status { enabled: boolean; recoveryCodesLeft: number; requiredByPlatformRole: boolean; sessionVerified: boolean }
+interface Status { enabled: boolean; recoveryCodesLeft: number; sessionVerified: boolean }
 type Mode = "idle" | "password" | "scan" | "codes" | "disable" | "regenerate";
 
 /** Two-step verification: enroll with an authenticator app, recovery codes, turn off (customers only). */
@@ -62,7 +62,6 @@ export function MfaCard() {
         actions={s && <Badge tone={s.enabled ? "success" : "neutral"} dot>{s.enabled ? t("mfa.on") : t("mfa.off")}</Badge>}
       />
       <div className="space-y-4 px-5 pb-5">
-        {s?.requiredByPlatformRole && (!s.enabled || !s.sessionVerified) && <Alert tone="warning">{t("mfa.required")}</Alert>}
 
         {s && !s.enabled && mode === "idle" && <Button onClick={() => reset("password")}>{t("mfa.enable")}</Button>}
 
@@ -109,7 +108,7 @@ export function MfaCard() {
             <p className="text-[13px] text-fg-2">{t("mfa.codesLeft", { n: s.recoveryCodesLeft })}</p>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => reset("regenerate")}>{t("mfa.regenerate")}</Button>
-              {!s.requiredByPlatformRole && <Button variant="outline" onClick={() => reset("disable")}>{t("mfa.disable")}</Button>}
+              <Button variant="outline" onClick={() => reset("disable")}>{t("mfa.disable")}</Button>
             </div>
           </div>
         )}

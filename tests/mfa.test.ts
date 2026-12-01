@@ -9,8 +9,6 @@ import { createSession, userFromToken } from "@/lib/auth/session";
 import { base32Decode, base32Encode, matchTotp, timeStep, totpAt } from "@/lib/auth/totp";
 import { completeChallenge, confirmEnrollment, createChallenge, disableMfa, mfaStatus, regenerateRecoveryCodes, startEnrollment, CHALLENGE_MAX_ATTEMPTS } from "@/lib/auth/mfa";
 import { assertNotLocked, clearLoginFailures, MAX_FAILURES, pruneLoginFailures, recordLoginFailure } from "@/lib/auth/lockout";
-import { grantPlatformRole } from "@/lib/platform/role-store";
-import { canUsePlatform, requirePlatformPermission } from "@/lib/platform/roles";
 import { randomUUID } from "node:crypto";
 import { makeUser } from "./helpers";
 
@@ -168,25 +166,7 @@ describe("Lockout", () => {
   });
 });
 
-describe("Platform roles require MFA", () => {
-  it("a platform role is unusable from a session without MFA, usable after; sessions are 12 hours", async () => {
-    const u = await makeUser("Support");
-    await grantPlatformRole({ userId: u.userId, role: "support", grantedBy: null });
-    const plain = await createSession(u.userId);
-    expect(plain.expires.getTime() - Date.now()).toBeLessThanOrEqual(12 * 3600_000);
-    const user = (await userFromToken(plain.token))!;
-    expect(canUsePlatform(user, "platform.health.view")).toBe(false);
-    expect(() => requirePlatformPermission(user, "platform.health.view")).toThrow(expect.objectContaining({ status: 403, code: "mfa_required" }));
-
-    const { secret } = await startEnrollment(u.userId, u.email, PASSWORD);
-    await confirmEnrollment(u.userId, code(secret, -1), plain.token);
-    const verified = (await userFromToken(plain.token))!;
-    expect(canUsePlatform(verified, "platform.health.view")).toBe(true);
-    expect(canUsePlatform(verified, "platform.roles.manage")).toBe(false); // MFA never widens the role
-    await expect(disableMfa(u.userId, PASSWORD, code(secret, 0))).rejects.toMatchObject({ status: 409 });
-    await query("DELETE FROM platform_roles WHERE user_id=$1", [u.userId]);
-  });
-
+describe("Turning MFA off", () => {
   it("customer sessions keep the normal lifetime; a customer can turn MFA off with password and code", async () => {
     const e = await enrolled();
     expect(e.own.expires.getTime() - Date.now()).toBeGreaterThan(29 * 86400_000);
@@ -215,16 +195,6 @@ describe("Review fixes", () => {
 });
 
 describe("Review fixes (sessions and housekeeping)", () => {
-  it("granting a platform role caps the person's existing long sessions to 12 hours", async () => {
-    const u = await makeUser("Promoted customer");
-    const s = await createSession(u.userId);
-    expect(s.expires.getTime() - Date.now()).toBeGreaterThan(29 * 86400_000);
-    await grantPlatformRole({ userId: u.userId, role: "readonly", grantedBy: null });
-    const row = await queryOne<{ ms: number }>("SELECT extract(epoch FROM expires_at - now()) * 1000 AS ms FROM sessions WHERE user_id=$1", [u.userId]);
-    expect(Number(row!.ms)).toBeLessThanOrEqual(12 * 3600_000 + 1000);
-    await query("DELETE FROM platform_roles WHERE user_id=$1", [u.userId]);
-  });
-
   it("stale failure rows are pruned; active locks are kept", async () => {
     const stale = `${randomUUID()}@nowhere.test`;
     const locked = `${randomUUID()}@nowhere.test`;

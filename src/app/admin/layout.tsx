@@ -1,17 +1,11 @@
-import { AppProvider } from "@/components/providers";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { requirePageSession } from "@/lib/auth/server-session";
-import { requirePlatformConsole } from "@/lib/platform/page-guard";
+import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import { LocaleOnlyProvider } from "@/components/providers";
+import { normalizeLocale } from "@/i18n";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: { default: "Admin panel", template: "%s · Admin panel" }, robots: { index: false, follow: false } };
 
-/** Platform console. Customers get a 404; platform staff without two-step verification see only the MFA notice. */
-export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const { user, mfaRequired } = await requirePlatformConsole();
-  const session = await requirePageSession();
-  return (
-    <AppProvider initial={session}>
-      <AdminShell role={user.platformRole!} mfaRequired={mfaRequired}>{children}</AdminShell>
-    </AppProvider>
-  );
+export default async function AdminRootLayout({ children }: { children: React.ReactNode }) {
+  const locale = normalizeLocale((await cookies()).get("nexus_locale")?.value);
+  return <LocaleOnlyProvider locale={locale}>{children}</LocaleOnlyProvider>;
 }

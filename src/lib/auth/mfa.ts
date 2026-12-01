@@ -7,8 +7,6 @@
  * - Sign-in: when MFA is enabled, a correct password yields a short-lived challenge instead of a session;
  *   completeChallenge with a valid code (or an unused recovery code) creates the session.
  * - Codes cannot be replayed: a TOTP step at or below the last accepted one is refused.
- * - Platform roles require MFA: their permissions are only usable from an MFA-verified session (roles.ts), and MFA
- *   cannot be turned off while the user holds a platform role.
  */
 import { randomBytes } from "node:crypto";
 import { query, queryOne, transaction, type Queryable } from "../db";
@@ -18,9 +16,7 @@ import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security/c
 import { verifyPassword } from "./password";
 import { generateTotpSecret, matchTotp, otpauthUri } from "./totp";
 import { assertNotLocked, clearLoginFailures, recordLoginFailure } from "./lockout";
-import { createSession, PLATFORM_SESSION_HOURS } from "./session";
-import { getPlatformRole } from "../platform/role-store";
-import { platformAudit } from "../platform/audit";
+import { createSession } from "./session";
 
 export const CHALLENGE_MINUTES = 5;
 export const CHALLENGE_MAX_ATTEMPTS = 5;
@@ -33,7 +29,7 @@ export async function mfaStatus(userId: string) {
     `SELECT (m.enabled_at IS NOT NULL) AS enabled,
             (SELECT count(*)::int FROM mfa_recovery_codes rc WHERE rc.user_id=$1 AND rc.used_at IS NULL) AS left
        FROM (SELECT 1) one LEFT JOIN user_mfa m ON m.user_id=$1`, [userId]);
-  return { enabled: !!r?.enabled, recoveryCodesLeft: r?.left ?? 0, requiredByPlatformRole: (await getPlatformRole(userId)) !== null };
+  return { enabled: !!r?.enabled, recoveryCodesLeft: r?.left ?? 0 };
 }
 
 export async function isMfaEnabled(userId: string, c?: Queryable): Promise<boolean> {
@@ -99,13 +95,8 @@ export async function confirmEnrollment(userId: string, code: string, currentTok
     const tokenHash = currentToken ? sha256(currentToken) : null;
     const revoked = await query("DELETE FROM sessions WHERE user_id=$1 AND ($2::text IS NULL OR token_hash <> $2) RETURNING 1", [userId, tokenHash], c);
     if (tokenHash) {
-      // This session just proved the second factor. Platform-role sessions are also capped at the shorter lifetime.
-      const platform = (await getPlatformRole(userId, c)) !== null;
-      await query(`UPDATE sessions SET mfa_verified=true${platform ? ", expires_at=LEAST(expires_at, now() + make_interval(hours => $3))" : ""} WHERE token_hash=$1 AND user_id=$2`,
-        platform ? [tokenHash, userId, PLATFORM_SESSION_HOURS] : [tokenHash, userId], c);
-    }
-    if ((await getPlatformRole(userId, c)) !== null) {
-      await platformAudit({ actorUserId: userId, action: "platform.mfa.enabled", targetType: "user", targetId: userId, metadata: { otherSessionsRevoked: revoked.length }, ip }, c);
+      // This session just proved the second factor.
+      await query("UPDATE sessions SET mfa_verified=true WHERE token_hash=$1 AND user_id=$2", [tokenHash, userId], c);
     }
     return { recoveryCodes: codes, otherSessionsRevoked: revoked.length };
   });
@@ -113,10 +104,9 @@ export async function confirmEnrollment(userId: string, code: string, currentTok
   return result;
 }
 
-/** Turns MFA off (password and a current code required). Refused while the user holds a platform role. */
+/** Turns MFA off (password and a current code required). */
 export async function disableMfa(userId: string, password: string, code: string, ip?: string | null) {
   await checkPassword(userId, password);
-  if ((await getPlatformRole(userId)) !== null) throw conflict("Two-step verification is required for platform roles and cannot be turned off");
   await transaction(async (c) => {
     if (!(await acceptTotp(userId, code, true, c)) && !(await acceptRecoveryCode(userId, code, c))) throw invalidCode();
     await query("DELETE FROM user_mfa WHERE user_id=$1", [userId], c);
@@ -134,9 +124,6 @@ export async function regenerateRecoveryCodes(userId: string, code: string, ip?:
     const fresh = newRecoveryCodes();
     await query("DELETE FROM mfa_recovery_codes WHERE user_id=$1", [userId], c);
     for (const rc of fresh) await query("INSERT INTO mfa_recovery_codes(user_id, code_hash) VALUES ($1,$2)", [userId, hashRecovery(rc)], c);
-    if ((await getPlatformRole(userId, c)) !== null) {
-      await platformAudit({ actorUserId: userId, action: "platform.mfa.recovery_codes_regenerated", targetType: "user", targetId: userId, ip }, c);
-    }
     return fresh;
   });
   await audit({ userId, actorType: "user", action: "auth.mfa_recovery_regenerated", ip });
@@ -181,8 +168,6 @@ export async function completeChallenge(token: string, code: string, meta: { ip?
   }
   await clearLoginFailures(outcome.email);
   const session = await createSession(outcome.userId, meta, { mfaVerified: true });
-  const role = await getPlatformRole(outcome.userId);
-  if (role) await platformAudit({ actorUserId: outcome.userId, action: "platform.session.started", targetType: "user", targetId: outcome.userId, metadata: { role }, ip: meta.ip });
   await audit({ workspaceId: outcome.workspaceId, userId: outcome.userId, actorType: "user", action: "auth.login", metadata: { mfa: true }, ip: meta.ip });
   return { session, userId: outcome.userId };
 }

@@ -50,11 +50,11 @@ export function isModelBlocked(model: string, blocked: string[]): boolean {
 const MODEL_RE = /^[a-z0-9][a-z0-9._:/@-]{1,99}\*?$/i;
 
 /**
- * Changes the platform AI policy (owner only; checked by the caller). Disabling every provider is refused, since it
+ * Changes the platform AI policy (admin panel; checked by the caller). Disabling every provider is refused, since it
  * would stop all AI work on the platform. Recorded in the platform audit log with the reason, in the same transaction.
  */
 export async function updatePlatformAiPolicy(a: {
-  disabledProviders: string[]; blockedModels: string[]; actorUserId: string; reason: string; ip?: string | null;
+  disabledProviders: string[]; blockedModels: string[]; actorUserId?: string | null; actorLabel?: string; reason: string; ip?: string | null;
 }): Promise<PlatformAiPolicy> {
   const disabled = [...new Set(a.disabledProviders)];
   if (disabled.some((p) => !(AI_PROVIDERS as readonly string[]).includes(p))) throw badRequest("Unknown provider");
@@ -68,22 +68,22 @@ export async function updatePlatformAiPolicy(a: {
       `INSERT INTO platform_ai_policy(id, disabled_providers, blocked_models, updated_by, updated_at) VALUES (1, $1, $2, $3, now())
        ON CONFLICT (id) DO UPDATE SET disabled_providers=EXCLUDED.disabled_providers, blocked_models=EXCLUDED.blocked_models,
          updated_by=EXCLUDED.updated_by, updated_at=now()`,
-      [disabled, blocked, a.actorUserId], c);
-    await platformAudit({ actorUserId: a.actorUserId, action: "platform.ai_policy.changed", reason: a.reason, ip: a.ip,
+      [disabled, blocked, a.actorUserId ?? null], c);
+    await platformAudit({ actorUserId: a.actorUserId ?? null, actorLabel: a.actorLabel, action: "platform.ai_policy.changed", reason: a.reason, ip: a.ip,
       metadata: { from: { disabledProviders: before?.disabled_providers ?? [], blockedModels: before?.blocked_models ?? [] }, to: { disabledProviders: disabled, blockedModels: blocked } } }, c);
   });
   resetPlatformAiPolicyCache();
   return getPlatformAiPolicy();
 }
 
-/** Turns a tool on or off for every workspace (owner only; checked by the caller). Audited with the reason. */
-export async function setToolEnabled(a: { name: string; enabled: boolean; actorUserId: string; reason: string; ip?: string | null }): Promise<boolean> {
+/** Turns a tool on or off for every workspace (admin panel; checked by the caller). Audited with the reason. */
+export async function setToolEnabled(a: { name: string; enabled: boolean; actorUserId?: string | null; actorLabel?: string; reason: string; ip?: string | null }): Promise<boolean> {
   return transaction(async (c) => {
     const row = await queryOne<{ enabled: boolean }>("SELECT enabled FROM tool_registry WHERE name=$1 FOR UPDATE", [a.name], c);
     if (!row) return false;
     if (row.enabled !== a.enabled) {
       await query("UPDATE tool_registry SET enabled=$2, updated_at=now() WHERE name=$1", [a.name, a.enabled], c);
-      await platformAudit({ actorUserId: a.actorUserId, action: a.enabled ? "platform.tool.enabled" : "platform.tool.disabled",
+      await platformAudit({ actorUserId: a.actorUserId ?? null, actorLabel: a.actorLabel, action: a.enabled ? "platform.tool.enabled" : "platform.tool.disabled",
         targetType: "tool", targetId: a.name, reason: a.reason, ip: a.ip }, c);
     }
     return true;

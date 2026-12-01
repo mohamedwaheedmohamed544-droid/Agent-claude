@@ -14,6 +14,7 @@ import { ciphertextKeyId, currentKeyId, currentKeyIsRaw256, decryptSecret, encry
 export const ENCRYPTED_COLUMNS: Array<{ table: string; column: string; pk: string; workspaceColumn: string | null }> = [
   { table: "integrations", column: "encrypted_tokens", pk: "id", workspaceColumn: "workspace_id" },
   { table: "user_mfa", column: "secret_enc", pk: "user_id", workspaceColumn: null },
+  { table: "admin_panel_mfa", column: "secret_enc", pk: "id", workspaceColumn: null },
 ];
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;

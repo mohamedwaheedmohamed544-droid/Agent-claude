@@ -1,7 +1,7 @@
 /**
  * Deletes ALL user accounts and ALL workspace data (conversations, tasks, files, agents, onboarding,
  * integrations, audit history). Keeps the schema, migrations and built-in catalogue (system agents,
- * skills, templates). Platform roles go with the accounts; grant the owner again afterwards (docs/PLATFORM_ROLES.md).
+ * skills, templates). The admin panel (its own sign-in, docs/ADMIN_PANEL.md) is not affected.
  *
  *   Dry run (counts only):   DATABASE_URL=... npx tsx scripts/reset-accounts.ts
  *   Delete everything:       DATABASE_URL=... npx tsx scripts/reset-accounts.ts --confirm "DELETE ALL ACCOUNTS"

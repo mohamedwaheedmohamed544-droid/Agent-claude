@@ -153,7 +153,7 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     await request.post("/api/chat", { data: { message: "hello" } });
     const a = await (await request.get("/api/analytics?days=7")).json();
     expect(a.totals.calls).toBeGreaterThan(0);
-    const h = await (await request.get("/api/admin/health")).json();
+    const h = await (await request.get("/api/health/workspace")).json();
     expect(h.database.ok).toBe(true);
     expect(h.configuration).toBeUndefined(); // deployment configuration moved to the platform console
     expect(h.runtime).toBeUndefined();

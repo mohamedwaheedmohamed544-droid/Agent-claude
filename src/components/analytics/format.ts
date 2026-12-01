@@ -1,14 +1,14 @@
 "use client";
 
 import { useMemo } from "react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 
 /**
  * Locale-aware number/duration formatting shared by the control pages.
  * Arabic uses Latin digits to stay consistent with timestamps and IDs across the app.
  */
 export function useFormat() {
-  const { locale, t } = useApp();
+  const { locale, t } = useT();
   return useMemo(() => {
     const tag = locale === "ar" ? "ar-u-nu-latn" : "en";
     const n0 = new Intl.NumberFormat(tag, { maximumFractionDigits: 0 });

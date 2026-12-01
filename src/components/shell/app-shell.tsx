@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, BarChart3, Bot, CalendarClock, BookOpen, Brain, Check, ChevronDown, FolderOpen, Languages, LayoutDashboard, ListChecks, LogOut,
-  Building2, Landmark, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Workflow, X,
+  Building2, Landmark, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, Workflow, X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -97,11 +97,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         ))}
       </div>
-      {session.user.platformRole && (
-        <Link href="/admin" className="mt-2 flex items-center gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-[7px] text-[13.5px] font-medium text-fg hover:bg-amber-500/15">
-          <ShieldAlert className="size-4 text-amber-600" aria-hidden />{t("adm.openConsole")}
-        </Link>
-      )}
       <UserMenu />
     </nav>
   );

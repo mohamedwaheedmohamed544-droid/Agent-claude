@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Badge, Button, Card, ErrorState, Input, PageHeader, Skeleton, Table, Td, Th } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
@@ -18,12 +18,12 @@ interface Customer {
 }
 
 export function useMoney() {
-  const { locale } = useApp();
+  const { locale } = useT();
   return (n: number) => new Intl.NumberFormat(locale === "ar" ? "ar" : "en", { style: "currency", currency: "USD", maximumFractionDigits: n < 10 ? 2 : 0 }).format(n);
 }
 
 export function CustomersView() {
-  const { t } = useApp();
+  const { t } = useT();
   const fmt = useDate();
   const money = useMoney();
   const [input, setInput] = useState("");

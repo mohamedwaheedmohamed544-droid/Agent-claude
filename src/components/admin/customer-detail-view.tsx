@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Card, CardHeader, ErrorState, PageHeader, Skeleton, Stat, StatusBadge, Table, Td, Th } from "@/components/ui";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
@@ -23,7 +23,7 @@ interface Detail {
 }
 
 export function CustomerDetailView({ kind, id, canManageAccount = false }: { kind: string; id: string; canManageAccount?: boolean }) {
-  const { t, locale } = useApp();
+  const { t, locale } = useT();
   const fmt = useDate();
   const money = useMoney();
   const label = (key: string, fallback: string) => { const v = t(key); return v === key ? fallback : v; };

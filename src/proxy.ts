@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { adminPanelHosts, isAdminHost, isAdminPath, requestHost } from "./lib/admin-panel/hosts";
 
 const PUBLIC_PAGES = ["/login", "/signup"];
 
@@ -29,18 +30,43 @@ function withCsp(res: NextResponse, csp: string): NextResponse {
   return res;
 }
 
+const notFoundResponse = (api: boolean) => api
+  ? NextResponse.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 })
+  : new NextResponse("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+
 /**
- * Proxy gate for pages (Node.js runtime): redirects visitors without a session cookie to /login, and sets the nonce CSP.
- * Real session validation happens server-side on every API call and page data fetch.
+ * Request gate (Node.js runtime).
+ *
+ * Domains: the admin panel lives only on ADMIN_PANEL_HOST. On that host everything except the panel's pages and API is
+ * 404 and "/" opens the panel; on every other host the panel's pages and API are 404. The admin panel's API routes check
+ * the host again themselves.
+ *
+ * Pages: redirects visitors without a session cookie to the right sign-in page and sets the nonce CSP. Real session
+ * validation happens server-side on every API call and page data fetch.
  */
 export function proxy(req: NextRequest) {
+  const { pathname } = req.nextUrl;
+  const api = pathname === "/api" || pathname.startsWith("/api/");
+  const onAdminHost = isAdminHost(requestHost(req.headers), adminPanelHosts());
+  if (onAdminHost !== isAdminPath(pathname)) {
+    if (onAdminHost && pathname === "/") return NextResponse.redirect(new URL("/admin", req.url));
+    return notFoundResponse(api);
+  }
+  if (api) return NextResponse.next(); // API responses get their CSP from next.config.ts
+
   const nonce = btoa(crypto.randomUUID());
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
   const next = () => withCsp(NextResponse.next({ request: { headers: requestHeaders } }), csp);
-  const { pathname } = req.nextUrl;
+
+  if (onAdminHost) {
+    const hasAdminSession = Boolean(req.cookies.get("nexus_admin")?.value);
+    if (pathname === "/admin/login" || hasAdminSession) return next();
+    return NextResponse.redirect(new URL("/admin/login", req.url));
+  }
+
   const hasSession = Boolean(req.cookies.get("nexus_session")?.value);
   // Invitation links work whether or not the visitor is signed in.
   if (pathname.startsWith("/invite/")) return next();
@@ -56,5 +82,6 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
+  // API paths are included so the admin panel's API is unreachable on the platform domain (and vice versa).
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
 };

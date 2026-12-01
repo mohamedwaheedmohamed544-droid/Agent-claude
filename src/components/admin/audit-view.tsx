@@ -2,18 +2,20 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Button, Card, ErrorState, PageHeader, Select } from "@/components/ui";
 import { api } from "@/lib/client/api";
 import { AuditTable, IntegrityBanner, actionLabel, type AuditEntry, type Integrity } from "./audit-table";
 
 const ACTIONS = [
-  "platform.role.granted", "platform.role.changed", "platform.role.revoked", "platform.encryption.reencrypted", "platform.access.denied",
-  "platform.mfa.enabled", "platform.mfa.recovery_codes_regenerated", "platform.session.started", "platform.account.locked", "platform.account.unlocked", "platform.customer.viewed", "platform.ai_policy.changed", "platform.tool.enabled", "platform.tool.disabled", "platform.account.status_changed",
+  "platform.admin.login", "platform.admin.login_failed", "platform.admin.locked", "platform.admin.mfa_verified", "platform.admin.mfa_failed",
+  "platform.admin.mfa_enabled", "platform.admin.mfa_reset", "platform.admin.recovery_codes_regenerated",
+  "platform.customer.viewed", "platform.account.status_changed", "platform.ai_policy.changed", "platform.tool.enabled", "platform.tool.disabled",
+  "platform.encryption.reencrypted",
 ];
 
 export function AuditView() {
-  const { t } = useApp();
+  const { t } = useT();
   const [action, setAction] = useState("");
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [next, setNext] = useState<string | null>(null);

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { KeyRound, ListChecks, RefreshCw, Server, ServerCrash } from "lucide-react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, PageHeader, Skeleton, Stat, Table, Td, Th } from "@/components/ui";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -22,7 +22,7 @@ interface PlatformHealth {
 }
 
 export function PlatformHealthView() {
-  const { t } = useApp();
+  const { t } = useT();
   const money = useMoney();
   const { data, error, reload, setData, loading } = useApi<PlatformHealth>("/api/admin/platform-health");
   const [rechecking, setRechecking] = useState(false);

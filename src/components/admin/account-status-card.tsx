@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useApp } from "@/components/providers";
+import { useT } from "@/components/providers";
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, Select } from "@/components/ui";
 import { api } from "@/lib/client/api";
 
@@ -16,7 +16,7 @@ export interface AccountInfo { status: string; reason: string | null; trialEndsA
 export function AccountStatusCard({ kind, id, account, canManage, onChanged }: {
   kind: string; id: string; account: AccountInfo; canManage: boolean; onChanged: () => void;
 }) {
-  const { t, locale } = useApp();
+  const { t, locale } = useT();
   const [status, setStatus] = useState(account.status);
   const [reason, setReason] = useState("");
   const [trialEnds, setTrialEnds] = useState(account.trialEndsAt ? account.trialEndsAt.slice(0, 10) : "");
