@@ -185,8 +185,8 @@ export async function restore(scope: Scope, key: string, actor: Actor) {
 
 export async function reviewHistory(scope: Scope, key: string) {
   return query<{ id: string; version: number; fromStage: string; toStage: string; decision: string; reason: string | null; report: unknown; actor: string; createdAt: string }>(
-    `SELECT id::text, version, from_stage AS "fromStage", to_stage AS "toStage", decision, reason, report, actor, created_at AS "createdAt"
-       FROM skill_reviews WHERE workspace_id IS NOT DISTINCT FROM $1 AND skill_key=$2 ORDER BY id DESC LIMIT 200`, [scope, key]);
+    `SELECT r.id::text AS id, r.version, r.from_stage AS "fromStage", r.to_stage AS "toStage", r.decision, r.reason, r.report, r.actor, r.created_at AS "createdAt"
+       FROM skill_reviews r WHERE r.workspace_id IS NOT DISTINCT FROM $1 AND r.skill_key=$2 ORDER BY r.id DESC LIMIT 200`, [scope, key]);
 }
 
 // ───────────────────────── access rules ─────────────────────────
