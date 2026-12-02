@@ -1,0 +1,103 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { PASSWORD } from "./helpers";
+import { ADMIN, PORT, adminApi, adminSession, sql } from "./admin-helpers";
+
+/** Admin panel → Billing: plans, top-up packages, settings, and a customer's subscription and wallets, through the UI. */
+test.describe.configure({ mode: "serial" });
+test.beforeEach(async ({ page }) => { page.on("pageerror", (e) => { throw e; }); });
+
+const shots = process.env.E2E_SCREENSHOTS;
+const snap = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }); };
+
+const suffix = randomUUID().slice(0, 6);
+
+/** Selects, in whichever of `selects` offers it, the option whose text contains `text`. */
+async function pick(selects: Locator, text: string) {
+  const select = selects.filter({ has: selects.page().locator("option", { hasText: text }) });
+  await select.selectOption((await select.locator("option", { hasText: text }).getAttribute("value"))!);
+}
+
+test("plans, packages, settings and a customer's subscription and credits", async ({ page, browser }) => {
+  await adminSession(page);
+
+  // Plans: create one through the dialog.
+  await page.goto(`${ADMIN}/admin-panel/billing`);
+  await expect(page.getByTestId("billing-overview")).toBeVisible();
+  await page.getByRole("tab", { name: "Plans" }).click();
+  await page.getByRole("button", { name: "New plan" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Key").fill(`pro-${suffix}`);
+  await dialog.getByLabel("Name (English)").fill(`Pro ${suffix}`);
+  await dialog.getByLabel("Name (Arabic)").fill("احترافي");
+  await dialog.getByLabel("Price (SAR, excl. VAT)").fill("350");
+  await dialog.getByLabel("Credits per cycle").fill("10000");
+  await dialog.getByLabel("Trial days (0 = none)").fill("14");
+  await dialog.getByLabel("Trial credits").fill("500");
+  await dialog.getByLabel("Status").selectOption("active");
+  await dialog.getByLabel("Reason").fill("Launch plan");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  const row = page.getByTestId("billing-plans").getByRole("row", { name: new RegExp(`Pro ${suffix}`) });
+  await expect(row).toContainText("90.0% margin"); // SAR 0.035 per credit vs SAR 0.0035 maximum cost
+  await snap(page, "billing-plans");
+
+  // A package below the target margin cannot be activated without confirming.
+  await page.getByRole("tab", { name: "Top-up packages" }).click();
+  await page.getByRole("button", { name: "New package" }).click();
+  await dialog.getByLabel("Key").fill(`boost-${suffix}`);
+  await dialog.getByLabel("Name (English)").fill(`Boost ${suffix}`);
+  await dialog.getByLabel("Credits").fill("5000");
+  await dialog.getByLabel("Price (SAR, excl. VAT)").fill("40");
+  await dialog.getByLabel("Status").selectOption("active");
+  await dialog.getByLabel("Reason").fill("Launch package");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText(/below the 65% target/)).toBeVisible();
+  await dialog.getByLabel("Price (SAR, excl. VAT)").fill("50");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("billing-packages")).toContainText(`Boost ${suffix}`);
+  await snap(page, "billing-packages");
+
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await expect(page.getByTestId("billing-settings")).toContainText("SAR 0.003500");
+  await snap(page, "billing-settings");
+
+  // A customer.
+  const ctx = await browser.newContext({ baseURL: `http://localhost:${PORT}` });
+  const r = await ctx.request.post("/api/auth/signup", { data: { name: `Billing ${suffix}`, email: `bill-${suffix}@example.com`, password: PASSWORD } });
+  expect(r.status(), await r.text()).toBe(200);
+  const workspaceId = (await r.json()).workspaceId as string;
+  await ctx.close();
+
+  await page.goto(`${ADMIN}/admin-panel/customers/workspace/${workspaceId}`);
+  const card = page.getByTestId("customer-billing");
+  await expect(card).toContainText("No subscription.");
+  await pick(card.locator("select"), `Pro ${suffix}`);
+  await card.getByLabel(/Start with the 14-day trial/).check();
+  await card.getByLabel("Reason", { exact: true }).first().fill("Signed contract");
+  await card.getByRole("button", { name: "Subscribe" }).click();
+  await expect(card.getByTestId("subscription")).toContainText("Trial");
+  await expect(card.getByTestId("wallet-balances")).toContainText("500");
+
+  // Record a top-up paid by bank transfer.
+  await card.locator("select").filter({ has: page.locator("option", { hasText: "Record top-up purchase" }) }).selectOption("topup");
+  await pick(card.locator("select"), `Boost ${suffix}`);
+  await card.getByLabel("Payment reference").fill("TRX-1001");
+  await card.getByLabel("Reason", { exact: true }).last().fill("Bank transfer received");
+  await card.getByRole("button", { name: "Apply" }).last().click();
+  await expect(card.getByTestId("wallet-balances")).toContainText("5,500");
+  await expect(card).toContainText("Ledger verified");
+  await snap(page, "customer-billing");
+
+  // Every change is in the platform audit log.
+  const audit = await sql("SELECT action FROM platform_audit_log WHERE customer_ref=$1 AND action LIKE 'billing.%' ORDER BY id", [workspaceId]);
+  expect(audit.map((a) => a.action)).toEqual(["billing.subscription.created", "billing.topup.recorded"]);
+
+  // The API refuses unauthenticated calls.
+  expect((await adminApi(page, "/api/admin/billing/overview")).status).toBe(200);
+  const anon = await browser.newContext();
+  const res = await anon.request.get(`${ADMIN}/api/admin/billing/overview`);
+  expect(res.status()).toBe(401);
+  await anon.close();
+});

@@ -11,6 +11,8 @@ import { reencryptBatch } from "@/lib/security/key-rotation";
 import { cronHttpStatus, runCronJobs } from "@/lib/cron";
 import { analyzeGaps } from "@/lib/skills/factory/gaps";
 import { analyzePerformance } from "@/lib/skills/evaluation";
+import { processRenewals } from "@/lib/billing/subscriptions";
+import { expireDueLots } from "@/lib/billing/wallets";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -38,6 +40,10 @@ export async function GET(req: NextRequest) {
     // Pending decisions and approved-but-never-executed actions both lapse at expiry (an executing claim is left to
     // the executor's recovery, which knows whether repeating is safe).
     { name: "expire_approvals", critical: true, run: () => query("UPDATE approvals SET status='expired' WHERE status IN ('pending','approved') AND expires_at < now() RETURNING id") },
+    // Billing: renew subscriptions whose period ended, then write off expired credits (spending already ignores expired
+    // credits, so a late or missed run never lets them be used).
+    { name: "billing_renewals", critical: true, run: () => processRenewals(200) },
+    { name: "billing_expiry", critical: true, run: () => expireDueLots(500) },
     { name: "workspace_purge", critical: true, run: () => purgeDueWorkspaces(5) },
     { name: "retention", critical: true, run: () => applyRetention() },
     { name: "integration_health", critical: false, run: () => checkIntegrationHealth(20) },

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { BarChart3, Boxes, Building2, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, ScrollText, ShieldAlert, Sparkles } from "lucide-react";
+import { BarChart3, Boxes, Building2, CreditCard, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, ScrollText, ShieldAlert, Sparkles } from "lucide-react";
 import { useT } from "@/components/providers";
 import { cx } from "@/components/ui";
 import { api } from "@/lib/client/api";
@@ -11,6 +11,7 @@ import { api } from "@/lib/client/api";
 const NAV: Array<{ href: string; key: string; icon: typeof LayoutDashboard }> = [
   { href: "/admin-panel", key: "adm.nav.overview", icon: LayoutDashboard },
   { href: "/admin-panel/customers", key: "adm.nav.customers", icon: Building2 },
+  { href: "/admin-panel/billing", key: "adm.nav.billing", icon: CreditCard },
   { href: "/admin-panel/usage", key: "adm.nav.usage", icon: BarChart3 },
   { href: "/admin-panel/health", key: "adm.nav.health", icon: HeartPulse },
   { href: "/admin-panel/registry", key: "adm.nav.registry", icon: Boxes },
