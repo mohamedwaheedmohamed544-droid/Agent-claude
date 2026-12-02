@@ -13,8 +13,8 @@ export type Stage = "draft" | "validation" | "testing" | "review" | "approved" |
 
 export interface SkillMeta {
   id: string; key: string; workspaceId: string | null; name: string; nameAr: string; summary: string; keywords: string[];
-  domainKey: string | null; domainPath: string[]; lifecycle: Stage; enabled: boolean; executable: boolean;
-  activeVersion: number | null; latestVersion: number; classification: string; requiredTools: string[]; dependsOn: string[];
+  domainKey: string | null; domainPath: string[]; lifecycle: Stage; enabled: boolean; executable: boolean; availability: "all" | "restricted";
+  activeVersion: number | null; latestVersion: number; classification: string; requiredClearance?: string; requiredTools: string[]; dependsOn: string[];
   source: { kind: string; author?: string; origin?: string; license?: string; ref?: string }; builtin: boolean; createdAt: string; updatedAt: string;
 }
 

@@ -99,13 +99,19 @@ test("create a skill draft through the form, then submit, approve and activate i
   await expect(stage).toHaveAttribute("data-stage", "active");
   await expect(page.getByTestId("skill-lifecycle")).toHaveAttribute("data-stage", "active");
 
+  // New global skills start restricted (staged rollout); the owner makes it available to all workspaces.
+  await expect(page.getByTestId("skill-availability")).toContainText("Restricted");
+  await page.getByTestId("toggle-availability").click();
+  await confirmWithReason(page, "roll out to every workspace");
+  await expect(page.getByTestId("skill-availability")).toContainText("Available to all workspaces");
+
   // Every transition is recorded with its reason.
   await page.getByRole("tab", { name: "Review history" }).click();
   const reviews = page.getByTestId("review-row");
   await expect(reviews.filter({ hasText: "ship it to agents" })).toHaveCount(1);
   await expect(reviews.filter({ hasText: "content reviewed" })).toHaveCount(1);
   const audit = await sql("SELECT action, reason FROM platform_audit_log WHERE target_id=$1 ORDER BY id", [KEY]);
-  expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["platform.skills.approved", "platform.skills.activated"]));
+  expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["platform.skills.approved", "platform.skills.activated", "platform.skills.made_available"]));
 });
 
 test("editing an active skill opens a new draft version; versions can be compared", async ({ page }) => {
@@ -190,11 +196,16 @@ test("configuration: choose the billing workspace and save", async ({ page, brow
   await expect(cfg.getByRole("button", { name: "Save configuration" })).toBeDisabled();
   await cfg.getByLabel("Search threshold").fill("0.35");
   await cfg.getByLabel("Reason").fill("use my own workspace for generation and tests");
+  // Platform costs may only go to a workspace confirmed as the platform's own (security baseline G-1).
+  await expect(cfg.getByRole("button", { name: "Save configuration" })).toBeDisabled();
+  await cfg.getByTestId("confirm-platform-workspace").check();
   await cfg.getByRole("button", { name: "Save configuration" }).click();
   await expect(page.getByText("Configuration saved.")).toBeVisible();
   await expect(cfg.getByTestId("billing-current")).toContainText(wsName);
   const [row] = await sql("SELECT billing_workspace_id AS id FROM platform_skill_settings WHERE id=1");
   expect(row.id).toBe(workspaceId);
+  const [ws] = await sql("SELECT is_platform_internal AS internal FROM workspaces WHERE id=$1", [workspaceId]);
+  expect(ws.internal).toBe(true);
 });
 
 test("factory: import a SKILL.md file as a draft", async ({ page }) => {

@@ -25,6 +25,7 @@ export function ConfigTab() {
   const [suggest, setSuggest] = useState("0.35");
   const [maxIndex, setMaxIndex] = useState("6");
   const [reason, setReason] = useState("");
+  const [confirmPlatform, setConfirmPlatform] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
 
@@ -49,8 +50,8 @@ export function ConfigTab() {
   const save = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setMsg(null);
     try {
-      await api("/api/admin/skills/settings", { method: "PUT", body: { billingWorkspaceId: billing, discoveryEnabled: discovery, autoSelect: a, suggest: s, maxIndex: m, reason: reason.trim() } });
-      setReason(""); setMsg({ tone: "success", text: t("adm.sk.cfg.saved") });
+      await api("/api/admin/skills/settings", { method: "PUT", body: { billingWorkspaceId: billing, ...(billing && billing !== data!.settings.billingWorkspaceId ? { confirmPlatformWorkspace: confirmPlatform } : {}), discoveryEnabled: discovery, autoSelect: a, suggest: s, maxIndex: m, reason: reason.trim() } });
+      setReason(""); setConfirmPlatform(false); setMsg({ tone: "success", text: t("adm.sk.cfg.saved") });
       await reload();
     } catch (x) { setMsg({ tone: "danger", text: (x as Error).message }); } finally { setBusy(false); }
   };
@@ -68,7 +69,13 @@ export function ConfigTab() {
               : data.envBillingWorkspace ? t("adm.sk.cfg.billingEnv") : t("adm.sk.cfg.billingNone")}
           </p>
           <WorkspacePicker label={t("adm.sk.cfg.billingPick")} value={billing} allowNone noneLabel={t("adm.sk.cfg.billingClear")}
-            onChange={(id, name) => { setBilling(id); setBillingName(name ?? ""); }} />
+            onChange={(id, name) => { setBilling(id); setBillingName(name ?? ""); setConfirmPlatform(false); }} />
+          {billing && billing !== data.settings.billingWorkspaceId && (
+            <label className="flex items-start gap-2 text-[13px] text-fg-2">
+              <input type="checkbox" className="mt-0.5" checked={confirmPlatform} onChange={(e) => setConfirmPlatform(e.target.checked)} data-testid="confirm-platform-workspace" />
+              <span>{t("adm.sk.cfg.confirmPlatform")}</span>
+            </label>
+          )}
         </div>
       </Card>
 
@@ -100,7 +107,7 @@ export function ConfigTab() {
       <Card className="p-5">
         <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
           <ReasonField value={reason} onChange={setReason} />
-          <Button type="submit" loading={busy} disabled={invalid || reason.trim().length < 3}>{t("adm.sk.cfg.save")}</Button>
+          <Button type="submit" loading={busy} disabled={invalid || reason.trim().length < 3 || Boolean(billing && billing !== data.settings.billingWorkspaceId && !confirmPlatform)}>{t("adm.sk.cfg.save")}</Button>
         </div>
         {data.settings.updatedAt && data.settings.updatedBy && <p className="mt-3 text-[12px] text-fg-3">{t("adm.sk.cfg.lastChange", { who: data.settings.updatedBy, when: fmt(data.settings.updatedAt) })}</p>}
       </Card>

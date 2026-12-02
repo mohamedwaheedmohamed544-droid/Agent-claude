@@ -39,7 +39,7 @@ export function SkillDetailView({ skillKey, workspace }: { skillKey: string; wor
   const raw = params.get("section");
   const section: Section = (SECTIONS as readonly string[]).includes(raw ?? "") ? (raw as Section) : "definition";
   const { data, error, reload } = useApi<SkillDetail>(`/api/admin/skills/${encodeURIComponent(skillKey)}${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
-  const [toggle, setToggle] = useState<null | "enable" | "disable" | "deprecate" | "restore">(null);
+  const [toggle, setToggle] = useState<null | "enable" | "disable" | "deprecate" | "restore" | "make_available" | "restrict">(null);
   const [msg, setMsg] = useState<string | null>(params.get("created") ? t("adm.sk.det.created") : null);
   const go = (s: Section) => router.replace(`${pathname}?${new URLSearchParams({ ...(workspace ? { workspace } : {}), section: s })}`, { scroll: false });
 
@@ -63,8 +63,10 @@ export function SkillDetailView({ skillKey, workspace }: { skillKey: string; wor
             {isWorkspace && <Badge tone="info">{t("adm.sk.workspaceBadge")}</Badge>}
             {!m.builtin && <Badge>{t(`adm.sk.source.${m.source?.kind ?? "authored"}`)}</Badge>}
             {m.activeVersion && <Badge tone="success">{t("adm.sk.det.activeV", { v: m.activeVersion })}</Badge>}
+            {!isWorkspace && <Badge tone={m.availability === "all" ? "info" : "warning"} data-testid="skill-availability">{t(m.availability === "all" ? "adm.sk.avail.all" : "adm.sk.avail.restricted")}</Badge>}
           </span></span>}
         actions={!isWorkspace && (<>
+          <Button variant="outline" onClick={() => setToggle(m.availability === "all" ? "restrict" : "make_available")} data-testid="toggle-availability">{t(m.availability === "all" ? "adm.sk.gov.restrict" : "adm.sk.gov.make_available")}</Button>
           <Button variant="outline" icon={<Power className="size-4" />} onClick={() => setToggle(m.enabled ? "disable" : "enable")} data-testid="toggle-enabled">{m.enabled ? t("adm.sk.disable") : t("adm.sk.enable")}</Button>
           {!m.builtin && m.lifecycle === "active" && <Button variant="outline" onClick={() => setToggle("deprecate")}>{t("adm.sk.gov.deprecate")}</Button>}
           {!m.builtin && m.lifecycle === "deprecated" && <Button variant="outline" icon={<RotateCcw className="size-4" />} onClick={() => setToggle("restore")}>{t("adm.sk.gov.restore")}</Button>}
@@ -83,7 +85,7 @@ export function SkillDetailView({ skillKey, workspace }: { skillKey: string; wor
       {section === "usage" && <UsageSection data={data} />}
       {section === "reviews" && <ReviewsSection reviews={data.reviews} />}
 
-      <ReasonDialog open={!!toggle} onClose={() => setToggle(null)} tone={toggle === "disable" || toggle === "deprecate" ? "danger" : "primary"}
+      <ReasonDialog open={!!toggle} onClose={() => setToggle(null)} tone={toggle === "disable" || toggle === "deprecate" || toggle === "make_available" ? "danger" : "primary"}
         title={toggle ? t(`adm.sk.gov.title.${toggle}`, { name: m.name }) : ""} description={toggle ? t(`adm.sk.gov.body.${toggle}`) : undefined}
         confirmLabel={toggle ? t(toggle === "enable" ? "adm.sk.enable" : toggle === "disable" ? "adm.sk.disable" : `adm.sk.gov.${toggle}`) : ""}
         onConfirm={async (reason) => {
