@@ -13,7 +13,7 @@ import { liveSubscription, subscribe } from "@/lib/billing/subscriptions";
 import { creditsByAgent, creditsForTask, creditsUsed } from "@/lib/usage";
 import { addOrgMember, createOrganization, createOrgWorkspace } from "@/lib/organizations";
 import { verifyPlatformAudit } from "@/lib/platform/audit";
-import { addMember, makeUser, useCredits } from "./helpers";
+import { addMember, makeUser, recordCreditUse } from "./helpers";
 
 const ADMIN = { actorLabel: "admin-panel", reason: "test" };
 const key = (p: string) => `${p}-${randomUUID().slice(0, 8)}`;
@@ -150,9 +150,9 @@ describe("Credit usage", () => {
     const a = await createOrgWorkspace(orgId, owner.userId, "A");
     const b = await createOrgWorkspace(orgId, owner.userId, "B");
     const taskId = (await query<{ id: string }>("INSERT INTO tasks(workspace_id, title, objective, status) VALUES ($1,'t','t','completed') RETURNING id", [a]))[0].id;
-    await useCredits(a, 150, { agentSlug: "research", taskId });
-    await useCredits(b, 50, { agentSlug: "writing" });
-    await useCredits(b, 25, { at: "now() - interval '40 days'" });
+    await recordCreditUse(a, 150, { agentSlug: "research", taskId });
+    await recordCreditUse(b, 50, { agentSlug: "writing" });
+    await recordCreditUse(b, 25, { at: "now() - interval '40 days'" });
     const since = new Date(Date.now() - 30 * 86_400_000);
     expect(await creditsUsed([a, b], since)).toBe(200);
     expect(await creditsUsed([a], since)).toBe(150);
