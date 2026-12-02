@@ -174,7 +174,7 @@ describe("S-4: capability-gap terms need at least two workspaces", () => {
       await query("INSERT INTO skill_gap_signals(workspace_id, agent_slug, source, query_hash, query_excerpt, best_score) VALUES ($1,'research','step',$2,$3,0.1)", [two.workspaceId, `h${uid()}`, t]);
     }
     await analyzeGaps({ force: true });
-    const rec = (await listRecommendations()).find((r) => (r.evidence.terms as string[]).includes(tag))!;
+    const rec = (await listRecommendations()).find((r) => ((r.evidence.terms as string[] | undefined) ?? []).includes(tag))!;
     expect(rec.evidence).toMatchObject({ workspaces: 2 });
     expect(rec.evidence.terms).toEqual(expect.arrayContaining([tag, "payroll", "audit"]));
     // Single-tenant words (falcon, codename, Jeddah, GOSI, retail) and the tenant's name never surface.
