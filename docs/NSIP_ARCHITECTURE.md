@@ -844,5 +844,6 @@ This phase integrates with the **existing runtime optimizer** (tier policy, savi
 - Full unit suite: 541/541 **three runs in a row**.
 - Migrations on an empty DB applied twice: 40, then 0.
 - `next build` passes.
+- **End-to-end suite (all projects, fresh database):** 71 passed.
 
 **Migration numbering:** this work now uses 035–038, so Super Admin migrations should start at **039**.
