@@ -101,3 +101,38 @@ test("plans, packages, settings and a customer's subscription and credits", asyn
   expect(res.status()).toBe(401);
   await anon.close();
 });
+
+test("rate cards: review the seeded draft, publish it, and price a call in the calculator", async ({ page }) => {
+  await adminSession(page);
+  await page.goto(`${ADMIN}/admin-panel/billing`);
+  await page.getByRole("tab", { name: "Rates" }).click();
+  const rates = page.getByTestId("billing-rates");
+  await expect(rates.getByTestId("rates-anthropic")).toContainText(/No published card|Version/);
+  await expect(page.getByTestId("fx-card")).toContainText("1 USD = 3.75 SAR");
+
+  // Open the Anthropic draft (seeded from the former estimates), correct one price, save, publish.
+  await rates.getByTestId("rates-anthropic").getByRole("button", { name: /Edit draft/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("claude-opus-5-5* Input")).toHaveValue("4"); // seeded from the former estimate
+  await dialog.getByLabel("claude-opus-5-5* Input").fill("4");
+  await dialog.getByLabel("claude-opus-5-5* Output").fill("20");
+  await dialog.getByLabel("Notes (e.g. source of the prices)").fill("Checked against the provider price list");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText("Draft saved.")).toBeVisible();
+  await snap(page, "rates-draft");
+  await dialog.getByTestId("publish-card").click();
+  await dialog.getByLabel("Reason").fill("Verified prices");
+  await dialog.getByTestId("confirm-publish").click();
+  await expect(dialog).toBeHidden();
+  await expect(rates.getByTestId("rates-anthropic")).toContainText("in force since");
+
+  // 10,000 input + 2,000 output on Opus 5.5 → USD 0.08 → SAR 0.30 → ÷ 0.35 → 86 credits.
+  const calc = page.getByTestId("calculator");
+  await calc.getByLabel("Model").fill("claude-opus-5-5");
+  await calc.getByRole("button", { name: "Calculate" }).click();
+  await expect(calc.getByTestId("quote-credits")).toHaveText("86");
+  await snap(page, "rates-calculator");
+
+  const audit = await sql("SELECT action FROM platform_audit_log WHERE action LIKE 'billing.rate_card.%' ORDER BY id");
+  expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["billing.rate_card.draft_saved", "billing.rate_card.published"]));
+});
