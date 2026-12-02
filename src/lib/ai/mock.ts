@@ -176,7 +176,7 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
     const step = userText.toLowerCase();
     const call = (name: string, args: Record<string, unknown>): ToolCall => ({ id: `toolu_mock_${++callCounter}`, name, input: args });
     if (step.includes("[fail]")) throw new Error("mock: simulated provider failure");
-    const skillTag = userText.match(/\[skill:([a-z_]+)\]/);
+    const skillTag = userText.match(/\[skill:([a-z][a-z0-9_]*)\]/);
     if (skillTag && toolNames.has("use_skill")) {
       return done(null, [call("use_skill", { skill: skillTag[1], input: { text: "Section 3.1: The contractor must provide 24/7 support." } })]);
     }
