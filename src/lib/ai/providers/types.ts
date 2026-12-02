@@ -15,6 +15,8 @@ export type AssistantContent = Anthropic.Beta.BetaContentBlock[];
 export interface ProviderRequest {
   model: string;
   system: string;
+  /** Length of the stable (cacheable) prefix of `system`; see ChatRequest.systemStableChars. */
+  systemStableChars?: number;
   messages: ChatMessage[];
   tools?: ToolSpec[];
   jsonSchema?: { name: string; schema: Record<string, unknown> };

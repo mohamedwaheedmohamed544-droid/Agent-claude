@@ -3,6 +3,19 @@ import Anthropic from "@anthropic-ai/sdk";
 import { ProviderError, providerTimeoutMs, type ProviderAdapter, type ProviderRequest, type ProviderResult } from "./types";
 
 let client: Anthropic | null = null;
+/**
+ * System prompt as cacheable blocks: with a stable prefix, the cache breakpoint sits after it and the per-call part
+ * follows uncached, so a changing date, skill index or memory no longer invalidates the agent's cached prompt.
+ */
+export function systemBlocks(system: string, stableChars?: number) {
+  const n = stableChars ?? 0;
+  if (n <= 0 || n >= system.length) return [{ type: "text" as const, text: system, cache_control: { type: "ephemeral" as const } }];
+  return [
+    { type: "text" as const, text: system.slice(0, n), cache_control: { type: "ephemeral" as const } },
+    { type: "text" as const, text: system.slice(n) },
+  ];
+}
+
 export function anthropicClient(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) throw new ProviderError("anthropic", "account", "ANTHROPIC_API_KEY is not configured");
   if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2, timeout: providerTimeoutMs() });
@@ -35,7 +48,7 @@ export const anthropicAdapter: ProviderAdapter = {
       const stream = anthropicClient().beta.messages.stream({
         model: req.model,
         max_tokens: req.maxTokens,
-        system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
+        system: systemBlocks(req.system, req.systemStableChars),
         messages: req.messages,
         ...(req.tools?.length ? { tools: req.tools } : {}),
         output_config: {

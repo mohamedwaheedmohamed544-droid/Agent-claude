@@ -13,18 +13,20 @@ export interface SkillSettings {
   autoSelect: number;
   suggest: number;
   maxIndex: number;
+  /** Most skill content (tokens) one agent step may load with load_skill. */
+  contextBudgetTokens: number;
   updatedBy: string | null;
   updatedAt: string | null;
 }
 
-const DEFAULTS: SkillSettings = { billingWorkspaceId: null, discoveryEnabled: true, autoSelect: 0.55, suggest: 0.35, maxIndex: 6, updatedBy: null, updatedAt: null };
+const DEFAULTS: SkillSettings = { billingWorkspaceId: null, discoveryEnabled: true, autoSelect: 0.55, suggest: 0.35, maxIndex: 6, contextBudgetTokens: 6000, updatedBy: null, updatedAt: null };
 let cached: { at: number; v: SkillSettings } | null = null;
 
 export async function getSkillSettings(): Promise<SkillSettings> {
   if (cached && Date.now() - cached.at < 15_000) return cached.v;
   const r = await queryOne<SkillSettings>(
     `SELECT billing_workspace_id AS "billingWorkspaceId", discovery_enabled AS "discoveryEnabled", auto_select AS "autoSelect", suggest,
-            max_index AS "maxIndex", updated_by AS "updatedBy", updated_at AS "updatedAt" FROM platform_skill_settings WHERE id=1`).catch(() => null);
+            max_index AS "maxIndex", context_budget_tokens AS "contextBudgetTokens", updated_by AS "updatedBy", updated_at AS "updatedAt" FROM platform_skill_settings WHERE id=1`).catch(() => null);
   const v = r ? { ...r, autoSelect: Number(r.autoSelect), suggest: Number(r.suggest) } : DEFAULTS;
   cached = { at: Date.now(), v };
   return v;
@@ -32,7 +34,7 @@ export async function getSkillSettings(): Promise<SkillSettings> {
 
 export function clearSkillSettingsCache() { cached = null; }
 
-export async function updateSkillSettings(patch: Partial<Pick<SkillSettings, "billingWorkspaceId" | "discoveryEnabled" | "autoSelect" | "suggest" | "maxIndex">> & {
+export async function updateSkillSettings(patch: Partial<Pick<SkillSettings, "billingWorkspaceId" | "discoveryEnabled" | "autoSelect" | "suggest" | "maxIndex" | "contextBudgetTokens">> & {
   /** G-1: confirms the chosen billing workspace belongs to the platform owner (marks it platform-internal). */
   confirmPlatformWorkspace?: boolean;
 }, actor: { label: string; reason?: string; ip?: string }): Promise<SkillSettings> {
@@ -53,8 +55,8 @@ export async function updateSkillSettings(patch: Partial<Pick<SkillSettings, "bi
     }
   }
   await query(
-    `UPDATE platform_skill_settings SET billing_workspace_id=$1, discovery_enabled=$2, auto_select=$3, suggest=$4, max_index=$5, updated_by=$6, updated_at=now() WHERE id=1`,
-    [next.billingWorkspaceId, next.discoveryEnabled, next.autoSelect, next.suggest, next.maxIndex, actor.label]).catch((e) => {
+    `UPDATE platform_skill_settings SET billing_workspace_id=$1, discovery_enabled=$2, auto_select=$3, suggest=$4, max_index=$5, context_budget_tokens=$7, updated_by=$6, updated_at=now() WHERE id=1`,
+    [next.billingWorkspaceId, next.discoveryEnabled, next.autoSelect, next.suggest, next.maxIndex, actor.label, next.contextBudgetTokens]).catch((e) => {
       if (/check constraint/i.test(String(e?.message))) throw badRequest("A threshold is outside its allowed range");
       throw e;
     });

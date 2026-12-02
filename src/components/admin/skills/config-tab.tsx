@@ -9,7 +9,7 @@ import { useDate } from "../audit-table";
 import { Mono, ReasonField, WorkspacePicker } from "./shared";
 
 interface Settings {
-  settings: { billingWorkspaceId: string | null; discoveryEnabled: boolean; autoSelect: number; suggest: number; maxIndex: number; updatedBy: string | null; updatedAt: string | null };
+  settings: { billingWorkspaceId: string | null; discoveryEnabled: boolean; autoSelect: number; suggest: number; maxIndex: number; contextBudgetTokens: number; updatedBy: string | null; updatedAt: string | null };
   platformSwitch: boolean; envBillingWorkspace: boolean; workspaces: Array<{ id: string; name: string; createdAt: string }>;
 }
 
@@ -24,6 +24,7 @@ export function ConfigTab() {
   const [autoSelect, setAutoSelect] = useState("0.55");
   const [suggest, setSuggest] = useState("0.35");
   const [maxIndex, setMaxIndex] = useState("6");
+  const [budget, setBudget] = useState("6000");
   const [reason, setReason] = useState("");
   const [confirmPlatform, setConfirmPlatform] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,24 +34,25 @@ export function ConfigTab() {
     if (!data) return;
     const s = data.settings;
     setBilling(s.billingWorkspaceId); setDiscovery(s.discoveryEnabled);
-    setAutoSelect(String(s.autoSelect)); setSuggest(String(s.suggest)); setMaxIndex(String(s.maxIndex));
+    setAutoSelect(String(s.autoSelect)); setSuggest(String(s.suggest)); setMaxIndex(String(s.maxIndex)); setBudget(String(s.contextBudgetTokens ?? 6000));
     // The settings list holds the first workspaces only; keep the name picked in this session when it is not among them.
     const found = data.workspaces.find((w) => w.id === s.billingWorkspaceId)?.name;
     setBillingName((cur) => found ?? (s.billingWorkspaceId ? cur : ""));
   }, [data]);
 
-  const a = Number(autoSelect), s = Number(suggest), m = Number(maxIndex);
+  const a = Number(autoSelect), s = Number(suggest), m = Number(maxIndex), b = Number(budget);
   const errors = {
     autoSelect: !(a >= 0.3 && a <= 0.95) ? t("adm.sk.cfg.range", { min: 0.3, max: 0.95 }) : null,
     suggest: !(s >= 0.1 && s <= 0.9) ? t("adm.sk.cfg.range", { min: 0.1, max: 0.9 }) : s > a ? t("adm.sk.cfg.suggestAbove") : null,
     maxIndex: !(Number.isInteger(m) && m >= 0 && m <= 12) ? t("adm.sk.cfg.range", { min: 0, max: 12 }) : null,
+    budget: !(Number.isInteger(b) && b >= 1000 && b <= 30000) ? t("adm.sk.cfg.range", { min: 1000, max: 30000 }) : null,
   };
   const invalid = Object.values(errors).some(Boolean);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setMsg(null);
     try {
-      await api("/api/admin/skills/settings", { method: "PUT", body: { billingWorkspaceId: billing, ...(billing && billing !== data!.settings.billingWorkspaceId ? { confirmPlatformWorkspace: confirmPlatform } : {}), discoveryEnabled: discovery, autoSelect: a, suggest: s, maxIndex: m, reason: reason.trim() } });
+      await api("/api/admin/skills/settings", { method: "PUT", body: { billingWorkspaceId: billing, ...(billing && billing !== data!.settings.billingWorkspaceId ? { confirmPlatformWorkspace: confirmPlatform } : {}), discoveryEnabled: discovery, autoSelect: a, suggest: s, maxIndex: m, contextBudgetTokens: b, reason: reason.trim() } });
       setReason(""); setConfirmPlatform(false); setMsg({ tone: "success", text: t("adm.sk.cfg.saved") });
       await reload();
     } catch (x) { setMsg({ tone: "danger", text: (x as Error).message }); } finally { setBusy(false); }
@@ -99,6 +101,9 @@ export function ConfigTab() {
             </Field>
             <Field label={t("adm.sk.cfg.maxIndex")} hint={t("adm.sk.cfg.maxIndexHint")} error={errors.maxIndex}>
               <Input type="number" step="1" min={0} max={12} value={maxIndex} onChange={(e) => setMaxIndex(e.target.value)} />
+            </Field>
+            <Field label={t("adm.sk.cfg.budget")} hint={t("adm.sk.cfg.budgetHint")} error={errors.budget}>
+              <Input type="number" step="500" min={1000} max={30000} value={budget} onChange={(e) => setBudget(e.target.value)} data-testid="context-budget" />
             </Field>
           </div>
         </div>

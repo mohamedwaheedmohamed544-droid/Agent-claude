@@ -19,7 +19,7 @@ export const GET = adminRoute(async ({ req }) => {
 
 const Put = z.object({
   billingWorkspaceId: z.string().uuid().nullable().optional(), confirmPlatformWorkspace: z.boolean().optional(), discoveryEnabled: z.boolean().optional(),
-  autoSelect: z.number().min(0.3).max(0.95).optional(), suggest: z.number().min(0.1).max(0.9).optional(), maxIndex: z.number().int().min(0).max(12).optional(), reason: Reason,
+  autoSelect: z.number().min(0.3).max(0.95).optional(), suggest: z.number().min(0.1).max(0.9).optional(), maxIndex: z.number().int().min(0).max(12).optional(), contextBudgetTokens: z.number().int().min(1000).max(30000).optional(), reason: Reason,
 }).strict();
 
 export const PUT = adminRoute(async ({ req, ip }) => {
