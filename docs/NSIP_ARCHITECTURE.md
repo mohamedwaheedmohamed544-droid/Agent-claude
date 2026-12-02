@@ -730,3 +730,56 @@ All findings in the Skills scope are fixed and verified. **P-7** (retention for 
 **Not done here:**
 - **P-7 (retention):** the assessment assigns it to its author (Platform). The tables involved are `skill_runs` (`input`/`output`) and `skill_gap_signals` (`query_excerpt`, which defaults to a 90-day maximum per the recommendation). I can implement it instead if preferred.
 - **S-7:** moot, because customers can no longer author skills.
+
+### Phase 7: Skills Intelligence and Evaluation (branch `feature/skills-evaluation`)
+
+**Implemented**
+- **Migration `037_skill_evaluation.sql`** (additive, manual rollback in its header):
+  - `skill_step_usage`: per step and skill, whether it was offered, loaded and run, the step's outcome, and the customer's rating.
+  - `skill_evaluations`: user and judge evidence (one user row per step and skill).
+  - `skill_runs.quality_score`, backfilled from existing outcomes.
+  - `skill_analysis_runs`.
+- **Run quality** (`runQuality`):
+
+  | Outcome | Score |
+  |---|---|
+  | Success on the first try | 1 |
+  | Success after the controlled retry | 0.7 |
+  | Output broke the contract | 0.3 |
+  | Malformed model output | 0 |
+  | Bad input, timeouts, provider or account errors, blocked, cancelled | not scored (says nothing about the skill) |
+- **Evidence capture:**
+  - The runner records, for every finished or quality-failed step, which skills were offered, loaded and run, and whether the step succeeded.
+  - A customer's rating of a step, or of a whole task, becomes evidence for the skills that step **loaded or ran**. Skills that were only offered are never blamed. Changing a rating updates the evidence rather than adding to it.
+- **Performance** (`skillPerformance`): runs, success rate, average quality, retries, cost and recent cost, customer positive rate, judge average, selection (offered vs. chosen), step success when used, and the number of workspaces. **Compatibility** (`skillCompatibility`) gives the same figures by agent and by model, plus failure kinds and the *names* of failing output fields.
+- **Analysis** (`analyzePerformance`, daily cron `skill_performance`, plus "Analyse now"). Each finding has a minimum sample size and is never based on a single execution:
+
+  | Kind | When |
+  |---|---|
+  | *improve* | success below 70% or quality below 0.6 over at least 8 runs; customer approval below 50% over at least 5 ratings; recent cost more than 1.5× the average |
+  | *reselect* | offered at least 20 times but chosen less than 5% of the time; chosen at least 8 times while the step then failed 40% or more of the time |
+  | *consolidate* | two active skills with overlapping names and descriptions |
+  | *deprecate* | owner-created, at least 60 days old, and unused for 60 days (never built-ins) |
+
+  Re-analysis refreshes evidence, and a dismissal is respected.
+- **Improvement drafts** (`draftImprovement`): from an improve or reselect finding, the model proposes a revised summary, keywords, instructions, methodology and criteria, saved as a **new draft version**. It is re-screened on save and must pass submit, tests, review, approval and activation. Agents keep the active version until then.
+- **Judge** (`judgeVersion`): runs a version's tests and scores their outputs against the skill's own evaluation criteria (0–1), billed to the platform workspace. **Customer runs are never sent for judging.**
+- **Admin:**
+  - APIs: `GET /api/admin/skills/performance`, `GET /api/admin/skills/:key/performance`, `POST /api/admin/skills/:key/evaluate`, recommendations `analyze_performance`, and a `draft_improvement` action.
+  - UI: a new **Intelligence** tab (recommendations with Draft improvement / Accept / Dismiss, and quality and selection per skill), plus a **Quality** section on each skill page (summary, by agent, by model, failures, "Evaluate against criteria"), in English and Arabic. The Factory tab now lists only capability-gap suggestions.
+
+**Privacy:** everything the owner sees is aggregated counts, rates and costs, plus field *names* of validation issues. Tests assert that run inputs never appear.
+
+**Tests**
+- New `tests/skills-evaluation.test.ts` has 7 tests. It covers:
+  - quality mapping and stored scores;
+  - per-step usage from a real task;
+  - feedback updates without blaming offered-only skills;
+  - aggregates with no content;
+  - minimum sample size (7 runs give nothing, 8 give a recommendation), dismissal respected, rate limit;
+  - reselect, consolidate and deprecate findings, with built-ins never deprecated;
+  - an improvement that stays a draft (and is refused for gap recommendations);
+  - judge scores billed to the platform workspace, with an error when the skill has no criteria.
+- `e2e/admin-skills.spec.ts` adds a test for the Intelligence tab, "Analyse now" and the skill Quality section.
+- Full unit suite: 533/533 **three runs in a row**.
+- Production build: passes.
