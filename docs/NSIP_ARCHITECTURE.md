@@ -978,3 +978,4 @@ The check uses lexical discovery only. The vector path relies on the existing HN
 - Migrations on an empty DB applied twice: 40, then 0.
 - `next build` passes.
 - Scale suite: 5/5.
+- **End-to-end suite (all projects, fresh database): 71 passed.** The first full run had one failure: the admin sign-in helper's first visit to the login page was cut off by a second navigation to the same page (a test-harness race, before any Skills page loaded). The helper now retries that one navigation. The admin-skills project then passed 9/9 on its own, and the full suite passed 71/71.
