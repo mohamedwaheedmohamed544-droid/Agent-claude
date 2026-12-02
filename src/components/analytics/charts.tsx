@@ -112,7 +112,7 @@ export interface Segment { key: string; label: string; value: number; color: str
  * Part-to-whole breakdown: a single stacked bar plus a legend that always carries the
  * label, count and share as text (identity never depends on color alone).
  */
-export function BreakdownBar({ segments, title, emptyLabel }: { segments: Segment[]; title: string; emptyLabel?: string }) {
+export function BreakdownBar({ segments, title, emptyLabel, format, singleColumn }: { segments: Segment[]; title: string; emptyLabel?: string; format?: (v: number) => string; singleColumn?: boolean }) {
   const { t } = useT();
   const total = segments.reduce((a, s) => a + s.value, 0);
   const visible = segments.filter((s) => s.value > 0);
@@ -123,16 +123,16 @@ export function BreakdownBar({ segments, title, emptyLabel }: { segments: Segmen
       <figcaption className="sr-only">{title}</figcaption>
       <div className="flex h-3 w-full gap-[2px] overflow-hidden rounded-full" aria-hidden>
         {visible.map((s) => (
-          <span key={s.key} title={`${s.label}: ${s.value} (${pct(s.value)})`} className="h-full first:rounded-s-full last:rounded-e-full"
+          <span key={s.key} title={`${s.label}: ${format ? format(s.value) : s.value} (${pct(s.value)})`} className="h-full first:rounded-s-full last:rounded-e-full"
             style={{ width: `${(s.value / total) * 100}%`, background: s.color, minWidth: 3 }} />
         ))}
       </div>
-      <ul className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-[13px] sm:grid-cols-2" aria-label={title}>
+      <ul className={cx("mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-[13px]", !singleColumn && "sm:grid-cols-2")} aria-label={title}>
         {segments.map((s) => (
           <li key={s.key} className={cx("flex items-center gap-2", s.value === 0 && "opacity-60")}>
             <span aria-hidden className="size-2.5 shrink-0 rounded-sm" style={{ background: s.color }} />
             <span className="min-w-0 flex-1 truncate text-fg-2">{s.label}</span>
-            <span className="tabular-nums font-medium text-fg">{s.value}</span>
+            <span className="tabular-nums font-medium text-fg">{format ? format(s.value) : s.value}</span>
             <span className="w-12 text-end tabular-nums text-fg-3">{pct(s.value)}</span>
           </li>
         ))}

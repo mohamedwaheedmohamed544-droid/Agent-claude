@@ -5,12 +5,13 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, BarChart3, Bot, CalendarClock, BookOpen, Brain, Check, ChevronDown, FolderOpen, Languages, LayoutDashboard, ListChecks, LogOut,
-  Building2, Landmark, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, Workflow, X,
+  Building2, CreditCard, Landmark, Menu, MessageSquare, Monitor, Moon, OctagonX, Plug, Plus, Settings, ShieldCheck, Sparkles, Sun, Workflow, X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import type { Approval } from "@/components/tasks/types";
 import { ApprovalsBell } from "./approvals-bell";
+import { formatTokens } from "@/components/tasks/utils";
 import { useApp, type Theme } from "../providers";
 import { Button, Dialog, Field, Input, cx } from "../ui";
 
@@ -36,6 +37,7 @@ const NAV = [
     { href: "/analytics", key: "nav.analytics", icon: BarChart3 },
     { href: "/activity", key: "nav.activity", icon: Activity },
     { href: "/organizations", key: "nav.organizations", icon: Landmark },
+    { href: "/billing", key: "nav.billing", icon: CreditCard, billing: true },
     { href: "/settings", key: "nav.settings", icon: Settings },
   ] },
 ];
@@ -76,7 +78,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div key={g.section}>
             <p className="mb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-fg-3">{t(g.section)}</p>
             <ul className="space-y-0.5">
-              {g.items.map((it) => {
+              {g.items.filter((it) => !("billing" in it) || session.canManageBilling).map((it) => {
                 const active = isActive(pathname, it.href);
                 const Icon = it.icon;
                 return (
@@ -136,10 +138,10 @@ function DeletionBanner({ at }: { at: string }) {
   );
 }
 
-type BudgetLineView = { state: "ok" | "warning" | "exceeded"; pct: number; spentUsd: number; limitUsd: number; period: "day" | "month" };
+type BudgetLineView = { state: "ok" | "warning" | "exceeded"; pct: number; used: number; limit: number; period: "day" | "month" };
 
 /**
- * Everyone sees a banner when an AI budget is near its limit (the alert threshold, 80% by default) or used up, before
+ * Everyone sees a banner when a token budget is near its limit (the alert threshold, 80% by default) or used up, before
  * work starts failing (Product Master V1.1 §9 usage alerts). Admins get a link to raise the budget; members are told
  * who can. When a budget is used up, failed tasks can be retried from their page once it is raised or resets.
  */
@@ -151,7 +153,7 @@ function BudgetBanner() {
   const worst = [...lines].sort((a, b) => b.pct - a.pct)[0];
   const level = lines.some((b) => b.state === "exceeded") ? "exceeded" : lines.some((b) => b.state === "warning") ? "warning" : null;
   if (!level || !worst) return null;
-  const vars = { pct: Math.min(100, Math.round(worst.pct)), spent: worst.spentUsd.toFixed(2), limit: worst.limitUsd.toFixed(2), period: t(`budgets.banner.period.${worst.period}`) };
+  const vars = { pct: Math.min(100, Math.round(worst.pct * 100)), spent: formatTokens(worst.used), limit: formatTokens(worst.limit), period: t(`budgets.banner.period.${worst.period}`) };
   return (
     <div role="status" className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px] sm:px-6", level === "exceeded" ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
       <span className="font-medium">{t(`budgets.banner.${level}.detail`, vars)}</span>
@@ -310,7 +312,7 @@ function UserMenu() {
 
 /** Account state set by the platform: trial end, payment overdue, or suspended/cancelled (read-only). */
 function AccountBanner({ account }: { account: NonNullable<ReturnType<typeof useApp>["session"]["account"]> }) {
-  const { t, locale } = useApp();
+  const { t, locale, session } = useApp();
   const blocked = account.status === "suspended" || account.status === "cancelled";
   const date = account.trialEndsAt ? new Intl.DateTimeFormat(locale === "ar" ? "ar" : "en", { dateStyle: "medium" }).format(new Date(account.trialEndsAt)) : "";
   return (
@@ -318,6 +320,7 @@ function AccountBanner({ account }: { account: NonNullable<ReturnType<typeof use
       className={cx("border-b px-4 py-2.5 text-center text-[13px] font-medium",
         blocked ? "border-danger/30 bg-danger-soft text-danger" : account.status === "past_due" ? "border-warning/30 bg-warning-soft text-warning" : "border-border bg-surface-2 text-fg-2")}>
       {t(`account.banner.${account.status}`, { date })}
+      {session.canManageBilling && <Link href="/billing" className="ms-2 underline underline-offset-2">{t("billing.banner.link")}</Link>}
     </div>
   );
 }

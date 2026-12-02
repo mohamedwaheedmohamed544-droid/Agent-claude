@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Landmark, Plus, Trash2 } from "lucide-react";
 import { Alert, Badge, Button, Card, CardHeader, Dialog, EmptyState, ErrorState, Field, Input, LoadingBlock, PageHeader, Select, Table, Td, Th } from "@/components/ui";
+import { formatTokens } from "@/components/tasks/utils";
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
@@ -13,12 +14,12 @@ interface OrgSummary { id: string; name: string; role: OrgRole; workspaces: numb
 interface Overview {
   role: OrgRole;
   organization: { id: string; name: string; createdAt: string };
-  workspaces: Array<{ id: string; name: string; owner: string | null; members: number; agents: number; tasks30d: number; monthSpendUsd: number; monthlyLimitUsd: number }>;
+  workspaces: Array<{ id: string; name: string; owner: string | null; members: number; agents: number; tasks30d: number; monthTokens: number; monthlyTokenLimit: number }>;
   members: Array<{ userId: string; name: string; email: string; role: OrgRole; joinedAt: string }>;
-  totals: { workspaces: number; agents: number; tasks30d: number; monthSpendUsd: number };
+  totals: { workspaces: number; agents: number; tasks30d: number; monthTokens: number };
 }
 type Notice = { tone: "success" | "danger"; text: string } | null;
-const usd = (v: number) => `$${v.toFixed(2)}`;
+const tokens = (v: number) => formatTokens(v);
 
 /**
  * Organization accounts (Product Master V1.1 §5): one organization owns several workspaces. Owners and admins manage
@@ -112,7 +113,7 @@ export function OrganizationsView() {
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {([["workspaces", ov.data.totals.workspaces], ["agents", ov.data.totals.agents], ["tasks30d", ov.data.totals.tasks30d], ["spend", usd(ov.data.totals.monthSpendUsd)]] as const).map(([k, v]) => (
+                {([["workspaces", ov.data.totals.workspaces], ["agents", ov.data.totals.agents], ["tasks30d", ov.data.totals.tasks30d], ["spend", tokens(ov.data.totals.monthTokens)]] as const).map(([k, v]) => (
                   <Card key={k} className="px-4 py-3">
                     <p className="text-[12px] text-fg-3">{t(`org.stat.${k}`)}</p>
                     <p className="mt-1 text-xl font-semibold tabular-nums text-fg" dir="ltr">{v}</p>
@@ -142,7 +143,7 @@ export function OrganizationsView() {
                           <Td className="text-end tabular-nums">{w.members}</Td>
                           <Td className="text-end tabular-nums">{w.agents}</Td>
                           <Td className="text-end tabular-nums">{w.tasks30d}</Td>
-                          <Td className="text-end tabular-nums"><span dir="ltr">{usd(w.monthSpendUsd)}{w.monthlyLimitUsd ? ` / ${usd(w.monthlyLimitUsd)}` : ""}</span></Td>
+                          <Td className="text-end tabular-nums"><span dir="ltr" title={w.monthTokens.toLocaleString("en")}>{tokens(w.monthTokens)}{w.monthlyTokenLimit ? ` / ${tokens(w.monthlyTokenLimit)}` : ""}</span></Td>
                           <Td className="whitespace-nowrap text-end">
                             {(manage || session.workspaces.some((m) => m.workspaceId === w.id)) && <Button size="sm" variant="ghost" onClick={() => openWs(w.id)}>{t("org.open")}</Button>}
                             {isOwner && <Button size="sm" variant="ghost" className="text-danger" onClick={() => detach(w.id)} disabled={busy}>{t("org.detach")}</Button>}

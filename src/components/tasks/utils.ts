@@ -132,11 +132,19 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-export function formatCost(usd: number | null | undefined): string {
-  const v = Number(usd ?? 0);
-  if (v === 0) return "$0.00";
-  if (v < 0.01) return `$${v.toFixed(4)}`;
-  return `$${v.toFixed(2)}`;
+/** Token count in short form: 950, 12.4K, 3.1M, 2.05B (put the exact number in a tooltip). */
+export function formatTokens(n: number | null | undefined): string {
+  const v = Math.max(0, Number(n ?? 0));
+  if (v < 1000) return String(Math.round(v));
+  const units: Array<[number, string]> = [[1e9, "B"], [1e6, "M"], [1e3, "K"]];
+  for (const [size, suffix] of units) {
+    if (v >= size) {
+      const x = v / size;
+      const digits = x >= 100 ? 0 : x >= 10 ? 1 : 2;
+      return `${Number(x.toFixed(digits))}${suffix}`;
+    }
+  }
+  return String(v);
 }
 
 export function formatNumber(n: number | null | undefined): string {

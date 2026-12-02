@@ -43,7 +43,7 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
   );
   const usage = await queryOne(
     `SELECT COALESCE(sum(prompt_tokens),0)::int AS "promptTokens", COALESCE(sum(completion_tokens),0)::int AS "completionTokens",
-            COALESCE(sum(cost_usd),0)::float AS "costUsd", count(*)::int AS calls FROM usage_records WHERE task_id=$1`,
+            COALESCE(sum(prompt_tokens + completion_tokens),0)::int AS "totalTokens", count(*)::int AS calls FROM usage_records WHERE task_id=$1`,
     [params.id],
   );
   const approvals = await listApprovals(workspaceId, undefined, params.id);

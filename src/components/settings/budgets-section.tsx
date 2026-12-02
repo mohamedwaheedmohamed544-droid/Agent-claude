@@ -6,10 +6,11 @@ import { Alert, Button, Card, CardHeader, EmptyState, Field, Input, Select, Tabl
 import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
+import { formatTokens } from "@/components/tasks/utils";
 import { FeedbackMessage, useFeedback, type SettingsResponse, type WorkspaceSettings } from "./shared";
 
-type Pair = { dailyUsd?: number; monthlyUsd?: number };
-interface BudgetLine { scope: "workspace" | "department" | "agent"; key: string; label: string; period: "day" | "month"; limitUsd: number; spentUsd: number; pct: number; state: "ok" | "warning" | "exceeded" }
+type Pair = { dailyTokens?: number; monthlyTokens?: number };
+interface BudgetLine { scope: "workspace" | "department" | "agent"; key: string; label: string; period: "day" | "month"; limit: number; used: number; pct: number; state: "ok" | "warning" | "exceeded" }
 interface BudgetsResponse {
   timezone: string; alertAtPct: number; budgets: BudgetLine[];
   departments: Array<{ key: string; name: string; nameAr: string }>;
@@ -17,22 +18,41 @@ interface BudgetsResponse {
 }
 
 const TIMEZONES = ["Asia/Riyadh", "Asia/Dubai", "Asia/Qatar", "Asia/Kuwait", "Asia/Bahrain", "Asia/Muscat", "Africa/Cairo", "Europe/London", "UTC"];
-const money = (v: number) => `$${v < 10 ? v.toFixed(2) : Math.round(v).toLocaleString("en")}`;
+/**
+ * Parses a token amount typed as a plain number or with a K / M / B suffix ("250000", "250K", "2.5M", "1B").
+ * "" = no limit (undefined); anything else that is not a whole, non-negative number = NaN.
+ */
+export function parseTokens(s: string): number | undefined {
+  const v = s.trim().replace(/[,\s_]/g, "").toUpperCase();
+  if (!v) return undefined;
+  const m = /^(\d+(?:\.\d+)?)([KMB])?$/.exec(v);
+  if (!m) return NaN;
+  const n = Math.round(Number(m[1]) * (m[2] === "B" ? 1e9 : m[2] === "M" ? 1e6 : m[2] === "K" ? 1e3 : 1));
+  return Number.isSafeInteger(n) ? n : NaN;
+}
 
-/** Text input for a USD amount: "" = no budget. */
-function UsdInput({ value, onChange, disabled, label }: { value: string; onChange: (v: string) => void; disabled: boolean; label: string }) {
+/** Token amount input that accepts K / M / B shorthand; "" = no budget. */
+function TokenInput({ value, onChange, disabled, label }: { value: string; onChange: (v: string) => void; disabled: boolean; label: string }) {
+  const parsed = parseTokens(value);
+  const bad = Number.isNaN(parsed);
   return (
-    <div className="relative w-28">
-      <span className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-sm text-fg-3" aria-hidden>$</span>
-      <Input type="number" inputMode="decimal" min={0} step="0.5" value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}
-        aria-label={label} className="ps-6 tabular-nums" dir="ltr" placeholder="—" />
+    <div className="w-32">
+      <Input type="text" inputMode="numeric" value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label={label} aria-invalid={bad || undefined}
+        className={cx("tabular-nums", bad && "border-danger")} dir="ltr" placeholder="—" title={parsed ? `${parsed.toLocaleString("en")} tokens` : undefined} />
     </div>
   );
 }
 
-const toStr = (n?: number) => (n ? String(n) : "");
-const toNum = (s: string) => { const n = Number(s); return s.trim() === "" || !Number.isFinite(n) || n <= 0 ? undefined : n; };
-const valid = (s: string) => s.trim() === "" || (Number.isFinite(Number(s)) && Number(s) >= 0);
+/** Exact, compact form of a stored limit (2500000 → "2.5M"; 1234567 stays as is) so saving never changes it. */
+const toStr = (n?: number) => {
+  if (!n) return "";
+  for (const [size, suffix] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
+    if (n >= size && n % (size / 100) === 0) return `${n / size}${suffix}`;
+  }
+  return String(n);
+};
+const toNum = (s: string) => { const n = parseTokens(s); return n === undefined || Number.isNaN(n) || n <= 0 ? undefined : n; };
+const valid = (s: string) => !Number.isNaN(parseTokens(s));
 
 /**
  * Resource hierarchy (Product Master V1.1 §9): workspace → department → agent budgets, daily and monthly, with an
@@ -44,25 +64,25 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
   const status = useApi<BudgetsResponse>("/api/budgets");
   const s = data.settings;
   const init = () => ({
-    daily: toStr(s.dailyCostLimitUsd), monthly: toStr(s.budgets.monthlyLimitUsd), alertAtPct: String(s.budgets.alertAtPct), timezone: s.budgets.timezone,
-    departments: Object.fromEntries(Object.entries(s.budgets.departments).map(([k, v]) => [k, { d: toStr(v.dailyUsd), m: toStr(v.monthlyUsd) }])) as Record<string, { d: string; m: string }>,
-    agents: Object.fromEntries(Object.entries(s.budgets.agents).map(([k, v]) => [k, { d: toStr(v.dailyUsd), m: toStr(v.monthlyUsd) }])) as Record<string, { d: string; m: string }>,
+    daily: toStr(s.dailyTokenLimit), monthly: toStr(s.budgets.monthlyTokenLimit), alertAtPct: String(s.budgets.alertAtPct), timezone: s.budgets.timezone,
+    departments: Object.fromEntries(Object.entries(s.budgets.departments).map(([k, v]) => [k, { d: toStr(v.dailyTokens), m: toStr(v.monthlyTokens) }])) as Record<string, { d: string; m: string }>,
+    agents: Object.fromEntries(Object.entries(s.budgets.agents).map(([k, v]) => [k, { d: toStr(v.dailyTokens), m: toStr(v.monthlyTokens) }])) as Record<string, { d: string; m: string }>,
   });
   const [form, setForm] = useState(init);
   const [saving, setSaving] = useState(false);
   const [fb, setFb] = useFeedback();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-sync only when the saved values change
-  useEffect(() => setForm(init()), [JSON.stringify(s.budgets), s.dailyCostLimitUsd]);
+  useEffect(() => setForm(init()), [JSON.stringify(s.budgets), s.dailyTokenLimit]);
 
   const allValues = [form.daily, form.monthly, ...Object.values(form.departments).flatMap((p) => [p.d, p.m]), ...Object.values(form.agents).flatMap((p) => [p.d, p.m])];
   const formValid = allValues.every(valid);
   const pairOf = (rows: Record<string, { d: string; m: string }>) =>
-    Object.fromEntries(Object.entries(rows).map(([k, p]) => [k, { dailyUsd: toNum(p.d), monthlyUsd: toNum(p.m) } as Pair]).filter(([, p]) => (p as Pair).dailyUsd || (p as Pair).monthlyUsd));
+    Object.fromEntries(Object.entries(rows).map(([k, p]) => [k, { dailyTokens: toNum(p.d), monthlyTokens: toNum(p.m) } as Pair]).filter(([, p]) => (p as Pair).dailyTokens || (p as Pair).monthlyTokens));
   const next: Partial<WorkspaceSettings> = {
-    dailyCostLimitUsd: toNum(form.daily) ?? 0,
-    budgets: { monthlyLimitUsd: toNum(form.monthly) ?? 0, alertAtPct: Number(form.alertAtPct), timezone: form.timezone, departments: pairOf(form.departments), agents: pairOf(form.agents) },
+    dailyTokenLimit: toNum(form.daily) ?? 0,
+    budgets: { monthlyTokenLimit: toNum(form.monthly) ?? 0, alertAtPct: Number(form.alertAtPct), timezone: form.timezone, departments: pairOf(form.departments), agents: pairOf(form.agents) },
   };
-  const dirty = JSON.stringify({ d: next.dailyCostLimitUsd, b: next.budgets }) !== JSON.stringify({ d: s.dailyCostLimitUsd, b: { ...s.budgets, departments: pairOf(init().departments), agents: pairOf(init().agents) } });
+  const dirty = JSON.stringify({ d: next.dailyTokenLimit, b: next.budgets }) !== JSON.stringify({ d: s.dailyTokenLimit, b: { ...s.budgets, departments: pairOf(init().departments), agents: pairOf(init().agents) } });
 
   const save = async () => {
     setSaving(true);
@@ -86,8 +106,8 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
   const Usage = ({ l }: { l?: BudgetLine }) => !l ? <span className="text-fg-3">—</span> : (
     <div className="min-w-[110px]">
       <div className="flex items-baseline justify-between gap-2 text-[12px] tabular-nums" dir="ltr">
-        <span className={cx(l.state === "exceeded" ? "text-danger" : l.state === "warning" ? "text-warning" : "text-fg-2")}>{money(l.spentUsd)}</span>
-        <span className="text-fg-3">/ {money(l.limitUsd)}</span>
+        <span className={cx(l.state === "exceeded" ? "text-danger" : l.state === "warning" ? "text-warning" : "text-fg-2")} title={l.used.toLocaleString("en")}>{formatTokens(l.used)}</span>
+        <span className="text-fg-3" title={l.limit.toLocaleString("en")}>/ {formatTokens(l.limit)}</span>
       </div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round(l.pct * 100)} aria-valuemin={0} aria-valuemax={100}
         aria-label={t("settings.budgets.used", { pct: Math.round(l.pct * 100) })}>
@@ -111,10 +131,10 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
           description={admin ? t("settings.budgets.desc") : t("settings.adminOnlyEdit")} />
         <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={t("settings.budgets.daily")} hint={<Usage l={lineFor("workspace", "workspace", "day")} />}>
-            <UsdInput value={form.daily} onChange={(v) => setForm((f) => ({ ...f, daily: v }))} disabled={!admin} label={t("settings.budgets.daily")} />
+            <TokenInput value={form.daily} onChange={(v) => setForm((f) => ({ ...f, daily: v }))} disabled={!admin} label={t("settings.budgets.daily")} />
           </Field>
           <Field label={t("settings.budgets.monthly")} hint={<Usage l={lineFor("workspace", "workspace", "month")} />}>
-            <UsdInput value={form.monthly} onChange={(v) => setForm((f) => ({ ...f, monthly: v }))} disabled={!admin} label={t("settings.budgets.monthly")} />
+            <TokenInput value={form.monthly} onChange={(v) => setForm((f) => ({ ...f, monthly: v }))} disabled={!admin} label={t("settings.budgets.monthly")} />
           </Field>
           <Field label={t("settings.budgets.alertAt")} hint={t("settings.budgets.alertAtHint")}>
             <Select value={form.alertAtPct} disabled={!admin} onChange={(e) => setForm((f) => ({ ...f, alertAtPct: e.target.value }))} className="w-28">
@@ -140,9 +160,9 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
                 return (
                   <tr key={d.key}>
                     <Td className="font-medium text-fg">{name(d)}</Td>
-                    <Td><UsdInput value={r.d} onChange={(v) => setRow("departments", d.key, "d", v)} disabled={!admin} label={`${name(d)} · ${t("settings.budgets.dailyShort")}`} /></Td>
+                    <Td><TokenInput value={r.d} onChange={(v) => setRow("departments", d.key, "d", v)} disabled={!admin} label={`${name(d)} · ${t("settings.budgets.dailyShort")}`} /></Td>
                     <Td><Usage l={lineFor("department", d.key, "day")} /></Td>
-                    <Td><UsdInput value={r.m} onChange={(v) => setRow("departments", d.key, "m", v)} disabled={!admin} label={`${name(d)} · ${t("settings.budgets.monthlyShort")}`} /></Td>
+                    <Td><TokenInput value={r.m} onChange={(v) => setRow("departments", d.key, "m", v)} disabled={!admin} label={`${name(d)} · ${t("settings.budgets.monthlyShort")}`} /></Td>
                     <Td><Usage l={lineFor("department", d.key, "month")} /></Td>
                   </tr>
                 );
@@ -163,9 +183,9 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
                 return (
                   <tr key={a.slug}>
                     <Td className="font-medium text-fg">{name(a)}</Td>
-                    <Td><UsdInput value={r.d} onChange={(v) => setRow("agents", a.slug, "d", v)} disabled={!admin} label={`${name(a)} · ${t("settings.budgets.dailyShort")}`} /></Td>
+                    <Td><TokenInput value={r.d} onChange={(v) => setRow("agents", a.slug, "d", v)} disabled={!admin} label={`${name(a)} · ${t("settings.budgets.dailyShort")}`} /></Td>
                     <Td><Usage l={lineFor("agent", a.slug, "day")} /></Td>
-                    <Td><UsdInput value={r.m} onChange={(v) => setRow("agents", a.slug, "m", v)} disabled={!admin} label={`${name(a)} · ${t("settings.budgets.monthlyShort")}`} /></Td>
+                    <Td><TokenInput value={r.m} onChange={(v) => setRow("agents", a.slug, "m", v)} disabled={!admin} label={`${name(a)} · ${t("settings.budgets.monthlyShort")}`} /></Td>
                     <Td><Usage l={lineFor("agent", a.slug, "month")} /></Td>
                   </tr>
                 );

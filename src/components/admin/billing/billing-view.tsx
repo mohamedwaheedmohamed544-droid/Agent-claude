@@ -7,9 +7,10 @@ import { useApi } from "@/lib/client/hooks";
 import { PlansTab } from "./plans-tab";
 import { PackagesTab } from "./packages-tab";
 import { SettingsTab } from "./settings-tab";
+import { RequestsTab } from "./requests-tab";
 import { pct, useNum, useSar } from "./shared";
 
-type Tab = "overview" | "plans" | "packages" | "settings";
+type Tab = "overview" | "requests" | "plans" | "packages" | "settings";
 
 interface Overview {
   settings: { version: number; creditValueSar: number; targetMargin: number };
@@ -25,11 +26,15 @@ interface Overview {
 export function BillingView() {
   const { t } = useT();
   const [tab, setTab] = useState<Tab>("overview");
+  const pending = useApi<{ requests: unknown[] }>("/api/admin/billing/requests?status=pending", { intervalMs: 60_000 });
+  const pendingCount = pending.data?.requests.length ?? 0;
   return (
     <div className="space-y-6">
       <PageHeader title={t("adm.nav.billing")} description={t("adm.bill.desc")}
-        actions={<Tabs<Tab> value={tab} onChange={setTab} items={(["overview", "plans", "packages", "settings"] as const).map((v) => ({ value: v, label: t(`adm.bill.tab.${v}`) }))} />} />
+        actions={<Tabs<Tab> value={tab} onChange={setTab} items={(["overview", "requests", "plans", "packages", "settings"] as const).map((v) => ({
+          value: v, label: t(`adm.bill.tab.${v}`), ...(v === "requests" && pendingCount ? { count: pendingCount } : {}) }))} />} />
       {tab === "overview" && <OverviewTab />}
+      {tab === "requests" && <RequestsTab onChanged={() => void pending.reload()} />}
       {tab === "plans" && <PlansTab />}
       {tab === "packages" && <PackagesTab />}
       {tab === "settings" && <SettingsTab />}

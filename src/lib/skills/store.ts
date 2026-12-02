@@ -300,7 +300,7 @@ export async function skillMetrics(workspaceId: string, key: string): Promise<Sk
   const attempted = m!.succeeded + m!.invalid + m!.failed;
   return { runs: m!.runs, succeeded: m!.succeeded, invalid: m!.invalid, failed: m!.failed, blocked: m!.blocked,
     successRate: attempted ? Math.round((m!.succeeded / attempted) * 1000) / 10 : null, avgDurationMs: m!.avg ? Math.round(m!.avg) : null, lastUsedAt: m!.last, byAgent,
-    inputTokens: m!.tin, outputTokens: m!.tout, costUsd: Math.round(m!.cost * 1e6) / 1e6, avgCostUsd: attempted ? Math.round((m!.cost / attempted) * 1e6) / 1e6 : null, retries: m!.retries };
+    inputTokens: m!.tin, outputTokens: m!.tout, avgTokens: attempted ? Math.round((m!.tin + m!.tout) / attempted) : null, retries: m!.retries };
 }
 
 export async function skillDetail(workspaceId: string, key: string) {

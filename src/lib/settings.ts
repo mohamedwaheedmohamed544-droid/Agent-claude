@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { queryOne, type Queryable } from "./db";
 
-const limitPair = z.object({ dailyUsd: z.number().min(0).max(1_000_000).optional(), monthlyUsd: z.number().min(0).max(10_000_000).optional() });
+/** Token limits (input + output tokens processed by AI models). Customers see and set usage in tokens, never in provider prices. */
+const MAX_TOKENS = 1_000_000_000_000;
+const tokenLimit = z.number().int().min(0).max(MAX_TOKENS);
+const limitPair = z.object({ dailyTokens: tokenLimit.optional(), monthlyTokens: tokenLimit.optional() });
 const validTimeZone = (tz: string) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
 
 const tierModels = z.object({ fast: z.string().max(100).optional(), standard: z.string().max(100).optional(), advanced: z.string().max(100).optional() }).optional();
@@ -24,14 +27,15 @@ export const WorkspaceSettingsSchema = z.object({
       advanced: z.string().max(100).optional(),
     })
     .default({}),
-  /** Workspace daily spend cap in USD (estimated), per calendar day in budgets.timezone. 0 = unlimited. */
-  dailyCostLimitUsd: z.number().min(0).default(0),
+  /** Workspace daily token limit, per calendar day in budgets.timezone. 0 = unlimited. */
+  dailyTokenLimit: tokenLimit.default(0),
   /**
-   * Resource hierarchy (Product Master V1.1 §9): workspace monthly cap, department and agent budgets (daily and/or
-   * monthly, USD, estimated), and the share of a budget at which admins are alerted before the hard stop.
+   * Resource hierarchy (Product Master V1.1 §9): workspace monthly token limit, department and agent token budgets
+   * (daily and/or monthly), and the share of a budget at which admins are alerted before the hard stop.
+   * (Budgets were in estimated USD before; those values are no longer read.)
    */
   budgets: z.object({
-    monthlyLimitUsd: z.number().min(0).max(10_000_000).default(0),
+    monthlyTokenLimit: tokenLimit.default(0),
     alertAtPct: z.number().int().min(50).max(99).default(80),
     /** Calendar days and months are counted in this time zone. */
     timezone: z.string().max(64).refine(validTimeZone, "unknown time zone").default("Asia/Riyadh"),
@@ -39,7 +43,7 @@ export const WorkspaceSettingsSchema = z.object({
     departments: z.record(z.string().max(80), limitPair).default({}),
     /** Keyed by agent slug. */
     agents: z.record(z.string().max(80), limitPair).default({}),
-  }).default({ monthlyLimitUsd: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {} }),
+  }).default({ monthlyTokenLimit: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {} }),
   /**
    * Retention (Product Master V1.1 §10): days after which data is purged by the cron tick. 0 = keep forever.
    * Minimums protect history: 30 days for conversations and finished tasks, 365 days for the audit log.
@@ -80,7 +84,7 @@ export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 
 /**
  * Stored settings → typed settings. If one field is invalid (e.g. a value saved before a validation rule changed), only
- * that field falls back to its default; the others — emergency stop, budgets, cost limit, disabled tools — are kept.
+ * that field falls back to its default; the others — emergency stop, budgets, token limit, disabled tools — are kept.
  * Falling back wholesale would silently switch safety controls off.
  */
 export function parseSettings(raw: unknown): WorkspaceSettings {

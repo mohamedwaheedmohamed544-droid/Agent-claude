@@ -6,6 +6,7 @@ import { query } from "@/lib/db";
 import { WORKSPACE_COOKIE, getMembership, listMemberships } from "@/lib/auth/session";
 import { getWorkspaceSettings } from "@/lib/settings";
 import { deletionStatus } from "@/lib/data-lifecycle";
+import { canManageBilling } from "@/lib/billing/customer";
 
 export const GET = userRoute(async ({ user }) => {
   const memberships = await listMemberships(user.id);
@@ -20,6 +21,7 @@ export const GET = userRoute(async ({ user }) => {
     emergencyStop: settings?.emergencyStop ?? false,
     account: current ? await accountForSession(current.workspaceId) : null,
     deletionScheduledFor: current ? (await deletionStatus(current.workspaceId))?.scheduledFor ?? null : null,
+    canManageBilling: current ? await canManageBilling(user.id, current.workspaceId, current.role) : false,
   };
 });
 

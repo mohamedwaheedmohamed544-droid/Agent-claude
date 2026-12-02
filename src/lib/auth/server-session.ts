@@ -4,6 +4,7 @@ import { accountForSession } from "../platform/accounts";
 import { WORKSPACE_COOKIE, getMembership, getSessionUser, listMemberships } from "./session";
 import { getWorkspaceSettings } from "../settings";
 import { deletionStatus } from "../data-lifecycle";
+import { canManageBilling } from "../billing/customer";
 import type { SessionInfo } from "@/components/providers";
 
 /** Server-side session bootstrap for app pages. Redirects to /login when the session is invalid. */
@@ -23,5 +24,6 @@ export async function requirePageSession(): Promise<SessionInfo> {
     emergencyStop: settings?.emergencyStop ?? false,
     account: current ? await accountForSession(current.workspaceId) : null,
     deletionScheduledFor: current ? ((await deletionStatus(current.workspaceId))?.scheduledFor?.toISOString() ?? null) : null,
+    canManageBilling: current ? await canManageBilling(user.id, current.workspaceId, current.role) : false,
   };
 }
