@@ -28,15 +28,15 @@ test.describe("Security hardening", () => {
     expect((await health.json()).encryption ?? null).toBeNull(); // encryption status lives in the admin panel only
   });
 
-  test("saving one setting leaves the others untouched (emergency stop and cost limit survive a rename)", async ({ baseURL }) => {
+  test("saving one setting leaves the others untouched (emergency stop and the daily limit survive a rename)", async ({ baseURL }) => {
     const ctx = await pwRequest.newContext({ baseURL });
     await signup(ctx);
     const h = { origin: baseURL! };
-    expect((await ctx.patch("/api/settings", { headers: h, data: { dailyCostLimitUsd: 7 } })).status()).toBe(200);
+    expect((await ctx.patch("/api/settings", { headers: h, data: { dailyTokenLimit: 7000 } })).status()).toBe(200);
     expect((await ctx.post("/api/settings/emergency-stop", { data: { active: true } })).status()).toBe(200);
     expect((await ctx.patch("/api/settings", { headers: h, data: { workspaceName: "Renamed Co" } })).status()).toBe(200);
     const s = (await (await ctx.get("/api/settings")).json()).settings;
-    expect(s).toMatchObject({ dailyCostLimitUsd: 7, emergencyStop: true });
+    expect(s).toMatchObject({ dailyTokenLimit: 7000, emergencyStop: true });
     expect((await ctx.post("/api/settings/emergency-stop", { data: { active: false } })).status()).toBe(200);
   });
 
