@@ -15,6 +15,8 @@ export interface SessionInfo {
   emergencyStop: boolean;
   /** Account state of the current workspace's customer (null = no workspace). */
   account?: { status: "trial" | "active" | "past_due" | "suspended" | "cancelled"; trialEndsAt: string | null } | null;
+  /** The user may see and manage the account's billing (owners/admins of the account). */
+  canManageBilling?: boolean;
 }
 
 interface AppContextValue {

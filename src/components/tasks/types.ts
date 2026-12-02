@@ -78,7 +78,7 @@ export interface Approval {
   taskCreatedBy: string | null;
 }
 
-export interface TaskUsage { promptTokens: number; completionTokens: number; costUsd: number; calls: number }
+export interface TaskUsage { promptTokens: number; completionTokens: number; totalTokens: number; calls: number }
 
 export interface TaskRecord {
   id: string;

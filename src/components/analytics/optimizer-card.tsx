@@ -7,8 +7,8 @@ import { useApi } from "@/lib/client/hooks";
 
 interface Report {
   mode: "auto" | "observe" | "off"; days: number;
-  totals: { tokensSaved: number; usdSaved: number };
-  savings: Array<{ kind: string; events: number; tokens: number; usd: number }>;
+  totals: { tokensSaved: number };
+  savings: Array<{ kind: string; events: number; tokens: number }>;
   policy: Array<{ agent: string; name: string; configuredTier: string; currentTier: string; reason: string; evidence: Record<string, { runs: number; successRate: number | null }> }>;
 }
 
@@ -25,8 +25,7 @@ export function OptimizerCard() {
         actions={<Badge tone={data.mode === "auto" ? "success" : "neutral"}>{t(`optimizer.mode.${data.mode}`)}</Badge>} />
       <div className="grid gap-3 px-5 pb-4 sm:grid-cols-2 lg:grid-cols-4">
         <div><p className="text-[12px] text-fg-3">{t("optimizer.tokensSaved")}</p><p className="text-xl font-semibold tabular-nums text-fg" dir="ltr">{fmt(data.totals.tokensSaved)}</p></div>
-        <div><p className="text-[12px] text-fg-3">{t("optimizer.usdSaved")}</p><p className="text-xl font-semibold tabular-nums text-fg" dir="ltr">${data.totals.usdSaved.toFixed(2)}</p></div>
-        {data.savings.slice(0, 2).map((s) => (
+        {data.savings.slice(0, 3).map((s) => (
           <div key={s.kind}><p className="text-[12px] text-fg-3">{t(`optimizer.kind.${s.kind}`)}</p><p className="text-xl font-semibold tabular-nums text-fg" dir="ltr">{fmt(s.events)}</p></div>
         ))}
       </div>

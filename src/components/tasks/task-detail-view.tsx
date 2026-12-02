@@ -16,7 +16,7 @@ import { LinkButton } from "./link-button";
 import {
   Handoffs, ProgressBar, StepDetail, StepGraph, TaskControls, TaskErrorAlert, WaitingHint, aggregateSources, stepsDone,
 } from "./execution";
-import { formatCost, formatDateTime, formatDuration, formatNumber, taskDisplayStatus, useTaskDetail } from "./utils";
+import { formatDateTime, formatDuration, formatNumber, taskDisplayStatus, useTaskDetail } from "./utils";
 
 export function TaskDetailView({ taskId }: { taskId: string }) {
   const { t, locale } = useApp();
@@ -178,12 +178,12 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
         </Card>
 
         <Card className="min-w-0 self-start">
-          <CardHeader title={t("tasks.usage")} description={t("tasks.costNote")} />
+          <CardHeader title={t("tasks.usage")} description={t("tasks.tokenNote")} />
           <dl className="grid grid-cols-2 gap-3 px-5 pb-5">
             {[
               { icon: <Hash className="size-4" />, label: t("tasks.promptTokens"), value: formatNumber(usage?.promptTokens) },
               { icon: <Hash className="size-4" />, label: t("tasks.completionTokens"), value: formatNumber(usage?.completionTokens) },
-              { icon: <Coins className="size-4" />, label: t("tasks.estCost"), value: formatCost(usage?.costUsd) },
+              { icon: <Coins className="size-4" />, label: t("tasks.totalTokens"), value: formatNumber(usage?.totalTokens ?? ((usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0))) },
               { icon: <Cpu className="size-4" />, label: t("tasks.modelCalls"), value: formatNumber(usage?.calls) },
             ].map((i) => (
               <div key={i.label} className="rounded-xl bg-surface-2 px-3 py-2.5">

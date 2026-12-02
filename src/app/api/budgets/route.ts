@@ -5,7 +5,7 @@ import { query } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-/** Current spend against every configured budget (workspace, departments, agents) and this month's alerts. */
+/** Tokens used against every configured token budget (workspace, departments, agents) and this month's alerts. */
 export const GET = workspaceRoute(async ({ workspaceId }) => {
   const settings = await getWorkspaceSettings(workspaceId);
   const [lines, alerts, departments, agents] = await Promise.all([
@@ -18,7 +18,7 @@ export const GET = workspaceRoute(async ({ workspaceId }) => {
   return {
     departments, agents,
     timezone: settings.budgets.timezone, alertAtPct: settings.budgets.alertAtPct, budgets: lines,
-    alerts: alerts.map((a) => ({ scope: a.scope, key: a.scope_key, period: a.period, threshold: a.threshold, spentUsd: Number(a.spent_usd), limitUsd: Number(a.limit_usd), at: a.created_at })),
-    note: "Spend is estimated from published per-token prices.",
+    alerts: alerts.map((a) => ({ scope: a.scope, key: a.scope_key, period: a.period, threshold: a.threshold, used: Number(a.used_amount), limit: Number(a.limit_amount), at: a.created_at })),
+    unit: "tokens",
   };
 });

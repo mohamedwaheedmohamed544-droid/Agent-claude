@@ -13,7 +13,7 @@ import {
 } from "@/components/ui";
 import { DeliverableList, SourceList } from "./deliverables";
 import type { ArtifactRef, Source, TaskDetail, TaskStep, TaskUsage, ToolExecution } from "./types";
-import { computeHandoffs, computeLayers, formatCost, formatDateTime, formatDuration, formatNumber, isTerminal, stepDurationMs } from "./utils";
+import { computeHandoffs, computeLayers, formatDateTime, formatDuration, formatNumber, isTerminal, stepDurationMs } from "./utils";
 
 // ───────────── Progress ─────────────
 
@@ -259,7 +259,7 @@ export function UsageSummary({ usage, className }: { usage: TaskUsage | null; cl
   if (!usage) return null;
   const items = [
     { icon: <Hash className="size-3.5" />, label: t("tasks.tokens"), value: formatNumber(usage.promptTokens + usage.completionTokens), title: t("tasks.tokensDetail", { p: formatNumber(usage.promptTokens), c: formatNumber(usage.completionTokens) }) },
-    { icon: <Coins className="size-3.5" />, label: t("tasks.estCost"), value: formatCost(usage.costUsd), title: t("tasks.costNote") },
+    { icon: <Coins className="size-3.5" />, label: t("tasks.outputTokens"), value: formatNumber(usage.completionTokens), title: t("tasks.tokenNote") },
     { icon: <Cpu className="size-3.5" />, label: t("tasks.modelCalls"), value: formatNumber(usage.calls), title: undefined },
   ];
   return (

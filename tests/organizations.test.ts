@@ -109,14 +109,15 @@ describe("Organizations: roles and audit", () => {
     expect((await listOrganizations(third.userId))[0]).toMatchObject({ id: orgId, role: "member" });
   });
 
-  it("shows counts and spend in the overview (not workspace content) and audits every change", async () => {
+  it("shows counts and token usage in the overview (not workspace content) and audits every change", async () => {
     const { owner, orgId } = await orgWithAdmin();
     const wsId = await createOrgWorkspace(orgId, owner.userId, "Acme Marketing");
-    await query("INSERT INTO usage_records(workspace_id, model, purpose, cost_usd) VALUES ($1,'seed','test',2.5)", [wsId]);
+    await query("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd) VALUES ($1,'seed','test',1500,1000,2.5)", [wsId]);
     const o = await organizationOverview(orgId);
-    expect(o.workspaces).toEqual([expect.objectContaining({ id: wsId, name: "Acme Marketing", monthSpendUsd: 2.5, members: 1 })]);
-    expect(o.totals.monthSpendUsd).toBe(2.5);
-    expect(Object.keys(o.workspaces[0]).sort()).toEqual(["agents", "id", "members", "monthSpendUsd", "monthlyLimitUsd", "name", "owner", "tasks30d"]);
+    expect(o.workspaces).toEqual([expect.objectContaining({ id: wsId, name: "Acme Marketing", monthTokens: 2500, members: 1 })]);
+    expect(o.totals.monthTokens).toBe(2500);
+    expect(JSON.stringify(o)).not.toMatch(/usd|cost/i); // provider prices are never shown to customers
+    expect(Object.keys(o.workspaces[0]).sort()).toEqual(["agents", "id", "members", "monthTokens", "monthlyTokenLimit", "name", "owner", "tasks30d"]);
     const actions = (await organizationAudit(orgId)).map((e) => e.action);
     expect(actions).toEqual(expect.arrayContaining(["organization.created", "organization.member_added", "organization.workspace_created"]));
   });
