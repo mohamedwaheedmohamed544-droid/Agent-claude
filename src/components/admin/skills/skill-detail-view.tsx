@@ -63,7 +63,7 @@ export function SkillDetailView({ skillKey, workspace }: { skillKey: string; wor
             {isWorkspace && <Badge tone="info">{t("adm.sk.workspaceBadge")}</Badge>}
             {!m.builtin && <Badge>{t(`adm.sk.source.${m.source?.kind ?? "authored"}`)}</Badge>}
             {m.activeVersion && <Badge tone="success">{t("adm.sk.det.activeV", { v: m.activeVersion })}</Badge>}
-            {!isWorkspace && <Badge tone={m.availability === "all" ? "info" : "warning"} data-testid="skill-availability">{t(m.availability === "all" ? "adm.sk.avail.all" : "adm.sk.avail.restricted")}</Badge>}
+            {!isWorkspace && <span data-testid="skill-availability"><Badge tone={m.availability === "all" ? "info" : "warning"}>{t(m.availability === "all" ? "adm.sk.avail.all" : "adm.sk.avail.restricted")}</Badge></span>}
           </span></span>}
         actions={!isWorkspace && (<>
           <Button variant="outline" onClick={() => setToggle(m.availability === "all" ? "restrict" : "make_available")} data-testid="toggle-availability">{t(m.availability === "all" ? "adm.sk.gov.restrict" : "adm.sk.gov.make_available")}</Button>
