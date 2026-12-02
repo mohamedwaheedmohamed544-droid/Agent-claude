@@ -11,7 +11,6 @@ import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import type { Approval } from "@/components/tasks/types";
 import { ApprovalsBell } from "./approvals-bell";
-import { formatTokens } from "@/components/tasks/utils";
 import { useApp, type Theme } from "../providers";
 import { Button, Dialog, Field, Input, cx } from "../ui";
 
@@ -141,7 +140,7 @@ function DeletionBanner({ at }: { at: string }) {
 type BudgetLineView = { state: "ok" | "warning" | "exceeded"; pct: number; used: number; limit: number; period: "day" | "month" };
 
 /**
- * Everyone sees a banner when a token budget is near its limit (the alert threshold, 80% by default) or used up, before
+ * Everyone sees a banner when a credit budget is near its limit (the alert threshold, 80% by default) or used up, before
  * work starts failing (Product Master V1.1 §9 usage alerts). Admins get a link to raise the budget; members are told
  * who can. When a budget is used up, failed tasks can be retried from their page once it is raised or resets.
  */
@@ -153,7 +152,7 @@ function BudgetBanner() {
   const worst = [...lines].sort((a, b) => b.pct - a.pct)[0];
   const level = lines.some((b) => b.state === "exceeded") ? "exceeded" : lines.some((b) => b.state === "warning") ? "warning" : null;
   if (!level || !worst) return null;
-  const vars = { pct: Math.min(100, Math.round(worst.pct * 100)), spent: formatTokens(worst.used), limit: formatTokens(worst.limit), period: t(`budgets.banner.period.${worst.period}`) };
+  const vars = { pct: Math.min(100, Math.round(worst.pct * 100)), spent: worst.used.toLocaleString("en"), limit: worst.limit.toLocaleString("en"), period: t(`budgets.banner.period.${worst.period}`) };
   return (
     <div role="status" className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px] sm:px-6", level === "exceeded" ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
       <span className="font-medium">{t(`budgets.banner.${level}.detail`, vars)}</span>

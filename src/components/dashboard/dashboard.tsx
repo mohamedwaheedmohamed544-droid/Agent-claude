@@ -16,7 +16,7 @@ import { DeliverableChip } from "@/components/tasks/deliverables";
 import { ProgressBar } from "@/components/tasks/execution";
 import { AgentStack } from "@/components/tasks/task-list";
 import type { Approval, TaskArtifact, TaskListResponse } from "@/components/tasks/types";
-import { formatNumber, formatTokens } from "@/components/tasks/utils";
+import { formatNumber } from "@/components/tasks/utils";
 import { OnboardingCard } from "@/components/onboarding/onboarding-view";
 
 interface AgentRow {
@@ -25,7 +25,7 @@ interface AgentRow {
 }
 interface Analytics {
   days: number;
-  totals: { promptTokens: number; completionTokens: number; totalTokens: number; calls: number };
+  credits: { used: number; perCompletedTask: number | null };
   tasks: Array<{ status: string; n: number }>;
 }
 
@@ -124,7 +124,6 @@ export function Dashboard() {
   const running = (counts.running ?? 0) + (counts.planned ?? 0);
   const pending = approvals.data?.approvals ?? [];
   const completed = analytics.data?.tasks.find((x) => x.status === "completed")?.n ?? 0;
-  const tokens = (analytics.data?.totals.promptTokens ?? 0) + (analytics.data?.totals.completionTokens ?? 0);
   const dash = (v: unknown, ok: boolean) => (ok ? v : "—") as React.ReactNode;
 
   return (
@@ -142,9 +141,9 @@ export function Dashboard() {
         <Stat label={t("dashboard.kpi.completed")} icon={<CheckCircle2 className="size-4" />} tone="success"
           value={analytics.loading && !analytics.data ? <Skeleton className="h-7 w-10" /> : dash(formatNumber(completed), !!analytics.data)}
           hint={t("dashboard.kpi.period", { n: 30 })} />
-        <Stat label={t("dashboard.kpi.tokens")} icon={<Coins className="size-4" />} tone="info"
-          value={analytics.loading && !analytics.data ? <Skeleton className="h-7 w-16" /> : dash(<span title={formatNumber(tokens)}>{formatTokens(tokens)}</span>, !!analytics.data)}
-          hint={analytics.data ? t("dashboard.kpi.tokensSplit", { i: formatTokens(analytics.data.totals.promptTokens), o: formatTokens(analytics.data.totals.completionTokens) }) : t("dashboard.kpi.period", { n: 30 })} />
+        <Stat label={t("dashboard.kpi.credits")} icon={<Coins className="size-4" />} tone="info"
+          value={analytics.loading && !analytics.data ? <Skeleton className="h-7 w-16" /> : dash(formatNumber(analytics.data?.credits.used ?? 0), !!analytics.data)}
+          hint={t("dashboard.kpi.period", { n: 30 })} />
       </div>
 
       <div className="mt-6 grid gap-5 lg:grid-cols-3">

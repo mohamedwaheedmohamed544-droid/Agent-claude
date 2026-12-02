@@ -1,6 +1,7 @@
 /** i18n strings for the "dashboard" area. Keys are prefixed with "dashboard.". Keep en and ar in sync. */
 export const dashboard = {
   en: {
+    "dashboard.kpi.credits": "Credits used",
     "dashboard.greeting.default": "Welcome back, {name}",
     "dashboard.greeting.morning": "Good morning, {name}",
     "dashboard.greeting.afternoon": "Good afternoon, {name}",
@@ -15,8 +16,6 @@ export const dashboard = {
     "dashboard.kpi.approvalsHint": "Actions that need your approval",
     "dashboard.kpi.completed": "Completed tasks",
     "dashboard.kpi.period": "Last {n} days",
-    "dashboard.kpi.tokens": "Tokens used (30 days)",
-    "dashboard.kpi.tokensSplit": "{i} input · {o} output",
     "dashboard.attention": "Needs your attention",
     "dashboard.attentionHint": "Agents pause before changing data or acting externally.",
     "dashboard.allClear": "All clear — no actions are waiting for your approval.",
@@ -34,6 +33,7 @@ export const dashboard = {
     "dashboard.noDeliverablesHint": "Reports, spreadsheets and drafts your agents produce will appear here.",
   } as Record<string, string>,
   ar: {
+    "dashboard.kpi.credits": "الرصيد المستخدم",
     "dashboard.greeting.default": "مرحبًا بعودتك، {name}",
     "dashboard.greeting.morning": "صباح الخير، {name}",
     "dashboard.greeting.afternoon": "مساء الخير، {name}",
@@ -48,8 +48,6 @@ export const dashboard = {
     "dashboard.kpi.approvalsHint": "إجراءات تتطلب موافقتك",
     "dashboard.kpi.completed": "المهام المكتملة",
     "dashboard.kpi.period": "آخر {n} يومًا",
-    "dashboard.kpi.tokens": "الرموز المستخدمة (30 يومًا)",
-    "dashboard.kpi.tokensSplit": "{i} مدخلات · {o} مخرجات",
     "dashboard.attention": "يحتاج إلى انتباهك",
     "dashboard.attentionHint": "يتوقف الوكلاء قبل تعديل البيانات أو تنفيذ أي إجراء خارجي.",
     "dashboard.allClear": "لا يوجد ما ينتظرك — لا توجد إجراءات بانتظار موافقتك.",

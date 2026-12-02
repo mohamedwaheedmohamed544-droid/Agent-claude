@@ -5,7 +5,7 @@ import { ADMIN, PORT, adminApi, adminSession, sql } from "./admin-helpers";
 
 /**
  * Customer Billing page and token usage: a customer owner requests a plan and a top-up from /billing, the platform team
- * completes them in the admin panel, and the customer sees plan, credits and token usage — never provider costs.
+ * completes them in the admin panel, and the customer sees plan and credits — never tokens, AI call counts or provider costs.
  */
 test.describe.configure({ mode: "serial" });
 test.beforeEach(async ({ page }) => { page.on("pageerror", (e) => { throw e; }); });
@@ -25,7 +25,7 @@ async function customer(browser: Browser, opts: { mobile?: boolean } = {}) {
   return { ctx, page, email, userId: body.user.id as string, workspaceId: body.workspaceId as string };
 }
 
-test("customer requests a plan and a top-up, the team completes them, the customer sees plan, credits and tokens", async ({ page, browser }) => {
+test("customer requests a plan and a top-up, the team completes them, the customer sees plan and credits only", async ({ page, browser }) => {
   // Catalogue (admin panel API).
   await adminSession(page);
   const plans: Record<string, string> = {};
@@ -42,7 +42,7 @@ test("customer requests a plan and a top-up, the team completes them, the custom
   expect(pkg.status, pkg.text).toBe(200);
 
   const c = await customer(browser);
-  // Some token usage across kinds of work (cost is recorded internally but must never reach the customer).
+  // AI usage recorded internally (tokens and provider cost); none of it may reach the customer.
   for (const [purpose, i, o] of [["agent_step", 42_000, 9_500], ["planning", 6_000, 1_200], ["retrieval", 3_000, 0], ["web_search", 2_500, 800], ["skill:summarize", 4_000, 1_100]] as const) {
     await sql("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd) VALUES ($1,'m',$2,$3,$4,0.77)", [c.workspaceId, purpose, i, o]);
   }
@@ -51,9 +51,10 @@ test("customer requests a plan and a top-up, the team completes them, the custom
   await c.page.goto("/billing");
   await expect(c.page.getByRole("link", { name: "Billing" })).toBeVisible();
   await expect(c.page.getByTestId("plan-card")).toContainText("No plan yet");
-  await expect(c.page.getByTestId("usage-card")).toContainText("70.1K");
+  await expect(c.page.getByTestId("usage-card")).toContainText("Credit usage");
+  await expect(c.page.getByTestId("credit-runway")).toContainText("No credits used yet");
   const raw = await (await c.page.request.get("/api/billing")).text();
-  expect(raw).not.toMatch(/usd|cost|margin|economics/i);
+  expect(raw).not.toMatch(/token|calls|usd|cost|margin|economics/i);
 
   // Request the Pro plan with its trial.
   await c.page.getByTestId(`plan-pro-${suffix}`).getByRole("button", { name: "Choose plan" }).click();
@@ -100,14 +101,21 @@ test("customer requests a plan and a top-up, the team completes them, the custom
 
   // Token usage everywhere the customer used to see cost.
   await c.page.goto("/analytics");
-  await expect(c.page.getByText("Where tokens go")).toBeVisible();
-  await expect(c.page.getByText("Estimated cost")).toHaveCount(0);
+  await expect(c.page.getByText("Daily credits used")).toBeVisible();
+  await expect(c.page.getByText("Credits per completed task")).toBeVisible();
   await snap(c.page, "customer-analytics");
   await c.page.goto("/");
-  await expect(c.page.getByText("Tokens used (30 days)")).toBeVisible();
+  await expect(c.page.getByText("Credits used").first()).toBeVisible();
   await c.page.goto("/settings#budgets");
   const analytics = await (await c.page.request.get("/api/analytics?days=30")).text();
-  expect(analytics).not.toMatch(/usd|cost/i);
+  expect(analytics).not.toMatch(/token|usd|cost/i);
+  // Nothing about tokens or AI calls on the customer's pages (usage is in credits).
+  for (const path of ["/", "/analytics", "/billing", "/settings#budgets", "/organizations"]) {
+    await c.page.goto(path);
+    await c.page.waitForLoadState("networkidle");
+    const text = await c.page.locator("main").innerText();
+    expect(text, path).not.toMatch(/\btokens?\b|AI calls|AI requests|model calls/i);
+  }
 
   // Members do not see billing.
   const m = await customer(browser);

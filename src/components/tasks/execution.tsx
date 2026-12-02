@@ -2,7 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import {
-  ArrowDown, ArrowRight, Ban, Clock, Coins, Cpu, GitBranch, Hash, Pause, Play, RotateCcw, Wrench, Zap,
+  ArrowDown, ArrowRight, Ban, Clock, Coins, GitBranch, Pause, Play, RotateCcw, Wrench, Zap,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/client/api";
 import { useApp } from "@/components/providers";
@@ -258,9 +258,7 @@ export function UsageSummary({ usage, className }: { usage: TaskUsage | null; cl
   const { t } = useApp();
   if (!usage) return null;
   const items = [
-    { icon: <Hash className="size-3.5" />, label: t("tasks.tokens"), value: formatNumber(usage.promptTokens + usage.completionTokens), title: t("tasks.tokensDetail", { p: formatNumber(usage.promptTokens), c: formatNumber(usage.completionTokens) }) },
-    { icon: <Coins className="size-3.5" />, label: t("tasks.outputTokens"), value: formatNumber(usage.completionTokens), title: t("tasks.tokenNote") },
-    { icon: <Cpu className="size-3.5" />, label: t("tasks.modelCalls"), value: formatNumber(usage.calls), title: undefined },
+    { icon: <Coins className="size-3.5" />, label: t("tasks.creditsUsed"), value: formatNumber(usage.credits ?? 0), title: t("tasks.creditNote") },
   ];
   return (
     <div className={cx("flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-fg-3", className)}>

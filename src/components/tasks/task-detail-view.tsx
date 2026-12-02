@@ -4,7 +4,7 @@ import { FeedbackBar, type MyFeedback } from "./feedback-bar";
 import { TraceTimeline } from "./trace-timeline";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Coins, Cpu, FileText, Hash, ListTree, MessageSquare, MousePointerClick, ShieldCheck, Target, Trophy } from "lucide-react";
+import { ArrowLeft, Coins, FileText, ListTree, MessageSquare, MousePointerClick, ShieldCheck, Target, Trophy } from "lucide-react";
 import { ApiError } from "@/lib/client/api";
 import { timeAgo, useApi } from "@/lib/client/hooks";
 import { useApp } from "@/components/providers";
@@ -178,13 +178,10 @@ export function TaskDetailView({ taskId }: { taskId: string }) {
         </Card>
 
         <Card className="min-w-0 self-start">
-          <CardHeader title={t("tasks.usage")} description={t("tasks.tokenNote")} />
-          <dl className="grid grid-cols-2 gap-3 px-5 pb-5">
+          <CardHeader title={t("tasks.usage")} description={t("tasks.creditNote")} />
+          <dl className="grid grid-cols-1 gap-3 px-5 pb-5">
             {[
-              { icon: <Hash className="size-4" />, label: t("tasks.promptTokens"), value: formatNumber(usage?.promptTokens) },
-              { icon: <Hash className="size-4" />, label: t("tasks.completionTokens"), value: formatNumber(usage?.completionTokens) },
-              { icon: <Coins className="size-4" />, label: t("tasks.totalTokens"), value: formatNumber(usage?.totalTokens ?? ((usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0))) },
-              { icon: <Cpu className="size-4" />, label: t("tasks.modelCalls"), value: formatNumber(usage?.calls) },
+              { icon: <Coins className="size-4" />, label: t("tasks.creditsUsed"), value: formatNumber(usage?.credits ?? 0) },
             ].map((i) => (
               <div key={i.label} className="rounded-xl bg-surface-2 px-3 py-2.5">
                 <dt className="flex items-center gap-1.5 text-[12px] text-fg-3">{i.icon}{i.label}</dt>

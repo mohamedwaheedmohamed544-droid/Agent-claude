@@ -78,7 +78,8 @@ export interface Approval {
   taskCreatedBy: string | null;
 }
 
-export interface TaskUsage { promptTokens: number; completionTokens: number; totalTokens: number; calls: number }
+/** What a task used, in Nexus credits (customers never see tokens or AI call counts). */
+export interface TaskUsage { credits: number }
 
 export interface TaskRecord {
   id: string;

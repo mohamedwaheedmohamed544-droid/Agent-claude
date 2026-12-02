@@ -3,8 +3,8 @@
  *
  *   Workspace (daily, monthly) → Department (daily, monthly) → Agent (daily, monthly)
  *
- * Budgets are token limits: usage is the input + output tokens recorded in usage_records (customers never see provider
- * prices). Days and months are calendar periods in the workspace's budget time zone. Before every model call the budgets that apply to the calling agent are checked: any exhausted budget stops
+ * Budgets are credit limits: usage is the credits consumed by the workspace, read from the credit ledger (each consume
+ * entry carries the workspace and agent it was used for). Customers never see tokens or provider prices. Days and months are calendar periods in the workspace's budget time zone. Before every model call the budgets that apply to the calling agent are checked: any exhausted budget stops
  * the call (402 budget_exceeded, naming the budget); crossing the alert threshold records one alert per budget and
  * period (audit log + budget_alerts) so admins are warned before work stops.
  */
@@ -21,9 +21,9 @@ export interface BudgetLine {
   key: string;
   label: string;
   period: BudgetPeriod;
-  /** Token limit for the period. */
+  /** Credit limit for the period. */
   limit: number;
-  /** Tokens used so far in the period. */
+  /** Credits used so far in the period. */
   used: number;
   pct: number;
   state: "ok" | "warning" | "exceeded";
@@ -35,15 +35,15 @@ interface Target { scope: BudgetScope; key: string; label: string; period: Budge
 async function targets(workspaceId: string, settings: WorkspaceSettings, agentSlug?: string | null): Promise<Target[]> {
   const b = settings.budgets;
   const out: Target[] = [];
-  const push = (scope: BudgetScope, key: string, label: string, limits: { dailyTokens?: number; monthlyTokens?: number }, agents: string[] | null) => {
-    if (limits.dailyTokens) out.push({ scope, key, label, period: "day", limit: limits.dailyTokens, agents });
-    if (limits.monthlyTokens) out.push({ scope, key, label, period: "month", limit: limits.monthlyTokens, agents });
+  const push = (scope: BudgetScope, key: string, label: string, limits: { dailyCredits?: number; monthlyCredits?: number }, agents: string[] | null) => {
+    if (limits.dailyCredits) out.push({ scope, key, label, period: "day", limit: limits.dailyCredits, agents });
+    if (limits.monthlyCredits) out.push({ scope, key, label, period: "month", limit: limits.monthlyCredits, agents });
   };
-  push("workspace", "workspace", "Workspace", { dailyTokens: settings.dailyTokenLimit, monthlyTokens: b.monthlyTokenLimit }, null);
+  push("workspace", "workspace", "Workspace", { dailyCredits: settings.dailyCreditLimit, monthlyCredits: b.monthlyCreditLimit }, null);
 
   const scoped = agentSlug !== undefined; // undefined = list every budget; null/slug = only those that apply
-  const deptKeys = Object.keys(b.departments).filter((k) => b.departments[k].dailyTokens || b.departments[k].monthlyTokens);
-  const agentKeys = Object.keys(b.agents).filter((k) => b.agents[k].dailyTokens || b.agents[k].monthlyTokens);
+  const deptKeys = Object.keys(b.departments).filter((k) => b.departments[k].dailyCredits || b.departments[k].monthlyCredits);
+  const agentKeys = Object.keys(b.agents).filter((k) => b.agents[k].dailyCredits || b.agents[k].monthlyCredits);
   if (scoped && !agentSlug) return out;
   if (!deptKeys.length && !agentKeys.length) return out;
 
@@ -65,7 +65,7 @@ async function targets(workspaceId: string, settings: WorkspaceSettings, agentSl
   return out;
 }
 
-/** Tokens used per target in the current calendar day / month in the budget time zone. */
+/** Credits used per target in the current calendar day / month in the budget time zone. */
 async function measure(workspaceId: string, tz: string, list: Target[]): Promise<BudgetLine[]> {
   if (!list.length) return [];
   const periods = await query<{ day: Date; month: Date }>(
@@ -73,14 +73,14 @@ async function measure(workspaceId: string, tz: string, list: Target[]): Promise
             (date_trunc('month', now() AT TIME ZONE $1) AT TIME ZONE $1) AS month`, [tz]);
   const { day, month } = periods[0];
   // One query for the month; daily spend is a FILTER on the same rows.
-  const rows = await query<{ agent_slug: string | null; day_tokens: string; month_tokens: string }>(
-    `SELECT agent_slug, COALESCE(sum(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= $2),0)::bigint AS day_tokens,
-            COALESCE(sum(prompt_tokens + completion_tokens),0)::bigint AS month_tokens
-       FROM usage_records WHERE workspace_id=$1 AND created_at >= $3 GROUP BY agent_slug`,
+  const rows = await query<{ agent_slug: string | null; day_credits: string; month_credits: string }>(
+    `SELECT metadata->>'agentSlug' AS agent_slug, -COALESCE(sum(amount) FILTER (WHERE created_at >= $2),0)::bigint AS day_credits,
+            -COALESCE(sum(amount),0)::bigint AS month_credits
+       FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'workspaceId' = $1 AND created_at >= $3 GROUP BY 1`,
     [workspaceId, day, month]);
   const used = (agents: string[] | null, period: BudgetPeriod) =>
     rows.filter((r) => !agents || (r.agent_slug !== null && agents.includes(r.agent_slug)))
-      .reduce((s, r) => s + Number(period === "day" ? r.day_tokens : r.month_tokens), 0);
+      .reduce((s, r) => s + Number(period === "day" ? r.day_credits : r.month_credits), 0);
   return list.map((t) => {
     const u = used(t.agents, t.period);
     const pct = t.limit ? u / t.limit : 0;
@@ -104,11 +104,11 @@ const LABEL: Record<BudgetScope, string> = { workspace: "workspace", department:
 async function recordAlert(workspaceId: string, tz: string, l: BudgetLine, threshold: number): Promise<boolean> {
   const rows = await query(
     `INSERT INTO budget_alerts(workspace_id, scope, scope_key, period, period_start, threshold, used_amount, limit_amount, unit)
-     VALUES ($1,$2,$3,$4,(date_trunc($4, now() AT TIME ZONE $5))::date,$6,$7,$8,'tokens') ON CONFLICT DO NOTHING RETURNING 1`,
+     VALUES ($1,$2,$3,$4,(date_trunc($4, now() AT TIME ZONE $5))::date,$6,$7,$8,'credits') ON CONFLICT DO NOTHING RETURNING 1`,
     [workspaceId, l.scope, l.key, l.period, tz, threshold, l.used, l.limit]);
   if (rows.length) {
     await audit({ workspaceId, actorType: "system", action: threshold >= 100 ? "budget.exhausted" : "budget.alert", targetType: "budget", targetId: `${l.scope}:${l.key}:${l.period}`,
-      metadata: { scope: l.scope, key: l.key, period: l.period, usedTokens: l.used, limitTokens: l.limit, threshold } });
+      metadata: { scope: l.scope, key: l.key, period: l.period, usedCredits: l.used, limitCredits: l.limit, threshold } });
   }
   return rows.length > 0;
 }
@@ -130,7 +130,7 @@ export async function enforceBudgets(workspaceId: string, settings: WorkspaceSet
     await recordAlert(workspaceId, tz, hit, 100);
     const name = hit.scope === "workspace" ? "this workspace" : `${LABEL[hit.scope]} "${hit.label}"`;
     throw new AppError(402, "budget_exceeded",
-      `The ${hit.period === "day" ? "daily" : "monthly"} token budget of ${hit.limit.toLocaleString("en")} tokens for ${name} has been reached. An admin can raise it in Settings → Budgets.`,
+      `The ${hit.period === "day" ? "daily" : "monthly"} credit budget of ${hit.limit.toLocaleString("en")} credits for ${name} has been reached. An admin can raise it in Settings → Budgets.`,
       { scope: hit.scope, key: hit.key, period: hit.period, limit: hit.limit, used: hit.used });
   }
 }
@@ -139,6 +139,6 @@ export async function enforceBudgets(workspaceId: string, settings: WorkspaceSet
 export async function activeAlerts(workspaceId: string, settings: WorkspaceSettings) {
   return query<{ scope: BudgetScope; scope_key: string; period: BudgetPeriod; threshold: number; used_amount: string; limit_amount: string; created_at: Date }>(
     `SELECT scope, scope_key, period, threshold, used_amount, limit_amount, created_at FROM budget_alerts
-      WHERE workspace_id=$1 AND unit='tokens' AND period_start >= (date_trunc('month', now() AT TIME ZONE $2))::date ORDER BY created_at DESC LIMIT 20`,
+      WHERE workspace_id=$1 AND unit='credits' AND period_start >= (date_trunc('month', now() AT TIME ZONE $2))::date ORDER BY created_at DESC LIMIT 20`,
     [workspaceId, settings.budgets.timezone]);
 }

@@ -2,7 +2,6 @@
 
 import { useMemo } from "react";
 import { useT } from "@/components/providers";
-import { formatTokens } from "@/components/tasks/utils";
 
 /** Formatting for the Billing page (Latin digits in Arabic, like the rest of the app). */
 export function useBillingFormat() {
@@ -16,7 +15,6 @@ export function useBillingFormat() {
     return {
       sar: (v: number) => sar.format(v),
       num: (v: number) => num.format(v),
-      tokens: (v: number) => formatTokens(v),
       day: (iso: string | null | undefined) => (iso ? day.format(new Date(iso)) : "—"),
       dayTime: (iso: string) => dayTime.format(new Date(iso)),
       /** Whole days from now until `iso` (0 when past). */

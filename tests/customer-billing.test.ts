@@ -1,6 +1,6 @@
 /**
- * Customer side of billing: who may see it, what the Billing page shows (prices, credits and tokens — never provider
- * costs or margins), requests from customers and completing / declining them in the admin panel, and token usage.
+ * Customer side of billing: who may see it, what the Billing page shows (prices and credits only — never tokens, AI
+ * call counts, provider costs or margins), requests from customers and completing / declining them in the admin panel, and token usage.
  * Real PostgreSQL.
  */
 import { describe, expect, it } from "vitest";
@@ -10,10 +10,10 @@ import { createPlan, createPackage } from "@/lib/billing/catalog";
 import { billingScopeOf, canManageBilling, createRequest, customerBillingView, decideRequest, listRequestsForAdmin, withdrawRequest } from "@/lib/billing/customer";
 import { balancesOf, consumeCredits, ensureBillingAccount } from "@/lib/billing/wallets";
 import { liveSubscription, subscribe } from "@/lib/billing/subscriptions";
-import { tokenTotals, tokensByCategory } from "@/lib/usage";
+import { creditsByAgent, creditsForTask, creditsUsed } from "@/lib/usage";
 import { addOrgMember, createOrganization, createOrgWorkspace } from "@/lib/organizations";
 import { verifyPlatformAudit } from "@/lib/platform/audit";
-import { addMember, makeUser } from "./helpers";
+import { addMember, makeUser, recordCreditUse } from "./helpers";
 
 const ADMIN = { actorLabel: "admin-panel", reason: "test" };
 const key = (p: string) => `${p}-${randomUUID().slice(0, 8)}`;
@@ -54,28 +54,26 @@ describe("Who may manage billing", () => {
 });
 
 describe("Billing page", () => {
-  it("shows plan, credits and token usage for the whole account, and no provider cost or margin", async () => {
+  it("shows plan, credits and credit usage for the whole account, and no tokens, calls, provider cost or margin", async () => {
     const u = await makeUser();
     const p = await plan({ creditsPerCycle: 5_000 });
     await createPackage({ key: key("pkg"), name: "Boost", credits: 2_000, priceSar: 20, status: "active", ...ADMIN });
     const sub = await subscribe({ customer: { kind: "workspace", id: u.workspaceId }, planId: p.id, ...ADMIN });
-    await consumeCredits({ accountId: sub.accountId, amount: 1_200, refType: "test", refId: "1", idempotencyKey: randomUUID() });
+    await consumeCredits({ accountId: sub.accountId, amount: 1_200, refType: "test", refId: "1", idempotencyKey: randomUUID(), usage: { workspaceId: u.workspaceId, agentSlug: "research" } });
     await usage(u.workspaceId, "agent_step", 9_000, 1_000);
-    await usage(u.workspaceId, "planning", 1_500, 500);
-    await usage(u.workspaceId, "web_search", 300, 200);
 
     const view = await customerBillingView(await billingScopeOf(u.workspaceId));
     expect(view.subscription).toMatchObject({ planId: p.id, status: "active", periodCredits: { granted: 5_000, remaining: 3_800 } });
     expect(view.balances.total).toBe(3_800);
-    expect(view.usage.totals).toEqual({ inputTokens: 10_800, outputTokens: 1_700, totalTokens: 12_500, calls: 3 });
-    expect(view.usage.byCategory).toEqual([
-      { category: "agent_work", tokens: 10_000, calls: 1 }, { category: "coordination", tokens: 2_000, calls: 1 }, { category: "research", tokens: 500, calls: 1 }]);
+    expect(view.usage).toMatchObject({ used: 1_200, previous: 0, byWorkspace: [] });
+    expect(view.usage.daily).toEqual([{ day: new Date().toISOString().slice(0, 10), credits: 1_200 }]);
+    expect(view.usage.daysOfCreditLeft).toBeGreaterThanOrEqual(3);
     expect(view.plans.some((x) => x.id === p.id)).toBe(true);
     expect(view.packages.some((x) => x.name === "Boost")).toBe(true);
     expect(view.ledger.map((e) => e.type)).toEqual(["consume", "grant"]);
-    // Customers never see provider prices, margins or internal admin notes.
+    // Customers never see tokens, AI call counts, provider prices, margins or internal admin notes.
     const json = JSON.stringify(view);
-    expect(json).not.toMatch(/usd|cost|margin|economics|revenuePerCredit/i);
+    expect(json).not.toMatch(/token|calls|usd|cost|margin|economics|revenuePerCredit/i);
   });
 });
 
@@ -145,20 +143,25 @@ describe("Requests", () => {
   });
 });
 
-describe("Token usage", () => {
-  it("totals and categories cover every workspace of an organization", async () => {
+describe("Credit usage", () => {
+  it("is read from the credit ledger per workspace, agent and task, and covers every workspace of an organization", async () => {
     const owner = await makeUser("Org Owner");
     const orgId = (await createOrganization(owner.userId, `Usage ${randomUUID().slice(0, 4)}`)).id;
     const a = await createOrgWorkspace(orgId, owner.userId, "A");
     const b = await createOrgWorkspace(orgId, owner.userId, "B");
-    await usage(a, "agent_step", 100, 50);
-    await usage(b, "skill:summarize", 40, 10);
-    await usage(b, "memory_embedding", 25, 0);
-    await usage(b, "meeting_statement", 5, 5);
-    const since = new Date(Date.now() - 60_000);
-    expect(await tokenTotals([a, b], since)).toEqual({ inputTokens: 170, outputTokens: 65, totalTokens: 235, calls: 4 });
-    expect(await tokensByCategory([a, b], since)).toEqual([
-      { category: "agent_work", tokens: 150, calls: 1 }, { category: "skills", tokens: 50, calls: 1 },
-      { category: "knowledge", tokens: 25, calls: 1 }, { category: "meetings", tokens: 10, calls: 1 }]);
+    const taskId = (await query<{ id: string }>("INSERT INTO tasks(workspace_id, title, objective, status) VALUES ($1,'t','t','completed') RETURNING id", [a]))[0].id;
+    await recordCreditUse(a, 150, { agentSlug: "research", taskId });
+    await recordCreditUse(b, 50, { agentSlug: "writing" });
+    await recordCreditUse(b, 25, { at: "now() - interval '40 days'" });
+    const since = new Date(Date.now() - 30 * 86_400_000);
+    expect(await creditsUsed([a, b], since)).toBe(200);
+    expect(await creditsUsed([a], since)).toBe(150);
+    expect(Object.fromEntries(await creditsByAgent(b, since))).toEqual({ writing: 50 });
+    expect(await creditsForTask(taskId)).toBe(150);
+    const view = await customerBillingView(await billingScopeOf(b));
+    expect(view.usage.byWorkspace.map((w) => [w.name, w.credits])).toEqual([["A", 150], ["B", 50]]);
+    // Tokens recorded for AI calls do not count as credits.
+    await usage(a, "agent_step", 100_000, 0);
+    expect(await creditsUsed([a, b], since)).toBe(200);
   });
 });

@@ -11,11 +11,11 @@ export interface WorkspaceSettings {
   disabledTools: string[];
   maxParallelSteps: number;
   models: { primary?: string; fallback?: string; fast?: string; advanced?: string };
-  dailyTokenLimit: number;
+  dailyCreditLimit: number;
   budgets: {
-    monthlyTokenLimit: number; alertAtPct: number; timezone: string;
-    departments: Record<string, { dailyTokens?: number; monthlyTokens?: number }>;
-    agents: Record<string, { dailyTokens?: number; monthlyTokens?: number }>;
+    monthlyCreditLimit: number; alertAtPct: number; timezone: string;
+    departments: Record<string, { dailyCredits?: number; monthlyCredits?: number }>;
+    agents: Record<string, { dailyCredits?: number; monthlyCredits?: number }>;
   };
   autoApproveAgentMemories: boolean;
   ai: AiPolicy;

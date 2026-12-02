@@ -37,7 +37,7 @@ export const GET = workspaceRoute(async ({ req, workspaceId }) => {
     ai: { mode: isMockMode() ? "mock" : "live", ...models, providers, policy: settings.ai },
     queue,
     recentServerErrors: errors,
-    // Provider prices are platform-internal: customers see calls, failures, latency and tokens only.
-    reliability: { ...reliability, providers: reliability.providers.map((p) => { const { costUsd, ...rest } = p; void costUsd; return rest; }) },
+    // AI call counts, tokens and provider prices are platform-internal (admin panel); customers see outcomes only.
+    reliability: { windowHours: reliability.windowHours, approvals: reliability.approvals, executions: reliability.executions, steps: reliability.steps, workerRecoveries: reliability.workerRecoveries },
   };
 }, { minRole: "admin" });

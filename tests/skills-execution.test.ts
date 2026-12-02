@@ -94,7 +94,7 @@ describe("single runs: telemetry, retry, timeout, failure", () => {
     expect(new Set(runs.map((r) => r.runId)).size).toBe(6);
     const m = await skillMetrics(ws.workspaceId, key);
     expect(m).toMatchObject({ runs: 6, succeeded: 6, successRate: 100, retries: 0 });
-    expect(m.inputTokens).toBe(runs.reduce((s, r) => s + r.usage.inputTokens, 0));
+    expect(JSON.stringify(m)).not.toMatch(/token|usd|cost/i); // usage figures are not shown to customers
   });
 });
 

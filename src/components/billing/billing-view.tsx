@@ -2,20 +2,19 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, CalendarClock, Check, Coins, CreditCard, Hash, Info, Lock, PackagePlus, Sparkles, Wallet as WalletIcon } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, CalendarClock, Check, Coins, CreditCard, Info, Lock, PackagePlus, Sparkles, Wallet as WalletIcon } from "lucide-react";
 import { useApp } from "@/components/providers";
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, ErrorState, PageHeader, Skeleton, Table, Tabs, Td, Th, cx } from "@/components/ui";
-import { BreakdownBar } from "@/components/analytics/charts";
+import { BarChart, BreakdownBar, type BarDatum } from "@/components/analytics/charts";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useBillingFormat } from "./format";
 import { RequestDialog, type RequestTarget } from "./request-dialog";
-import { CATEGORY_COLOR, WALLET_COLOR, WALLETS, type BillingData, type BillingRequest, type Plan } from "./types";
+import { WALLET_COLOR, WALLETS, type BillingData, type BillingRequest, type Plan } from "./types";
 
 const STATUS_TONE: Record<string, "success" | "info" | "warning" | "danger" | "neutral"> = {
   active: "success", trialing: "info", past_due: "warning", cancelled: "danger",
 };
-const CATEGORY_ORDER = ["agent_work", "coordination", "skills", "knowledge", "research", "meetings", "other"];
 
 /** The account's Billing page: plan, credits, token usage, plans and top-ups, history and requests. */
 export function BillingView() {
@@ -188,48 +187,69 @@ function CreditsCard({ data }: { data: BillingData }) {
   );
 }
 
-// ───────────────────────── Token usage ─────────────────────────
+// ───────────────────────── Credit usage ─────────────────────────
 
+/** Credits used in the current billing cycle (or the last 30 days): total, pace, per day and, for organizations, per workspace. */
 function UsageCard({ data }: { data: BillingData }) {
   const { t } = useApp();
   const f = useBillingFormat();
   const u = data.usage;
-  const change = u.previous && u.previous.totalTokens ? (u.totals.totalTokens - u.previous.totalTokens) / u.previous.totalTokens : null;
-  const segments = [...u.byCategory].sort((a, b) => CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category))
-    .map((c) => ({ key: c.category, label: t(`usage.category.${c.category}`), value: c.tokens, color: CATEGORY_COLOR[c.category] ?? "var(--text-3)" }));
+  const change = u.previous ? (u.used - u.previous) / u.previous : null;
+  const days = useMemo(() => {
+    const by = new Map(u.daily.map((d) => [d.day, d.credits]));
+    const out: BarDatum[] = [];
+    const start = new Date(u.since);
+    const end = new Date(Math.min(Date.now(), u.until ? new Date(u.until).getTime() : Date.now()));
+    for (let d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate())); d <= end; d = new Date(d.getTime() + 86_400_000)) {
+      const key = d.toISOString().slice(0, 10);
+      const v = by.get(key) ?? 0;
+      out.push({ key, label: f.day(key), value: v, display: f.num(v) });
+    }
+    return out.slice(-62);
+  }, [u, f]);
+  const max = Math.max(0, ...days.map((d) => d.value));
   return (
     <Card data-testid="usage-card">
-      <CardHeader title={<span className="inline-flex items-center gap-2"><Hash className="size-4 text-fg-3" aria-hidden />{t("billing.usage.title")}</span>}
+      <CardHeader title={<span className="inline-flex items-center gap-2"><Coins className="size-4 text-fg-3" aria-hidden />{t("billing.usage.title")}</span>}
         description={data.subscription ? t("billing.usage.period", { from: f.day(u.since), to: f.day(u.until) }) : t("billing.usage.last30")}
         actions={<Link href="/analytics" className="text-[13px] font-medium text-accent hover:underline">{t("billing.usage.details")}</Link>} />
-      <div className="grid gap-6 px-5 pb-5 lg:grid-cols-[1fr_1.4fr]">
-        <div className="grid grid-cols-2 gap-3">
-          <UsageStat label={t("billing.usage.total")} value={f.tokens(u.totals.totalTokens)} exact={f.num(u.totals.totalTokens)}
-            extra={change !== null ? (
+      <div className="grid gap-6 px-5 pb-5 lg:grid-cols-[1fr_1.6fr]">
+        <div className="grid grid-cols-2 content-start gap-3">
+          <UsageStat label={t("billing.usage.used")} value={f.num(u.used)}
+            extra={change !== null && Number.isFinite(change) ? (
               <span className={cx("inline-flex items-center gap-0.5 text-[12px] font-medium", change > 0 ? "text-warning" : "text-success")}>
                 {change > 0 ? <ArrowUpRight className="size-3.5" aria-hidden /> : <ArrowDownRight className="size-3.5" aria-hidden />}
                 {t("billing.usage.vsPrevious", { pct: Math.abs(Math.round(change * 100)) })}
               </span>
             ) : undefined} />
-          <UsageStat label={t("billing.usage.calls")} value={f.num(u.totals.calls)} />
-          <UsageStat label={t("billing.usage.input")} value={f.tokens(u.totals.inputTokens)} exact={f.num(u.totals.inputTokens)} />
-          <UsageStat label={t("billing.usage.output")} value={f.tokens(u.totals.outputTokens)} exact={f.num(u.totals.outputTokens)} />
+          <UsageStat label={t("billing.usage.perDay")} value={f.num(u.avgPerDay)} />
+          <div className="col-span-2 rounded-xl border border-border px-3 py-2.5 text-[13px] text-fg-2" data-testid="credit-runway">
+            {u.daysOfCreditLeft === null ? t("billing.usage.noPace") : t("billing.usage.runway", { n: f.num(u.daysOfCreditLeft) })}
+          </div>
         </div>
-        <div>
-          <p className="mb-2 text-[13px] font-medium text-fg-2">{t("billing.usage.where")}</p>
-          <BreakdownBar title={t("billing.usage.where")} segments={segments} format={f.tokens} emptyLabel={t("billing.usage.none")} />
+        <div className="min-w-0">
+          <BarChart data={days} title={t("billing.usage.daily")} maxLabel={f.num(max)} height={150} emptyLabel={t("billing.usage.none")} />
         </div>
       </div>
+      {u.byWorkspace.length > 1 && (
+        <div className="border-t border-border px-5 py-4">
+          <p className="mb-2 text-[13px] font-medium text-fg-2">{t("billing.usage.byWorkspace")}</p>
+          <BreakdownBar title={t("billing.usage.byWorkspace")} format={f.num} emptyLabel={t("billing.usage.none")}
+            segments={u.byWorkspace.map((w, i) => ({ key: w.id, label: w.name, value: w.credits, color: WORKSPACE_COLORS[i % WORKSPACE_COLORS.length] }))} />
+        </div>
+      )}
       <p className="border-t border-border px-5 py-3 text-[12px] text-fg-3">{t("billing.usage.note")}</p>
     </Card>
   );
 }
 
-function UsageStat({ label, value, exact, extra }: { label: string; value: string; exact?: string; extra?: React.ReactNode }) {
+const WORKSPACE_COLORS = ["var(--accent)", "#10b981", "#f59e0b", "#8b5cf6", "#0ea5e9", "#ec4899", "#64748b"];
+
+function UsageStat({ label, value, extra }: { label: string; value: string; extra?: React.ReactNode }) {
   return (
     <div className="rounded-xl bg-surface-2 px-3 py-2.5">
       <p className="text-[12px] text-fg-3">{label}</p>
-      <p className="mt-0.5 text-xl font-semibold tabular-nums text-fg" title={exact} dir="ltr">{value}</p>
+      <p className="mt-0.5 text-xl font-semibold tabular-nums text-fg" dir="ltr">{value}</p>
       {extra}
     </div>
   );

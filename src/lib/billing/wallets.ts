@@ -215,14 +215,23 @@ export async function debitInTx(c: Queryable, d: DebitInput): Promise<DebitResul
   return { operationId, duplicate: false, parts, balanceAfter: balance };
 }
 
+/** Where consumed credits were used. Stored on each ledger entry; customer usage views and credit budgets read it. */
+export interface UsageAttribution { workspaceId: string; agentSlug?: string | null; taskId?: string | null }
+
 /**
  * Spends credits for usage (the entry point the execution engine will use). Concurrency-safe and idempotent with a key.
+ * `usage` attributes the spend to a workspace (and agent / task) so customers see credits used per workspace, agent and
+ * task, and credit budgets can be enforced at those levels.
  */
-export async function consumeCredits(p: { accountId: string; amount: number; refType: string; refId: string; idempotencyKey: string; actorLabel?: string; metadata?: Record<string, unknown> }): Promise<DebitResult> {
+export async function consumeCredits(p: {
+  accountId: string; amount: number; refType: string; refId: string; idempotencyKey: string; actorLabel?: string;
+  usage?: UsageAttribution; metadata?: Record<string, unknown>;
+}): Promise<DebitResult> {
+  const attribution = p.usage ? { workspaceId: p.usage.workspaceId, agentSlug: p.usage.agentSlug ?? null, taskId: p.usage.taskId ?? null } : {};
   return transaction(async (c) => {
     await lockAccount(c, p.accountId);
     return debitInTx(c, { accountId: p.accountId, amount: p.amount, entryType: "consume", refType: p.refType, refId: p.refId,
-      idempotencyKey: p.idempotencyKey, actorLabel: p.actorLabel ?? "system", metadata: p.metadata });
+      idempotencyKey: p.idempotencyKey, actorLabel: p.actorLabel ?? "system", metadata: { ...(p.metadata ?? {}), ...attribution } });
   });
 }
 
