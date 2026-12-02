@@ -33,6 +33,9 @@ export function FactoryTab({ onNavigate }: { onNavigate: (tab: SkillTab) => void
   const [file, setFile] = useState<File | null>(null);
   const [asNewVersionOf, setAsNewVersionOf] = useState("");
   const [allowSimilar, setAllowSimilar] = useState(false);
+  const [bundle, setBundle] = useState(false);
+  const [bundleLicense, setBundleLicense] = useState("");
+  const [bundleResult, setBundleResult] = useState<BundleResult | null>(null);
   const [importDomain, setImportDomain] = useState("");
   const [importReason, setImportReason] = useState("");
   const [importBusy, setImportBusy] = useState(false);
@@ -62,12 +65,22 @@ export function FactoryTab({ onNavigate }: { onNavigate: (tab: SkillTab) => void
   const [analyzeMsg, setAnalyzeMsg] = useState<{ tone: "success" | "danger" | "info"; text: string } | null>(null);
 
   const doImport = async (e: React.FormEvent) => {
-    e.preventDefault(); setImportErr(null); setImportResult(null);
+    e.preventDefault(); setImportErr(null); setImportResult(null); setBundleResult(null);
     if (!file) { setImportErr(t("adm.sk.fac.chooseFile")); return; }
     if (file.size > MAX_IMPORT_BYTES) { setImportErr(t("adm.sk.fac.tooLarge")); return; }
     setImportBusy(true);
     try {
       const base64 = await readFileBase64(file);
+      if (bundle) {
+        const r = await api<BundleResult>("/api/admin/skills/import-bundle", { body: {
+          filename: file.name, base64, reason: importReason.trim(), ...(allowSimilar ? { allowSimilar: true } : {}),
+          ...(bundleLicense.trim().length >= 3 ? { license: bundleLicense.trim() } : {}),
+        } });
+        setBundleResult(r);
+        setFile(null); if (fileRef.current) fileRef.current.value = ""; setImportReason("");
+        await reload();
+        return;
+      }
       const r = await api<IntakeResult>("/api/admin/skills/import", { body: {
         filename: file.name, base64, reason: importReason.trim(), ...(asNewVersionOf.trim() ? { asNewVersionOf: asNewVersionOf.trim() } : {}),
         ...(allowSimilar ? { allowSimilar: true } : {}), ...(importDomain ? { domainKey: importDomain } : {}),
@@ -129,6 +142,15 @@ export function FactoryTab({ onNavigate }: { onNavigate: (tab: SkillTab) => void
               </Field>
             </div>
             <div className="flex items-center justify-between gap-3 text-[13px] text-fg-2">
+              <span>{t("adm.sk.fac.bundle")}</span>
+              <Switch checked={bundle} onChange={(v) => { setBundle(v); setImportResult(null); setBundleResult(null); }} label={t("adm.sk.fac.bundle")} />
+            </div>
+            {bundle && (
+              <Field label={t("adm.sk.fac.bundleLicense")} hint={t("adm.sk.fac.bundleLicenseHint")}>
+                <Input value={bundleLicense} onChange={(e) => setBundleLicense(e.target.value)} maxLength={200} data-testid="bundle-license" />
+              </Field>
+            )}
+            <div className="flex items-center justify-between gap-3 text-[13px] text-fg-2">
               <span>{t("adm.sk.fac.allowSimilar")}</span>
               <Switch checked={allowSimilar} onChange={setAllowSimilar} label={t("adm.sk.fac.allowSimilar")} />
             </div>
@@ -136,6 +158,7 @@ export function FactoryTab({ onNavigate }: { onNavigate: (tab: SkillTab) => void
             {importErr && <Alert tone="danger">{importErr}</Alert>}
             <div className="flex justify-end"><Button type="submit" loading={importBusy} disabled={!file || importReason.trim().length < 3} icon={<FileUp className="size-4" />}>{t("adm.sk.fac.importBtn")}</Button></div>
             {importResult && <IntakeReportView result={importResult} />}
+            {bundleResult && <BundleResultView result={bundleResult} />}
           </form>
         </Card>
 
@@ -295,5 +318,35 @@ export function ImportsTable({ rows, onlyFlagged }: { rows: ImportRow[]; onlyFla
         </tr>
       ))}</tbody>
     </Table>
+  );
+}
+
+interface BundleItem { folder: string; status: "drafted" | "rejected" | "duplicate" | "failed"; key: string | null; version: number | null; findings: number; reason: string | null }
+interface BundleResult { total: number; drafted: number; rejected: number; duplicate: number; failed: number; items: BundleItem[] }
+const BUNDLE_TONE = { drafted: "success", duplicate: "warning", rejected: "danger", failed: "danger" } as const;
+
+/** Per-skill outcome of a bulk import: every skill is a draft for review, or says why it was not imported. */
+function BundleResultView({ result }: { result: BundleResult }) {
+  const { t } = useT();
+  return (
+    <div className="space-y-2" data-testid="bundle-result">
+      <Alert tone={result.drafted ? "success" : "warning"}>
+        {t("adm.sk.fac.bundleSummary", { total: result.total, drafted: result.drafted, duplicate: result.duplicate, rejected: result.rejected + result.failed })}
+      </Alert>
+      <div className="max-h-80 overflow-auto rounded-lg border border-border">
+        <Table>
+          <thead><tr><Th>{t("adm.sk.fac.bundleSkill")}</Th><Th>{t("adm.sk.fac.bundleStatus")}</Th><Th>{t("adm.sk.fac.bundleDetail")}</Th></tr></thead>
+          <tbody>
+            {result.items.map((i) => (
+              <tr key={i.folder} data-testid="bundle-item" data-status={i.status}>
+                <Td>{i.status === "drafted" && i.key ? <Link href={`/admin-panel/skills/${i.key}`} className="text-accent hover:underline"><Mono>{i.key}</Mono></Link> : <Mono>{i.key ?? i.folder}</Mono>}</Td>
+                <Td><Badge tone={BUNDLE_TONE[i.status]}>{t(`adm.sk.fac.bundle.${i.status}`)}</Badge></Td>
+                <Td className="text-[12.5px] text-fg-2">{i.reason ?? (i.findings ? t("adm.sk.fac.bundleFindings", { n: i.findings }) : "—")}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </div>
+    </div>
   );
 }

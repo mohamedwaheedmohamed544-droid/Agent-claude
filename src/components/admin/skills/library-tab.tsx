@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { Plus, Rocket, Search } from "lucide-react";
 import { useT } from "@/components/providers";
 import { Badge, Button, Card, Dialog, EmptyState, ErrorState, Input, Select, Skeleton, Table, Td, Th } from "@/components/ui";
 import { api } from "@/lib/client/api";
 import { useApi } from "@/lib/client/hooks";
 import { useDate } from "../audit-table";
+import { ReleaseDialog } from "./release-dialog";
 import { SkillForm } from "./skill-form";
 import { DomainOptions, EnabledBadge, LIFECYCLES, Mono, Pager, StageBadge, pct, useDomains, useNum, useSkillName, type SkillMeta, type Usage } from "./shared";
 
@@ -33,6 +34,8 @@ export function LibraryTab() {
   const [sort, setSort] = useState("updated:desc");
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [release, setRelease] = useState<null | "selected" | "matching">(null);
   useEffect(() => { const id = setTimeout(() => { setQ(input.trim()); setPage(1); }, 300); return () => clearTimeout(id); }, [input]);
 
   const [sortCol, order] = sort.split(":");
@@ -46,7 +49,23 @@ export function LibraryTab() {
   // Performance hints: one aggregate call for the whole page (30 days, all workspaces).
   const { data: analytics } = useApi<{ perSkill: Usage[] }>("/api/admin/skills/analytics?days=30");
   const usage = useMemo(() => new Map((analytics?.perSkill ?? []).map((u) => [u.key, u])), [analytics]);
-  const filter = <T,>(setter: (v: T) => void) => (v: T) => { setter(v); setPage(1); };
+  const filter = <T,>(setter: (v: T) => void) => (v: T) => { setter(v); setPage(1); setSelected(new Set()); };
+  // Only the owner's own global, non-built-in skills can be released in bulk.
+  const releasable = (s: SkillMeta) => !s.workspaceId && !s.builtin;
+  const pageKeys = (data?.items ?? []).filter(releasable).map((s) => s.key);
+  const allOnPage = pageKeys.length > 0 && pageKeys.every((k) => selected.has(k));
+  const toggle = (key: string) => setSelected((cur) => { const n = new Set(cur); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  /** Every releasable skill matching the current filters (all pages). */
+  const matchingKeys = async () => {
+    const keys: string[] = [];
+    for (let pg = 1; pg <= 50; pg++) {
+      const q2 = new URLSearchParams(qs); q2.set("scope", "global"); q2.set("page", String(pg)); q2.set("pageSize", "100");
+      const r = await api<LibraryPage>(`/api/admin/skills?${q2}`);
+      keys.push(...r.items.filter(releasable).map((s) => s.key));
+      if (pg * r.pageSize >= r.total) break;
+    }
+    return keys;
+  };
 
   return (
     <div className="space-y-4" data-testid="skills-library">
@@ -55,6 +74,12 @@ export function LibraryTab() {
           <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-fg-3" aria-hidden />
           <Input className="ps-9" aria-label={t("adm.sk.lib.search")} placeholder={t("adm.sk.lib.search")} value={input} onChange={(e) => setInput(e.target.value)} />
         </div>
+        {scope === "global" && selected.size > 0 && (
+          <Button variant="secondary" icon={<Rocket className="size-4" />} onClick={() => setRelease("selected")} data-testid="release-selected">{t("adm.sk.rel.selected", { n: selected.size })}</Button>
+        )}
+        {scope === "global" && (lifecycle === "draft" || lifecycle === "review" || lifecycle === "approved") && (data?.total ?? 0) > 0 && (
+          <Button variant="secondary" icon={<Rocket className="size-4" />} onClick={() => setRelease("matching")} data-testid="release-matching">{t("adm.sk.rel.matching", { n: data!.total })}</Button>
+        )}
         <Button icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>{t("adm.sk.lib.new")}</Button>
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -92,6 +117,8 @@ export function LibraryTab() {
           ) : (
             <Table>
               <thead><tr>
+                {scope === "global" && <Th className="w-8"><input type="checkbox" aria-label={t("adm.sk.rel.selectPage")} checked={allOnPage} disabled={!pageKeys.length}
+                  onChange={() => setSelected((cur) => { const n = new Set(cur); for (const k of pageKeys) { if (allOnPage) n.delete(k); else n.add(k); } return n; })} data-testid="select-page" /></Th>}
                 <Th>{t("adm.sk.col.skill")}</Th><Th>{t("adm.sk.col.domain")}</Th><Th>{t("adm.sk.col.stage")}</Th><Th>{t("adm.sk.col.version")}</Th>
                 <Th>{t("adm.sk.col.status")}</Th><Th>{t("adm.sk.col.perf30")}</Th><Th>{t("adm.sk.col.updated")}</Th>
               </tr></thead>
@@ -100,6 +127,7 @@ export function LibraryTab() {
                 const href = `/admin-panel/skills/${s.key}${s.workspaceId ? `?workspace=${s.workspaceId}` : ""}`;
                 return (
                   <tr key={s.id} data-testid="library-row" data-key={s.key}>
+                    {scope === "global" && <Td className="w-8">{releasable(s) && <input type="checkbox" aria-label={t("adm.sk.rel.selectOne", { key: s.key })} checked={selected.has(s.key)} onChange={() => toggle(s.key)} />}</Td>}
                     <Td className="min-w-[14rem]">
                       <Link href={href} className="font-medium text-fg hover:text-accent hover:underline"><bdi>{nameOf(s)}</bdi></Link>
                       <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
@@ -127,6 +155,10 @@ export function LibraryTab() {
         </Card>
       )}
       {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />}
+
+      <ReleaseDialog open={release !== null} count={release === "matching" ? data?.total ?? 0 : selected.size}
+        loadKeys={async () => (release === "matching" ? matchingKeys() : [...selected])}
+        onClose={() => setRelease(null)} onDone={() => { setSelected(new Set()); reload(); }} />
 
       <Dialog open={creating} onClose={() => setCreating(false)} title={t("adm.sk.lib.newTitle")} description={t("adm.sk.lib.newDesc")} size="xl">
         <SkillForm mode="create" onCancel={() => setCreating(false)} onSubmit={async (v) => {

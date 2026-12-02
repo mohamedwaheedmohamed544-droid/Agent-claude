@@ -28,7 +28,10 @@ export async function skillsOverview() {
   };
 }
 
-/** Performance per skill over a window (aggregated across workspaces; tests excluded). */
+/**
+ * Performance per GLOBAL skill over a window (aggregated across workspaces; tests excluded). Workspace skills may share
+ * a key across workspaces, so they are summarised as one total instead of being pooled under a key.
+ */
 export async function skillsAnalytics(days = 30) {
   const d = Math.min(365, Math.max(1, Math.floor(days)));
   const perSkill = await query<{ key: string; runs: number; succeeded: number; failed: number; invalid: number; blocked: number; retries: number;
@@ -38,12 +41,15 @@ export async function skillsAnalytics(days = 30) {
             round(avg(duration_ms) FILTER (WHERE status IN ('succeeded','invalid','failed')))::int AS "avgMs",
             COALESCE(sum(input_tokens),0)::int AS "inputTokens", COALESCE(sum(output_tokens),0)::int AS "outputTokens", COALESCE(sum(cost_usd),0)::float AS "costUsd",
             count(DISTINCT workspace_id)::int AS workspaces, count(DISTINCT agent_slug)::int AS agents
-       FROM skill_runs WHERE NOT is_test AND status NOT IN ('skipped','cancelled') AND created_at > now() - ($1 || ' days')::interval
+       FROM skill_runs WHERE NOT is_test AND status NOT IN ('skipped','cancelled') AND created_at > now() - ($1 || ' days')::interval AND skill_key IN (SELECT key FROM skills WHERE workspace_id IS NULL)
       GROUP BY skill_key ORDER BY runs DESC LIMIT 500`, [String(d)]);
   const failures = await query<{ key: string; errorKind: string; n: number }>(
     `SELECT skill_key AS key, COALESCE(error_kind, status) AS "errorKind", count(*)::int AS n FROM skill_runs
-      WHERE NOT is_test AND status IN ('failed','invalid','blocked') AND created_at > now() - ($1 || ' days')::interval
+      WHERE NOT is_test AND status IN ('failed','invalid','blocked') AND created_at > now() - ($1 || ' days')::interval AND skill_key IN (SELECT key FROM skills WHERE workspace_id IS NULL)
       GROUP BY 1, 2 ORDER BY n DESC LIMIT 100`, [String(d)]);
+  const workspaceSkills = await queryOne<{ runs: number; workspaces: number; costUsd: number }>(
+    `SELECT count(*)::int AS runs, count(DISTINCT workspace_id)::int AS workspaces, COALESCE(sum(cost_usd),0)::float AS "costUsd" FROM skill_runs
+      WHERE NOT is_test AND status NOT IN ('skipped','cancelled') AND created_at > now() - ($1 || ' days')::interval AND skill_key NOT IN (SELECT key FROM skills WHERE workspace_id IS NULL)`, [String(d)]);
   const daily = await query<{ day: string; runs: number; costUsd: number }>(
     `SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day, count(*)::int AS runs, COALESCE(sum(cost_usd),0)::float AS "costUsd"
        FROM skill_runs WHERE NOT is_test AND created_at > now() - ($1 || ' days')::interval GROUP BY 1 ORDER BY 1`, [String(d)]);
@@ -59,7 +65,7 @@ export async function skillsAnalytics(days = 30) {
             COALESCE(sum(usd_saved) FILTER (WHERE purpose LIKE 'skill:%'),0)::float AS "tierUsd",
             count(*) FILTER (WHERE purpose LIKE 'skill:%' AND kind='downgrade')::int AS downgrades
        FROM optimizer_events WHERE created_at > now() - ($1 || ' days')::interval`, [String(d)]);
-  return { days: d, savings, perSkill: perSkill.map((s) => ({ ...s, successRate: s.succeeded + s.failed + s.invalid ? Math.round((s.succeeded / (s.succeeded + s.failed + s.invalid)) * 1000) / 10 : null })), failures, daily, gaps, factory };
+  return { days: d, savings, perSkill: perSkill.map((s) => ({ ...s, successRate: s.succeeded + s.failed + s.invalid ? Math.round((s.succeeded / (s.succeeded + s.failed + s.invalid)) * 1000) / 10 : null })), failures, workspaceSkills, daily, gaps, factory };
 }
 
 /** Dependency graph of the global library with the state of each prerequisite. */

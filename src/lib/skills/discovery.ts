@@ -337,6 +337,7 @@ export async function discoverSkills(p: {
   }
 
   const ranked: DiscoveredSkill[] = [];
+  const signalMap = await performanceSignals();
   const discoveryOn = true; // discoverSkills returned early above when discovery is off
   for (const r of byKey.values()) {
     if (exclude.has(r.key)) continue;
@@ -351,7 +352,8 @@ export async function discoverSkills(p: {
     if (assigned.has(r.key)) score += 0.05;
     // Learning signal (bounded ±0.05, only with enough evidence): proven skills rank a little higher, weak or rarely
     // chosen ones a little lower. It re-orders candidates; it never changes a skill or bypasses any check.
-    score += (await performanceSignals()).get(r.key) ?? 0;
+    // Signals are aggregated across workspaces, so they apply to GLOBAL skills only (never to a workspace's own skill).
+    if (r.workspace_id === null) score += signalMap.get(r.key) ?? 0;
     if (rule.required) score = Math.max(score, settings.autoSelect);
     score = Math.round(Math.min(1, score) * 1000) / 1000;
     ranked.push({ key: r.key, name: r.name, nameAr: r.name_ar, summary: r.summary, domainPath: r.domain_id ? domainPaths.get(r.domain_id) ?? [] : [],
