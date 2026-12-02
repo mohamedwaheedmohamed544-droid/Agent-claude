@@ -8,6 +8,7 @@ import { useApi } from "@/lib/client/hooks";
 import { useDate } from "./audit-table";
 import { useMoney, type Usage } from "./customers-view";
 import { AccountStatusCard, type AccountInfo } from "./account-status-card";
+import { CustomerBillingCard } from "./billing/customer-billing-card";
 
 interface Detail {
   kind: "organization" | "workspace"; id: string; name: string; createdAt: string; owner: { name: string; email: string } | null;
@@ -43,6 +44,7 @@ export function CustomerDetailView({ kind, id, canManageAccount = false }: { kin
       </>} />
       <p className="text-[12.5px] text-fg-3">{t("adm.cust.viewNote")}</p>
       <AccountStatusCard kind={data.kind} id={data.id} account={data.account} canManage={canManageAccount} onChanged={reload} />
+      {canManageAccount && <CustomerBillingCard kind={data.kind} id={data.id} />}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="customer-stats">
         <Stat label={t("adm.cust.workspaces")} value={data.workspaces} />
         <Stat label={t("adm.cust.members")} value={data.members} />

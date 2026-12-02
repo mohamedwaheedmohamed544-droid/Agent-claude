@@ -18,11 +18,12 @@ import { workflows } from "./messages/workflows";
 import { skills } from "./messages/skills";
 import { admin } from "./messages/admin";
 import { adminSkills } from "./messages/admin-skills";
+import { adminBilling } from "./messages/admin-billing";
 
 export type Locale = "en" | "ar";
 export const LOCALES: Locale[] = ["en", "ar"];
 
-const NAMESPACES = [common, dashboard, chat, agents, tasks, approvals, knowledge, files, integrations, memory, activity, analytics, settings, office, onboarding, schedules, workflows, skills, admin, adminSkills];
+const NAMESPACES = [common, dashboard, chat, agents, tasks, approvals, knowledge, files, integrations, memory, activity, analytics, settings, office, onboarding, schedules, workflows, skills, admin, adminSkills, adminBilling];
 
 const DICTS: Record<Locale, Record<string, string>> = {
   en: Object.assign({}, ...NAMESPACES.map((n) => n.en)),
