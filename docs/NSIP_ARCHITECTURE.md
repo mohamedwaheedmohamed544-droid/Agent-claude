@@ -784,3 +784,65 @@ All findings in the Skills scope are fixed and verified. **P-7** (retention for 
 - Full unit suite: 533/533 **three runs in a row**.
 - Production build: passes.
 - **End-to-end suite (all projects, fresh database):** 71 passed.
+
+### Phase 8: Token Intelligence and learning integration (branch `feature/skills-token-intelligence`)
+
+This phase integrates with the **existing runtime optimizer** (tier policy, savings ledger) rather than building a second engine.
+
+**Implemented**
+- **Migration `038_skill_tokens.sql`** (additive, manual rollback in its header):
+  - `skill_runs.start_tier`, backfilled.
+  - `skill_step_usage.loaded_tokens`.
+  - `platform_skill_settings.context_budget_tokens` (default 6000, range 1000–30000).
+- **Provider-aware prompt caching:**
+  - `ChatRequest.systemStableChars` marks the stable prefix of the system prompt.
+  - The Anthropic adapter sends it as a cached block, followed by an uncached block for the per-step part (date, skill index, memory, document excerpts).
+  - The agent runner passes the compiled agent prompt as the prefix. Previously any per-step change invalidated the whole cached system prompt.
+  - Other providers receive the same text unchanged.
+- **Per-skill tier learning:**
+  - Skill runs no longer always start at `standard`. `chooseSkillTier` feeds the optimizer's own `decideTier` with this skill's first-attempt outcomes by start tier, aggregated across workspaces (counts only, last 90 days), and respects each workspace's optimizer mode (`auto` / `observe` / `off`).
+  - A cheaper tier is used only once its Wilson lower bound meets the configured tier's success rate within 0.05, after at least 8 samples. Until then the cheaper tier is explored deterministically about 15% of the time.
+  - A contract failure still escalates one tier.
+  - Downgrades and explorations are written to `optimizer_events` (purpose `skill:<key>`), with the estimated saving per run.
+- **Per-step context budget:**
+  - `load_skill` checks how much skill content the step has already loaded.
+  - It shortens a load that would exceed the budget: it keeps the method's core and drops examples and resource lists.
+  - Once less than 200 tokens remain, it refuses further loads ("continue with the skills already loaded").
+  - Every load is accounted per skill (`loaded_tokens`).
+- **Definition cache:**
+  - Released versions are cached in memory, keyed by version id *and* content hash, so a built-in updated by a release is never served stale.
+  - Drafts are always read fresh.
+  - Activation still verifies integrity against the database.
+- **Savings ledger:** each step's compact skill index is compared with inlining the offered skills' full methods, and the difference is recorded as `compaction` / `skill_index` in `optimizer_events`. The Analytics tab shows tokens saved by the index and dollars saved by learned tiers.
+- **Learning signal in discovery (bounded):**
+  - From aggregated performance: quality, customer ratings, and how often a skill is chosen when offered. Each needs Phase 7's minimum samples.
+  - It changes a skill's ranking score by at most ±0.05. It only re-orders candidates and never bypasses authorization, equipment checks or thresholds.
+  - Cached for 10 minutes.
+- **Admin:**
+  - Configuration: a "Skill context budget per step" field.
+  - Intelligence: a "Tokens per load" column.
+  - Analytics: a savings line.
+  - English and Arabic.
+
+**What "Token Intelligence" covers now**
+- Metadata (L1) without full instructions; full definitions (L2) and resources (L3) on demand.
+- Unchanged definitions are not re-processed (definition cache, and a cached stable prompt prefix).
+- Context consumption is estimated and budgeted per step.
+- Token use and cost are tracked per skill and per run.
+- Discovery makes no model call (one optional embedding).
+
+**Tests**
+- New `tests/skills-tokens.test.ts` has 7 tests. It covers:
+  - the cached prefix split;
+  - tier learning: needs statistical confidence, moves to `fast` once proven, records the downgrade saving, a real run records `start_tier=fast`, stays at `standard` when `fast` is worse, and respects optimizer mode `off`;
+  - the context budget: shortens, accounts and finally refuses;
+  - the definition cache: released versions hit, drafts never cache, a release-updated built-in is refetched;
+  - index savings recorded in the ledger and reported;
+  - the ranking signal: +0.05 for proven skills, −0.05 for weak ones, −0.03 for rarely chosen ones, always bounded.
+- `tests/claude-provider.test.ts` gains a case showing the real request carries two system blocks with `cache_control` on the stable prefix only.
+- Two execution tests now pin their start tier explicitly, because tier learning explores by design.
+- Full unit suite: 541/541 **three runs in a row**.
+- Migrations on an empty DB applied twice: 40, then 0.
+- `next build` passes.
+
+**Migration numbering:** this work now uses 035–038, so Super Admin migrations should start at **039**.
