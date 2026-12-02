@@ -158,6 +158,56 @@ function readBounded(e: JSZip.JSZipObject, max: number): Promise<Buffer> {
   });
 }
 
+/** Limits of a multi-skill bundle (bulk import). Each skill inside still gets the single-package limits. */
+export const BUNDLE_LIMITS = { maxSkills: 60, maxEntries: 3000, maxUncompressedBytes: 40 * 1024 * 1024 };
+
+/**
+ * A bundle .zip (one top-level folder per skill, each with SKILL.md or skill.json at its root) → one .zip per skill.
+ * Every entry is decompressed with the same bounded reader as single packages, against one budget for the whole
+ * bundle; the per-skill packages are then imported through the normal path (parse, screening, duplicates, draft).
+ */
+export async function splitSkillBundle(buf: Buffer): Promise<Array<{ folder: string; zip: Buffer }>> {
+  let zip: JSZip;
+  try { zip = await JSZip.loadAsync(buf); } catch { throw reject("The bundle is not a valid .zip file"); }
+  const entries = Object.values(zip.files).filter((e) => !e.dir && !/(^|\/)(__MACOSX|\.git|\.DS_Store)(\/|$)/.test(e.name));
+  if (entries.length > BUNDLE_LIMITS.maxEntries) throw reject(`The bundle has too many files (${entries.length}; limit ${BUNDLE_LIMITS.maxEntries})`);
+  // A single bundle may wrap its skill folders in one top-level folder (as zip tools often do).
+  const parts = entries.map((e) => e.name.split("/"));
+  const wrapper = parts.length && parts.every((p) => p.length >= 3 && p[0] === parts[0][0]) ? `${parts[0][0]}/` : "";
+  const folders = new Map<string, JSZip.JSZipObject[]>();
+  for (const e of entries) {
+    const rel = e.name.slice(wrapper.length);
+    const slash = rel.indexOf("/");
+    if (slash <= 0) continue; // loose files at the bundle root are ignored
+    const folder = rel.slice(0, slash);
+    folders.set(folder, [...(folders.get(folder) ?? []), e]);
+  }
+  const skills = [...folders.entries()].filter(([folder, es]) => es.some((e) => {
+    const rest = e.name.slice(wrapper.length + folder.length + 1).toLowerCase();
+    return rest === "skill.md" || rest === "skill.json";
+  }));
+  if (!skills.length) throw reject("The bundle must contain one folder per skill, each with SKILL.md or skill.json");
+  if (skills.length > BUNDLE_LIMITS.maxSkills) throw reject(`The bundle has too many skills (${skills.length}; limit ${BUNDLE_LIMITS.maxSkills}); split it into several files`);
+  let budget = BUNDLE_LIMITS.maxUncompressedBytes;
+  const out: Array<{ folder: string; zip: Buffer }> = [];
+  for (const [folder, es] of skills.sort(([a], [b]) => a.localeCompare(b))) {
+    const pkg = new JSZip();
+    for (const e of es) {
+      let bytes: Buffer;
+      try { bytes = await readBounded(e, Math.min(MAX_RESOURCE_BYTES * 2, budget)); }
+      catch (err) {
+        if (!(err instanceof ZipLimit)) throw reject("The bundle could not be decompressed");
+        if (budget <= MAX_RESOURCE_BYTES * 2) throw reject("The bundle expands to an unsafe size");
+        continue; // one oversized file: left out here; the skill's import reports what is missing
+      }
+      budget -= bytes.length;
+      pkg.file(e.name.slice(wrapper.length), bytes);
+    }
+    out.push({ folder, zip: await pkg.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }) });
+  }
+  return out;
+}
+
 /** A .zip package → draft. */
 export async function parseSkillPackage(buf: Buffer): Promise<ParsedSkill> {
   let zip: JSZip;
