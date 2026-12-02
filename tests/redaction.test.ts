@@ -38,6 +38,10 @@ describe("redactSecrets", () => {
       "Our API key rotation happens quarterly; contact security.",
       "Revenue grew 12% to SAR 4.2M in Q3.",
       "Call 0501234567 or email ops@example.com",
+      // Words that merely contain "sk-" are not keys (they used to be redacted and blocked skill imports).
+      "See references/task-router-and-templates.md for the prompts.",
+      "Follow the risk-management-framework in the appendix.",
+      "Book a desk-sharing-arrangement-for-the-team.",
     ]) {
       expect(redactSecrets(text)).toBe(text);
       expect(containsSecret(text)).toBe(false);
