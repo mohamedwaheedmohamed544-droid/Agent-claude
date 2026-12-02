@@ -12,6 +12,7 @@ import { enforceBudgets } from "../budgets";
 import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyFingerprint } from "../optimizer/cache";
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
+import { priceCall } from "../billing/pricing";
 import { providerTimeoutMs } from "./providers/types";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
@@ -130,18 +131,25 @@ const RECORD_ATTEMPTS = 3;
  * result is still returned (the provider has already done, and billed, the work).
  */
 async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
-  const cost = r.costUsd ?? estimateCostUsd(r.model, r.input, r.output, { read: r.cacheRead, write: r.cacheWrite, write1h: r.cacheWrite1h }, (r.searches ?? 0) * WEB_SEARCH_USD);
+  // Priced with the published rate card in force (nothing is charged yet: these figures feed the pricing preview).
+  // When a card covers the model its cost is authoritative; otherwise the estimate is kept and the call is 'unpriced'.
+  const pricing = await priceCall(r.provider, r.model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite,
+    cacheWrite1h: r.cacheWrite1h, searches: r.searches });
+  const cost = pricing.status === "priced" && pricing.costUsd !== null ? pricing.costUsd
+    : r.costUsd ?? estimateCostUsd(r.model, r.input, r.output, { read: r.cacheRead, write: r.cacheWrite, write1h: r.cacheWrite1h }, (r.searches ?? 0) * WEB_SEARCH_USD);
   const promptTokens = r.input + (r.cacheRead ?? 0) + (r.cacheWrite ?? 0);
   const params = [ctx.workspaceId, ctx.userId ?? null, ctx.taskId ?? null, ctx.agentSlug ?? null, r.model, ctx.purpose,
     promptTokens, r.output, cost, r.latencyMs, r.success, r.error ? redactSecrets(r.error).slice(0, 500) : null,
     r.provider, r.routeReason?.slice(0, 500) ?? null, r.fallbackFrom ?? null,
-    r.input, r.cacheRead ?? 0, r.cacheWrite ?? 0, r.cacheWrite1h ?? 0, r.searches ?? 0, r.reasoning ?? 0, r.requestId?.slice(0, 200) ?? null];
+    r.input, r.cacheRead ?? 0, r.cacheWrite ?? 0, r.cacheWrite1h ?? 0, r.searches ?? 0, r.reasoning ?? 0, r.requestId?.slice(0, 200) ?? null,
+    pricing.status, pricing.costSar, pricing.priceSar, pricing.versions];
   for (let attempt = 1; ; attempt++) {
     try {
       await query(
         `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error,
-           provider, route_reason, fallback_from, input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, search_requests, reasoning_tokens, provider_request_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, params);
+           provider, route_reason, fallback_from, input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, search_requests, reasoning_tokens, provider_request_id,
+           pricing_status, cost_sar, price_sar, pricing)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`, params);
       return cost;
     } catch (e) {
       if (attempt >= RECORD_ATTEMPTS) {

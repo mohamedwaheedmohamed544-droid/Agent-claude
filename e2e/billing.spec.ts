@@ -116,6 +116,11 @@ test("rate cards: review the seeded draft, publish it, and price a call in the c
   await expect(dialog.getByLabel("claude-opus-5-5* Input")).toHaveValue("4"); // seeded from the former estimate
   await dialog.getByLabel("claude-opus-5-5* Input").fill("4");
   await dialog.getByLabel("claude-opus-5-5* Output").fill("20");
+  // The end-to-end environment runs the deterministic "mock" model: price it like Opus so the preview has data.
+  await dialog.getByRole("button", { name: "Add model" }).click();
+  await dialog.getByLabel("Model (id or prefix*)").last().fill("mock");
+  await dialog.getByLabel("mock Input").fill("4");
+  await dialog.getByLabel("mock Output").fill("20");
   await dialog.getByLabel("Notes (e.g. source of the prices)").fill("Checked against the provider price list");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog.getByText("Draft saved.")).toBeVisible();
@@ -132,6 +137,23 @@ test("rate cards: review the seeded draft, publish it, and price a call in the c
   await calc.getByRole("button", { name: "Calculate" }).click();
   await expect(calc.getByTestId("quote-credits")).toHaveText("86");
   await snap(page, "rates-calculator");
+
+  // A customer uses AI: the calls are priced as they happen, the preview shows what they would be charged, nobody is charged.
+  const ctx = await page.context().browser()!.newContext({ baseURL: `http://localhost:${PORT}` });
+  const r = await ctx.request.post("/api/auth/signup", { data: { name: `Preview ${suffix}`, email: `prev-${suffix}@example.com`, password: PASSWORD } });
+  const ws = (await r.json()).workspaceId as string;
+  expect((await ctx.request.post("/api/chat", { headers: { origin: `http://localhost:${PORT}` }, data: { message: "Summarize our sales pipeline" } })).status()).toBeLessThan(300);
+  await ctx.close();
+  const priced = await sql("SELECT count(*)::int AS n FROM usage_records WHERE workspace_id=$1 AND pricing_status='priced'", [ws]);
+  expect(priced[0].n).toBeGreaterThan(0);
+  await page.getByRole("tab", { name: "Pricing preview" }).click();
+  const preview = page.getByTestId("billing-preview");
+  const row = preview.getByRole("row").filter({ has: page.locator(`a[href$="/workspace/${ws}"]`) });
+  await expect(row).toBeVisible();
+  expect(Number((await row.locator("td").nth(2).innerText()).replace(/,/g, ""))).toBeGreaterThan(0); // credits it would be charged
+  await expect(preview).toContainText("Nobody is charged yet");
+  await snap(page, "pricing-preview");
+  expect(await sql("SELECT 1 FROM credit_ledger_entries WHERE entry_type='consume'")).toHaveLength(0);
 
   const audit = await sql("SELECT action FROM platform_audit_log WHERE action LIKE 'billing.rate_card.%' ORDER BY id");
   expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["billing.rate_card.draft_saved", "billing.rate_card.published"]));
