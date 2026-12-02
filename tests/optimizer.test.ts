@@ -173,7 +173,8 @@ describe("Reusing identical decisions", () => {
     await getAgent(u.workspaceId, "analytics");
     const rep = await optimizerReport(u.workspaceId);
     expect(rep.mode).toBe("auto");
-    expect(rep.totals.tokensSaved).toBe(10_200);
+    expect(rep.totals.events).toBe(2);
+    expect(JSON.stringify(rep)).not.toMatch(/token|usd|cost/i); // customers see what was optimized, not tokens or prices
     expect(rep.savings.map((s) => s.kind)).toEqual(["cache_hit", "compaction"]);
     expect(rep.policy.find((p) => p.agent === "analytics")).toBeTruthy();
   });

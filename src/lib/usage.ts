@@ -1,57 +1,66 @@
 /**
- * Customer-facing AI usage, measured in tokens (input + output tokens processed by AI models).
+ * Customer-facing usage, in Nexus credits.
  *
- * Customers never see provider prices: usage is shown in tokens, and what they pay is shown in Nexus credits on the
- * Billing page. Every query here reads usage_records, the same records budgets and billing use.
+ * Customers see credits only: no tokens, no AI call counts, no provider prices (those stay in the admin panel). Credits
+ * used are the `consume` entries of the credit ledger; each carries the workspace, agent and task it was used for in its
+ * metadata (see consumeCredits). Until execution is metered in credits, these totals are zero.
  */
 import { query, queryOne } from "./db";
 
-/** What the tokens were used for, as customers understand it. */
-export const USAGE_CATEGORIES = ["agent_work", "coordination", "skills", "knowledge", "research", "meetings", "other"] as const;
-export type UsageCategory = (typeof USAGE_CATEGORIES)[number];
+const CONSUMED = `entry_type = 'consume'`;
 
-/** SQL CASE mapping usage_records.purpose to a category (kept in SQL so grouping happens in the database). */
-export const CATEGORY_SQL = `CASE
-  WHEN purpose IN ('agent_step', 'agent_step_final') THEN 'agent_work'
-  WHEN purpose IN ('planning', 'consolidation', 'condition', 'agent_draft') THEN 'coordination'
-  WHEN purpose LIKE 'skill:%' OR purpose IN ('skill_discovery', 'skill_index') THEN 'skills'
-  WHEN purpose IN ('embedding', 'memory_embedding', 'memory_retrieval', 'retrieval') THEN 'knowledge'
-  WHEN purpose = 'web_search' THEN 'research'
-  WHEN purpose LIKE 'meeting%' THEN 'meetings'
-  ELSE 'other' END`;
-
-export interface TokenTotals { inputTokens: number; outputTokens: number; totalTokens: number; calls: number }
-
-const totalsOf = (r: { input: string | null; output: string | null; calls: number } | null): TokenTotals => {
-  const inputTokens = Number(r?.input ?? 0);
-  const outputTokens = Number(r?.output ?? 0);
-  return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, calls: r?.calls ?? 0 };
-};
-
-/** Token totals for a set of workspaces since a moment (inclusive). */
-export async function tokenTotals(workspaceIds: string[], since: Date, until?: Date | null): Promise<TokenTotals> {
-  if (!workspaceIds.length) return totalsOf(null);
-  return totalsOf(await queryOne<{ input: string; output: string; calls: number }>(
-    `SELECT COALESCE(sum(prompt_tokens),0)::bigint AS input, COALESCE(sum(completion_tokens),0)::bigint AS output, count(*)::int AS calls
-       FROM usage_records WHERE workspace_id = ANY($1::uuid[]) AND created_at >= $2 AND ($3::timestamptz IS NULL OR created_at < $3)`,
-    [workspaceIds, since, until ?? null]));
+/** Credits used by the given workspaces in [since, until). */
+export async function creditsUsed(workspaceIds: string[], since: Date, until?: Date | null): Promise<number> {
+  if (!workspaceIds.length) return 0;
+  const r = await queryOne<{ n: string | null }>(
+    `SELECT -COALESCE(sum(amount),0)::bigint AS n FROM credit_ledger_entries
+      WHERE ${CONSUMED} AND metadata->>'workspaceId' = ANY($1::text[]) AND created_at >= $2 AND ($3::timestamptz IS NULL OR created_at < $3)`,
+    [workspaceIds, since, until ?? null]);
+  return Number(r?.n ?? 0);
 }
 
-/** Tokens per category (largest first) for a set of workspaces since a moment. */
-export async function tokensByCategory(workspaceIds: string[], since: Date): Promise<Array<{ category: UsageCategory; tokens: number; calls: number }>> {
+/** Credits used per UTC day. */
+export async function creditsByDay(workspaceIds: string[], since: Date): Promise<Array<{ day: string; credits: number }>> {
   if (!workspaceIds.length) return [];
-  const rows = await query<{ category: UsageCategory; tokens: string; calls: number }>(
-    `SELECT ${CATEGORY_SQL} AS category, COALESCE(sum(prompt_tokens + completion_tokens),0)::bigint AS tokens, count(*)::int AS calls
-       FROM usage_records WHERE workspace_id = ANY($1::uuid[]) AND created_at >= $2 GROUP BY 1 ORDER BY 2 DESC`, [workspaceIds, since]);
-  return rows.map((r) => ({ category: r.category, tokens: Number(r.tokens), calls: r.calls }));
+  const rows = await query<{ day: string; n: string }>(
+    `SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, -sum(amount)::bigint AS n
+       FROM credit_ledger_entries WHERE ${CONSUMED} AND metadata->>'workspaceId' = ANY($1::text[]) AND created_at >= $2 GROUP BY 1 ORDER BY 1`,
+    [workspaceIds, since]);
+  return rows.map((r) => ({ day: r.day, credits: Number(r.n) }));
 }
 
-/** Tokens per day (UTC) for a set of workspaces since a moment. */
-export async function tokensByDay(workspaceIds: string[], since: Date): Promise<Array<{ day: string; inputTokens: number; outputTokens: number; tokens: number; calls: number }>> {
-  if (!workspaceIds.length) return [];
-  const rows = await query<{ day: string; input: string; output: string; calls: number }>(
-    `SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-            COALESCE(sum(prompt_tokens),0)::bigint AS input, COALESCE(sum(completion_tokens),0)::bigint AS output, count(*)::int AS calls
-       FROM usage_records WHERE workspace_id = ANY($1::uuid[]) AND created_at >= $2 GROUP BY 1 ORDER BY 1`, [workspaceIds, since]);
-  return rows.map((r) => ({ day: r.day, inputTokens: Number(r.input), outputTokens: Number(r.output), tokens: Number(r.input) + Number(r.output), calls: r.calls }));
+/** Credits used per agent of a workspace. */
+export async function creditsByAgent(workspaceId: string, since: Date): Promise<Map<string, number>> {
+  const rows = await query<{ agent: string; n: string }>(
+    `SELECT metadata->>'agentSlug' AS agent, -sum(amount)::bigint AS n FROM credit_ledger_entries
+      WHERE ${CONSUMED} AND metadata->>'workspaceId' = $1 AND metadata->>'agentSlug' IS NOT NULL AND created_at >= $2 GROUP BY 1`,
+    [workspaceId, since]);
+  return new Map(rows.map((r) => [r.agent, Number(r.n)]));
+}
+
+/** Credits used per workspace (for an organization's shared account). */
+export async function creditsByWorkspace(workspaceIds: string[], since: Date): Promise<Map<string, number>> {
+  if (!workspaceIds.length) return new Map();
+  const rows = await query<{ ws: string; n: string }>(
+    `SELECT metadata->>'workspaceId' AS ws, -sum(amount)::bigint AS n FROM credit_ledger_entries
+      WHERE ${CONSUMED} AND metadata->>'workspaceId' = ANY($1::text[]) AND created_at >= $2 GROUP BY 1`,
+    [workspaceIds, since]);
+  return new Map(rows.map((r) => [r.ws, Number(r.n)]));
+}
+
+/** Credits used by one task. */
+export async function creditsForTask(taskId: string): Promise<number> {
+  const r = await queryOne<{ n: string | null }>(
+    `SELECT -COALESCE(sum(amount),0)::bigint AS n FROM credit_ledger_entries WHERE ${CONSUMED} AND metadata->>'taskId' = $1`, [taskId]);
+  return Number(r?.n ?? 0);
+}
+
+/** Credits used by completed tasks in the period, per completed task (null when none completed). */
+export async function creditsPerCompletedTask(workspaceId: string, since: Date): Promise<number | null> {
+  const r = await queryOne<{ completed: number; n: string | null }>(
+    `WITH done AS (SELECT id::text AS id FROM tasks WHERE workspace_id=$1 AND created_at >= $2 AND status='completed')
+     SELECT (SELECT count(*) FROM done)::int AS completed,
+            (SELECT -COALESCE(sum(amount),0) FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'taskId' IN (SELECT id FROM done))::bigint AS n`,
+    [workspaceId, since]);
+  return r && r.completed ? Math.round(Number(r.n ?? 0) / r.completed) : null;
 }

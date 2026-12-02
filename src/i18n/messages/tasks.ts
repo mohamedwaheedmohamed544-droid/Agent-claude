@@ -1,6 +1,8 @@
 /** i18n strings for the "tasks" area. Keys are prefixed with "tasks.". Keep en and ar in sync. */
 export const tasks = {
   en: {
+    "tasks.creditNote": "Credits this task used for its AI work.",
+    "tasks.creditsUsed": "Credits used",
     "trace.title": "Collaboration trace",
     "trace.subtitle": "Every delegation, hand-off, permission check, question, review and decision — in order.",
     "trace.fromWorkflow": "Run of workflow “{name}” (version {v})",
@@ -76,9 +78,6 @@ export const tasks = {
     "tasks.previewUnavailable": "No preview is available for this file. Download it to view.",
     "tasks.tokens": "Tokens",
     "tasks.tokensDetail": "{p} input + {c} output",
-    "tasks.totalTokens": "Total tokens",
-    "tasks.outputTokens": "Output tokens",
-    "tasks.tokenNote": "Tokens processed by AI models for this task: what it read (input) and what it wrote (output).",
     "tasks.modelCalls": "Model calls",
     "tasks.promptTokens": "Input tokens",
     "tasks.completionTokens": "Output tokens",
@@ -98,6 +97,8 @@ export const tasks = {
     "tasks.emergencyStop": "Emergency stop is active — release it in the top bar to resume.",
   } as Record<string, string>,
   ar: {
+    "tasks.creditNote": "الرصيد الذي استخدمته هذه المهمة لعملها بالذكاء الاصطناعي.",
+    "tasks.creditsUsed": "الرصيد المستخدم",
     "trace.title": "سجل التعاون",
     "trace.subtitle": "كل تفويض وتسليم وفحص صلاحية وسؤال ومراجعة وقرار — بالترتيب.",
     "trace.fromWorkflow": "تشغيل مسار العمل «{name}» (النسخة {v})",
@@ -173,9 +174,6 @@ export const tasks = {
     "tasks.previewUnavailable": "لا تتوفر معاينة لهذا الملف. نزّله لعرضه.",
     "tasks.tokens": "الرموز",
     "tasks.tokensDetail": "{p} للمدخلات + {c} للمخرجات",
-    "tasks.totalTokens": "إجمالي الرموز",
-    "tasks.outputTokens": "رموز المخرجات",
-    "tasks.tokenNote": "الرموز التي عالجتها نماذج الذكاء الاصطناعي لهذه المهمة: ما قرأته (المدخلات) وما كتبته (المخرجات).",
     "tasks.modelCalls": "استدعاءات النموذج",
     "tasks.promptTokens": "رموز المدخلات",
     "tasks.completionTokens": "رموز المخرجات",

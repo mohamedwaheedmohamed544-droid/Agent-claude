@@ -6,14 +6,14 @@
  *   workspace itself (the same rule as the admin panel and customer_accounts).
  * - Who may see and request: for an organization, its owners and admins; for a standalone workspace, its owner and
  *   admins. Members and viewers never see billing.
- * - Customers see prices, credits and token usage. They never see provider costs or margins.
+ * - Customers see prices and credits only: never tokens, AI call counts, provider costs or margins.
  */
 import { query, queryOne, transaction } from "../db";
 import { AppError, badRequest, conflict, notFound } from "../errors";
 import { audit } from "../audit";
 import { platformAudit } from "../platform/audit";
 import type { Role } from "../auth/session";
-import { tokensByCategory, tokenTotals, type TokenTotals, type UsageCategory } from "../usage";
+import { creditsByDay, creditsByWorkspace, creditsUsed } from "../usage";
 import { getBillingSettings, WALLET_TYPES, type WalletType } from "./settings";
 import { balancesOf, ensureBillingAccount, findBillingAccount, grantCredits, lockAccount, type Balances, type CustomerRef } from "./wallets";
 import { cancelSubscription, changePlan, liveSubscription, resumeSubscription, subscribe, type Subscription } from "./subscriptions";
@@ -70,7 +70,9 @@ export interface CustomerBillingView {
   subscription: (Omit<Subscription, "accountId"> & { plan: PublicPlan | null; periodCredits: { granted: number; remaining: number } }) | null;
   balances: Balances;
   expiring: Array<{ walletType: WalletType; credits: number; expiresAt: Date }>;
-  usage: { since: Date; until: Date | null; totals: TokenTotals; byCategory: Array<{ category: UsageCategory; tokens: number; calls: number }>; previous: TokenTotals | null };
+  /** Credits used in the usage window (the current billing cycle, or the last 30 days without a plan). */
+  usage: { since: Date; until: Date | null; used: number; previous: number; daily: Array<{ day: string; credits: number }>;
+    byWorkspace: Array<{ id: string; name: string; credits: number }>; avgPerDay: number; daysOfCreditLeft: number | null };
   plans: PublicPlan[];
   packages: PublicPackage[];
   ledger: CustomerLedgerEntry[];
@@ -110,11 +112,15 @@ export async function customerBillingView(scope: BillingScope): Promise<Customer
   // Usage window: the current billing period when subscribed, else the last 30 days.
   const since = sub ? sub.currentPeriodStart : new Date(Date.now() - 30 * 86_400_000);
   const spanMs = sub ? sub.currentPeriodEnd.getTime() - sub.currentPeriodStart.getTime() : 30 * 86_400_000;
-  const [totals, byCategory, previous] = await Promise.all([
-    tokenTotals(scope.workspaceIds, since),
-    tokensByCategory(scope.workspaceIds, since),
-    tokenTotals(scope.workspaceIds, new Date(since.getTime() - spanMs), since),
+  const [used, previous, daily, perWs, names] = await Promise.all([
+    creditsUsed(scope.workspaceIds, since),
+    creditsUsed(scope.workspaceIds, new Date(since.getTime() - spanMs), since),
+    creditsByDay(scope.workspaceIds, since),
+    creditsByWorkspace(scope.workspaceIds, since),
+    query<{ id: string; name: string }>("SELECT id, name FROM workspaces WHERE id = ANY($1::uuid[]) ORDER BY created_at", [scope.workspaceIds]),
   ]);
+  const elapsedDays = Math.max(1, (Date.now() - since.getTime()) / 86_400_000);
+  const avgPerDay = used / elapsedDays;
 
   const expiring = accountId ? (await query<{ wallet_type: WalletType; credits: string; expires_at: Date }>(
     `SELECT wallet_type, sum(remaining)::bigint AS credits, expires_at FROM credit_lots
@@ -135,12 +141,18 @@ export async function customerBillingView(scope: BillingScope): Promise<Customer
       : e.ref_type === "topup_package" ? { source: "topup" as const, cycle: null, packageName: e.pkg_name, packageNameAr: e.pkg_name_ar } : null,
   })) : [];
 
+  const balances = accountId ? await balancesOf(accountId) : null;
   return {
     customer: { kind: scope.customer.kind, name: scope.name, workspaces: scope.workspaceIds.length },
     subscription,
-    balances: accountId ? await balancesOf(accountId) : { total: 0, byWallet: Object.fromEntries(WALLET_TYPES.map((t) => [t, 0])) as Record<WalletType, number>, nextExpiry: null },
+    balances: balances ?? { total: 0, byWallet: Object.fromEntries(WALLET_TYPES.map((t) => [t, 0])) as Record<WalletType, number>, nextExpiry: null },
     expiring,
-    usage: { since, until: sub ? sub.currentPeriodEnd : null, totals, byCategory, previous: previous.calls ? previous : null },
+    usage: {
+      since, until: sub ? sub.currentPeriodEnd : null, used, previous, daily, avgPerDay: Math.round(avgPerDay),
+      byWorkspace: scope.customer.kind === "organization" ? names.map((w) => ({ id: w.id, name: w.name, credits: perWs.get(w.id) ?? 0 })) : [],
+      // At the current pace, how long the spendable balance lasts (null when nothing is being used).
+      daysOfCreditLeft: avgPerDay >= 1 && balances ? Math.floor(balances.total / avgPerDay) : null,
+    },
     plans, packages, ledger,
     requests: accountId ? await listRequests({ accountId, limit: 10 }) : [],
     validity: settings.validityDays,

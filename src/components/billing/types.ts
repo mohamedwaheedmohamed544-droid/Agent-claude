@@ -16,14 +16,14 @@ export interface Subscription {
   priceSar: number; creditsPerCycle: number; currentPeriodStart: string; currentPeriodEnd: string; trialEndsAt: string | null; cancelAtPeriodEnd: boolean;
   pendingPlan: { id: string; key: string; name: string } | null; plan: Plan | null; periodCredits: { granted: number; remaining: number };
 }
-export interface TokenTotals { inputTokens: number; outputTokens: number; totalTokens: number; calls: number }
 
 export interface BillingData {
   customer: { kind: "organization" | "workspace"; name: string; workspaces: number };
   subscription: Subscription | null;
   balances: { total: number; byWallet: Record<Wallet, number>; nextExpiry: { at: string; credits: number } | null };
   expiring: Array<{ walletType: Wallet; credits: number; expiresAt: string }>;
-  usage: { since: string; until: string | null; totals: TokenTotals; byCategory: Array<{ category: string; tokens: number; calls: number }>; previous: TokenTotals | null };
+  usage: { since: string; until: string | null; used: number; previous: number; daily: Array<{ day: string; credits: number }>;
+    byWorkspace: Array<{ id: string; name: string; credits: number }>; avgPerDay: number; daysOfCreditLeft: number | null };
   plans: Plan[];
   packages: TopupPackage[];
   ledger: Array<{ id: string; at: string; type: string; walletType: Wallet; credits: number; balanceAfter: number;
@@ -34,7 +34,4 @@ export interface BillingData {
 
 export const WALLET_COLOR: Record<Wallet, string> = {
   subscription: "var(--accent)", purchased: "#10b981", promotional: "#f59e0b", enterprise: "#8b5cf6",
-};
-export const CATEGORY_COLOR: Record<string, string> = {
-  agent_work: "var(--accent)", coordination: "#8b5cf6", skills: "#0ea5e9", knowledge: "#10b981", research: "#f59e0b", meetings: "#ec4899", other: "var(--text-3)",
 };

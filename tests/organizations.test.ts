@@ -10,7 +10,7 @@ import {
   addOrgMember, attachWorkspace, createOrganization, createOrgWorkspace, deleteOrganization, detachWorkspace,
   leaveOrganization, listOrganizations, organizationAudit, organizationOverview, requireOrgRole, updateOrgMember,
 } from "@/lib/organizations";
-import { makeUser } from "./helpers";
+import { makeUser, useCredits } from "./helpers";
 
 async function orgWithAdmin() {
   const owner = await makeUser("Org Owner");
@@ -109,15 +109,16 @@ describe("Organizations: roles and audit", () => {
     expect((await listOrganizations(third.userId))[0]).toMatchObject({ id: orgId, role: "member" });
   });
 
-  it("shows counts and token usage in the overview (not workspace content) and audits every change", async () => {
+  it("shows counts and credit usage in the overview (not workspace content) and audits every change", async () => {
     const { owner, orgId } = await orgWithAdmin();
     const wsId = await createOrgWorkspace(orgId, owner.userId, "Acme Marketing");
     await query("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd) VALUES ($1,'seed','test',1500,1000,2.5)", [wsId]);
+    await useCredits(wsId, 2_500);
     const o = await organizationOverview(orgId);
-    expect(o.workspaces).toEqual([expect.objectContaining({ id: wsId, name: "Acme Marketing", monthTokens: 2500, members: 1 })]);
-    expect(o.totals.monthTokens).toBe(2500);
-    expect(JSON.stringify(o)).not.toMatch(/usd|cost/i); // provider prices are never shown to customers
-    expect(Object.keys(o.workspaces[0]).sort()).toEqual(["agents", "id", "members", "monthTokens", "monthlyTokenLimit", "name", "owner", "tasks30d"]);
+    expect(o.workspaces).toEqual([expect.objectContaining({ id: wsId, name: "Acme Marketing", monthCredits: 2500, members: 1 })]);
+    expect(o.totals.monthCredits).toBe(2500);
+    expect(JSON.stringify(o)).not.toMatch(/usd|cost|token/i); // customers see credits only
+    expect(Object.keys(o.workspaces[0]).sort()).toEqual(["agents", "id", "members", "monthCredits", "monthlyCreditLimit", "name", "owner", "tasks30d"]);
     const actions = (await organizationAudit(orgId)).map((e) => e.action);
     expect(actions).toEqual(expect.arrayContaining(["organization.created", "organization.member_added", "organization.workspace_created"]));
   });

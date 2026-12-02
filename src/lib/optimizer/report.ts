@@ -9,9 +9,9 @@ import type { ModelTier } from "../ai/models";
 
 export async function optimizerReport(workspaceId: string, days = 30) {
   const settings = await getWorkspaceSettings(workspaceId);
-  // Customers see savings in tokens only (provider prices are platform-internal).
-  const savings = await query<{ kind: string; events: number; tokens: number }>(
-    `SELECT kind, count(*)::int AS events, COALESCE(sum(tokens_saved),0)::int AS tokens
+  // Customers see what the optimizer did (events per mechanism), not token or cost figures.
+  const savings = await query<{ kind: string; events: number }>(
+    `SELECT kind, count(*)::int AS events
        FROM optimizer_events WHERE workspace_id=$1 AND created_at > now() - make_interval(days => $2) GROUP BY kind ORDER BY kind`, [workspaceId, days]);
   const agents = await query<{ slug: string; name: string; tier: ModelTier; pinned: boolean }>(
     `SELECT a.slug, a.name, COALESCE(v.config->'ai'->>'tier', v.model_tier, 'standard') AS tier,
@@ -29,12 +29,12 @@ export async function optimizerReport(workspaceId: string, days = 30) {
     });
   }
   const recent = await query(
-    `SELECT kind, agent_slug AS agent, purpose, tokens_saved AS "tokensSaved", detail, created_at AS at
+    `SELECT kind, agent_slug AS agent, purpose, detail, created_at AS at
        FROM optimizer_events WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 25`, [workspaceId]);
   return {
     mode: settings.optimizer.mode, days,
-    totals: { tokensSaved: savings.reduce((s, r) => s + r.tokens, 0) },
+    totals: { events: savings.reduce((s, r) => s + r.events, 0) },
     savings, policy, recent,
-    note: "Cached and compacted tokens are counted directly; moving an agent to a lighter reasoning tier saves processing that is not counted here.",
+    note: "Reused decisions, compacted histories and lighter reasoning tiers reduce the work AI models do, and so the credits used.",
   };
 }

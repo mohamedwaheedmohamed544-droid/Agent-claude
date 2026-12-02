@@ -5,9 +5,9 @@ import { parseSettings } from "@/lib/settings";
 describe("parseSettings", () => {
   it("keeps valid fields when one stored field is invalid", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const s = parseSettings({ emergencyStop: true, dailyTokenLimit: 12000, disabledTools: ["web_search"], maxParallelSteps: "lots" });
+    const s = parseSettings({ emergencyStop: true, dailyCreditLimit: 12000, disabledTools: ["web_search"], maxParallelSteps: "lots" });
     expect(s.emergencyStop).toBe(true);
-    expect(s.dailyTokenLimit).toBe(12000);
+    expect(s.dailyCreditLimit).toBe(12000);
     expect(s.disabledTools).toEqual(["web_search"]);
     expect(s.maxParallelSteps).toBe(parseSettings({}).maxParallelSteps); // only the invalid field fell back
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("maxParallelSteps"));

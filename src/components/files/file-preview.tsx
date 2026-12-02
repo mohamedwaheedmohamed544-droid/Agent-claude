@@ -91,7 +91,6 @@ export function FilePreviewDialog({ fileId, onClose, onReprocess, reprocessing }
                 <li key={c.index} className="rounded-xl border border-border bg-surface px-4 py-3">
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-0.5 font-mono text-[11.5px] font-medium text-fg-3"><Hash className="size-3" />{c.index + 1}</span>
-                    <Badge>{t("files.preview.tokens", { n: c.tokenCount })}</Badge>
                     {chunkLocation(c.metadata, t).map((l) => <Badge key={l} tone="info">{l}</Badge>)}
                     {c.metadata.heading && <span className="truncate text-[12px] text-fg-3" dir="auto">{c.metadata.heading}</span>}
                   </div>

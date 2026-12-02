@@ -26,3 +26,24 @@ export async function taskState(taskId: string) {
   );
   return { task: task!, steps };
 }
+
+/**
+ * Records `credits` used by a workspace (optionally by an agent / task), the way metered execution will: a grant covering
+ * it, then a consume entry attributed to the workspace. `at` (SQL expression) backdates the usage; the ledger is
+ * append-only, so its trigger is switched off for that one update (test database only).
+ */
+export async function useCredits(workspaceId: string, credits: number, opts: { agentSlug?: string | null; taskId?: string | null; at?: string } = {}) {
+  const { billingScopeOf } = await import("@/lib/billing/customer");
+  const { consumeCredits, ensureBillingAccount, grantCredits } = await import("@/lib/billing/wallets");
+  const scope = await billingScopeOf(workspaceId);
+  const accountId = await ensureBillingAccount(scope.customer);
+  await grantCredits({ customer: scope.customer, walletType: "promotional", amount: credits, expiresAt: null, reason: "test grant", actorLabel: "test" });
+  const r = await consumeCredits({ accountId, amount: credits, refType: "test", refId: randomUUID(), idempotencyKey: randomUUID(),
+    usage: { workspaceId, agentSlug: opts.agentSlug ?? null, taskId: opts.taskId ?? null } });
+  if (opts.at) {
+    await query("ALTER TABLE credit_ledger_entries DISABLE TRIGGER credit_ledger_append_only");
+    try { await query(`UPDATE credit_ledger_entries SET created_at = ${opts.at} WHERE operation_id = $1`, [r.operationId]); }
+    finally { await query("ALTER TABLE credit_ledger_entries ENABLE TRIGGER credit_ledger_append_only"); }
+  }
+  return r;
+}

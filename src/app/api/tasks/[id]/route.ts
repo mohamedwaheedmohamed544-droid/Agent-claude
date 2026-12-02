@@ -1,4 +1,5 @@
 import { hiddenToolNames, isHiddenTool } from "@/lib/tools/registry";
+import { creditsForTask } from "@/lib/usage";
 import { workspaceRoute } from "@/lib/api";
 import { query, queryOne } from "@/lib/db";
 import { notFound } from "@/lib/errors";
@@ -41,11 +42,8 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
     `SELECT id, kind, title, format, size_bytes AS "sizeBytes", agent_slug AS agent, created_at AS "createdAt" FROM generated_artifacts WHERE task_id=$1 ORDER BY created_at`,
     [params.id],
   );
-  const usage = await queryOne(
-    `SELECT COALESCE(sum(prompt_tokens),0)::int AS "promptTokens", COALESCE(sum(completion_tokens),0)::int AS "completionTokens",
-            COALESCE(sum(prompt_tokens + completion_tokens),0)::int AS "totalTokens", count(*)::int AS calls FROM usage_records WHERE task_id=$1`,
-    [params.id],
-  );
+  // Customers see what a task used in credits only (no tokens, no AI call counts, no provider prices).
+  const usage = { credits: await creditsForTask(params.id) };
   const approvals = await listApprovals(workspaceId, undefined, params.id);
   const publicTask: Record<string, unknown> = { ...task };
   delete publicTask.locked_until;

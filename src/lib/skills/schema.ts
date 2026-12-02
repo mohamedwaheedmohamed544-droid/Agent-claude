@@ -129,6 +129,6 @@ export interface SkillMetrics {
   runs: number; succeeded: number; invalid: number; failed: number; blocked: number;
   successRate: number | null; avgDurationMs: number | null; lastUsedAt: string | null;
   /** Actual usage of agent runs (tests excluded): totals and per-run averages. */
-  inputTokens: number; outputTokens: number; avgTokens: number | null; retries: number;
+  retries: number;
   byAgent: Array<{ agent: string; runs: number }>;
 }

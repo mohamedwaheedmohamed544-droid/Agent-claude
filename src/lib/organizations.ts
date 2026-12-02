@@ -48,18 +48,18 @@ export async function listOrganizations(userId: string) {
        FROM organization_members om JOIN organizations o ON o.id=om.organization_id WHERE om.user_id=$1 ORDER BY o.created_at`, [userId]);
 }
 
-/** Overview: workspaces with counts and this month's token usage (each workspace's budget time zone), members, totals. */
+/** Overview: workspaces with counts and this month's credit usage (each workspace's budget time zone), members, totals. */
 export async function organizationOverview(orgId: string) {
   const org = await queryOne<{ id: string; name: string; created_at: Date }>("SELECT id, name, created_at FROM organizations WHERE id=$1", [orgId]);
   if (!org) throw notFound("Organization not found");
-  const workspaces = await query<{ id: string; name: string; owner: string | null; members: number; agents: number; tasks30d: number; monthTokens: number; monthlyTokenLimit: number }>(
+  const workspaces = await query<{ id: string; name: string; owner: string | null; members: number; agents: number; tasks30d: number; monthCredits: number; monthlyCreditLimit: number }>(
     `SELECT w.id, w.name, u.name AS owner,
             (SELECT count(*)::int FROM workspace_members m WHERE m.workspace_id=w.id) AS members,
             (SELECT count(*)::int FROM agents a WHERE a.workspace_id=w.id AND a.deleted_at IS NULL) AS agents,
             (SELECT count(*)::int FROM tasks t WHERE t.workspace_id=w.id AND t.created_at > now() - interval '30 days') AS "tasks30d",
-            (SELECT COALESCE(sum(r.prompt_tokens + r.completion_tokens),0)::float8 FROM usage_records r WHERE r.workspace_id=w.id
-               AND r.created_at >= (date_trunc('month', now() AT TIME ZONE tz.zone) AT TIME ZONE tz.zone)) AS "monthTokens",
-            COALESCE((w.settings->'budgets'->>'monthlyTokenLimit')::float8, 0) AS "monthlyTokenLimit"
+            (SELECT -COALESCE(sum(e.amount),0)::float8 FROM credit_ledger_entries e WHERE e.entry_type='consume' AND e.metadata->>'workspaceId' = w.id::text
+               AND e.created_at >= (date_trunc('month', now() AT TIME ZONE tz.zone) AT TIME ZONE tz.zone)) AS "monthCredits",
+            COALESCE((w.settings->'budgets'->>'monthlyCreditLimit')::float8, 0) AS "monthlyCreditLimit"
        FROM workspaces w LEFT JOIN users u ON u.id=w.owner_id
        CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(w.settings->'budgets'->>'timezone',''), 'Asia/Riyadh') AS zone) tz
       WHERE w.organization_id=$1 ORDER BY w.created_at`, [orgId]);
@@ -71,7 +71,7 @@ export async function organizationOverview(orgId: string) {
     workspaces, members,
     totals: {
       workspaces: workspaces.length, agents: workspaces.reduce((s, w) => s + w.agents, 0), tasks30d: workspaces.reduce((s, w) => s + w.tasks30d, 0),
-      monthTokens: workspaces.reduce((s, w) => s + w.monthTokens, 0),
+      monthCredits: workspaces.reduce((s, w) => s + w.monthCredits, 0),
     },
   };
 }
