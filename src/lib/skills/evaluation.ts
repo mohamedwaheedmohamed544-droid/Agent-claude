@@ -70,7 +70,7 @@ export async function applyFeedbackToSkills(workspaceId: string, taskId: string,
 export interface SkillPerformance {
   key: string; runs: number; succeeded: number; successRate: number | null; quality: number | null; retries: number;
   avgCostUsd: number | null; recentAvgCostUsd: number | null; feedback: { n: number; positiveRate: number | null };
-  judge: { n: number; avg: number | null }; offered: number; loaded: number; loadRate: number | null;
+  judge: { n: number; avg: number | null }; offered: number; loaded: number; loadRate: number | null; avgLoadTokens: number | null;
   stepSuccessWhenUsed: number | null; workspaces: number;
 }
 
@@ -85,8 +85,9 @@ export async function skillPerformance(days = 30, key?: string): Promise<SkillPe
             avg(cost_usd) FILTER (WHERE quality_score IS NOT NULL AND created_at > now() - interval '7 days')::float AS recent_cost,
             count(DISTINCT workspace_id)::int AS workspaces
        FROM skill_runs WHERE NOT is_test AND created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) GROUP BY skill_key`, [d, key ?? null]);
-  const usage = await query<{ key: string; offered: number; loaded: number; used: number; used_ok: number; fb: number; fb_pos: number; workspaces: number }>(
+  const usage = await query<{ key: string; offered: number; loaded: number; used: number; used_ok: number; fb: number; fb_pos: number; workspaces: number; load_tokens: number | null }>(
     `SELECT skill_key AS key, count(*) FILTER (WHERE offered)::int AS offered, count(*) FILTER (WHERE loaded)::int AS loaded,
+            avg(loaded_tokens) FILTER (WHERE loaded_tokens > 0)::float AS load_tokens,
             count(*) FILTER (WHERE (loaded OR ran) AND step_succeeded IS NOT NULL)::int AS used, count(*) FILTER (WHERE (loaded OR ran) AND step_succeeded)::int AS used_ok,
             count(feedback)::int AS fb, count(*) FILTER (WHERE feedback = 1)::int AS fb_pos, count(DISTINCT workspace_id)::int AS workspaces
        FROM skill_step_usage WHERE created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) GROUP BY skill_key`, [d, key ?? null]);
@@ -102,7 +103,7 @@ export async function skillPerformance(days = 30, key?: string): Promise<SkillPe
       quality: r1(r?.quality ?? null), retries: r?.retries ?? 0, avgCostUsd: r1(r?.avg_cost ?? null) === null ? null : Math.round((r!.avg_cost!) * 1e6) / 1e6,
       recentAvgCostUsd: r?.recent_cost == null ? null : Math.round(r.recent_cost * 1e6) / 1e6,
       feedback: { n: u?.fb ?? 0, positiveRate: u && u.fb ? r1(u.fb_pos / u.fb) : null }, judge: { n: j?.n ?? 0, avg: r1(j?.avg ?? null) },
-      offered: u?.offered ?? 0, loaded: u?.loaded ?? 0, loadRate: u && u.offered ? r1(u.loaded / u.offered) : null,
+      offered: u?.offered ?? 0, loaded: u?.loaded ?? 0, loadRate: u && u.offered ? r1(u.loaded / u.offered) : null, avgLoadTokens: u?.load_tokens ? Math.round(u.load_tokens) : null,
       stepSuccessWhenUsed: u && u.used ? r1(u.used_ok / u.used) : null, workspaces: Math.max(r?.workspaces ?? 0, u?.workspaces ?? 0),
     };
   });

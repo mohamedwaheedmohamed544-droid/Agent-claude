@@ -195,6 +195,7 @@ test("configuration: choose the billing workspace and save", async ({ page, brow
   await expect(cfg.getByText("Cannot be higher than the auto-offer threshold.")).toBeVisible();
   await expect(cfg.getByRole("button", { name: "Save configuration" })).toBeDisabled();
   await cfg.getByLabel("Search threshold").fill("0.35");
+  await expect(cfg.getByTestId("context-budget")).toHaveValue("6000");
   await cfg.getByLabel("Reason").fill("use my own workspace for generation and tests");
   // Platform costs may only go to a workspace confirmed as the platform's own (security baseline G-1).
   await expect(cfg.getByRole("button", { name: "Save configuration" })).toBeDisabled();
@@ -237,6 +238,8 @@ test("intelligence: run performance analysis, see quality per skill, open a skil
   await expect(panel).toBeVisible();
   await panel.getByTestId("analyze-performance").click();
   await expect(page.getByText(/Analysed \d+ skills/)).toBeVisible();
+  await open(page, "analytics");
+  await expect(page.getByTestId("skills-savings")).toContainText("Token intelligence");
   await page.goto(`${ADMIN}/admin-panel/skills/${KEY}?section=quality`);
   await expect(page.getByTestId("skill-quality")).toBeVisible();
   await expect(page.getByTestId("skill-quality")).toContainText("By agent");

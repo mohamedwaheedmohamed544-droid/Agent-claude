@@ -54,7 +54,12 @@ export async function skillsAnalytics(days = 30) {
             (SELECT count(*)::int FROM skill_imports WHERE status='rejected' AND created_at > now() - ($1 || ' days')::interval) AS rejected,
             (SELECT count(*)::int FROM skill_generations WHERE created_at > now() - ($1 || ' days')::interval) AS generations,
             (SELECT COALESCE(sum(cost_usd),0)::float FROM skill_generations WHERE created_at > now() - ($1 || ' days')::interval) AS "generationCost"`, [String(d)]);
-  return { days: d, perSkill: perSkill.map((s) => ({ ...s, successRate: s.succeeded + s.failed + s.invalid ? Math.round((s.succeeded / (s.succeeded + s.failed + s.invalid)) * 1000) / 10 : null })), failures, daily, gaps, factory };
+  const savings = await queryOne<{ indexTokens: number; tierUsd: number; downgrades: number }>(
+    `SELECT COALESCE(sum(tokens_saved) FILTER (WHERE purpose='skill_index'),0)::int AS "indexTokens",
+            COALESCE(sum(usd_saved) FILTER (WHERE purpose LIKE 'skill:%'),0)::float AS "tierUsd",
+            count(*) FILTER (WHERE purpose LIKE 'skill:%' AND kind='downgrade')::int AS downgrades
+       FROM optimizer_events WHERE created_at > now() - ($1 || ' days')::interval`, [String(d)]);
+  return { days: d, savings, perSkill: perSkill.map((s) => ({ ...s, successRate: s.succeeded + s.failed + s.invalid ? Math.round((s.succeeded / (s.succeeded + s.failed + s.invalid)) * 1000) / 10 : null })), failures, daily, gaps, factory };
 }
 
 /** Dependency graph of the global library with the state of each prerequisite. */

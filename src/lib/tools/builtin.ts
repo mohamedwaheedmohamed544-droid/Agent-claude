@@ -503,12 +503,20 @@ const loadSkill = defineTool({
     const { getSkillVersion, getResource } = await import("../skills/library");
     const v = await getSkillVersion(ctx.workspaceId, i.skill);
     const { truncateToTokens, estimateTokens } = await import("../ai/models");
+    // Token intelligence: a step may load only so much skill content (platform setting); loads are accounted per skill.
+    const { stepContextBudget, recordLoad } = await import("../skills/tokens");
+    const budget = await stepContextBudget(ctx.workspaceId, ctx.stepId);
+    if (budget.remaining < 200) throw new ToolUserError(`The skill context budget for this step (${budget.budget} tokens) is used up; continue with the skills already loaded.`);
+    const account = (tokens: number) => recordLoad({ workspaceId: ctx.workspaceId, taskId: ctx.taskId, stepId: ctx.stepId, agentSlug: agent.slug, key: i.skill, tokens });
     if (i.resource) {
       if (!v.resources.some((r) => r.path === i.resource)) throw new ToolUserError(`Skill "${i.skill}" has no resource "${i.resource}". Available: ${v.resources.map((r) => r.path).join(", ") || "none"}`);
       const r = await getResource(ctx.workspaceId, i.skill, v.version, i.resource);
       if (r.text === null) return { skill: i.skill, version: v.version, resource: r.path, mediaType: r.mediaType, note: "Binary resource: it cannot be read as text." };
-      const text = truncateToTokens(r.text, 6000);
-      return { skill: i.skill, version: v.version, resource: r.path, mediaType: r.mediaType, content: text, tokens: estimateTokens(text) };
+      const text = truncateToTokens(r.text, Math.min(6000, budget.remaining));
+      const tokens = estimateTokens(text);
+      await account(tokens);
+      return { skill: i.skill, version: v.version, resource: r.path, mediaType: r.mediaType, content: text, tokens,
+        note: text.length < r.text.length ? "Shortened to fit this step's skill context budget." : undefined };
     }
     const c = v.content;
     const out = {
@@ -526,7 +534,16 @@ const loadSkill = defineTool({
       executable: v.contract ? { run_with: "use_skill", inputs: v.contract.inputs.map((f) => ({ key: f.key, type: f.type, required: f.required, description: f.description || undefined })), outputs: v.contract.outputs.map((f) => f.key) } : undefined,
       resources: v.resources.length ? v.resources.map((r) => r.path) : undefined,
     };
-    return { ...out, tokens: estimateTokens(JSON.stringify(out)) };
+    let result: Record<string, unknown> = out;
+    if (estimateTokens(JSON.stringify(out)) > budget.remaining) {
+      // Fit the budget: keep the method's core, drop examples and resources lists.
+      result = { ...out, instructions: truncateToTokens(c.instructions, Math.max(150, Math.floor(budget.remaining * 0.6))),
+        methodology: c.methodology ? truncateToTokens(c.methodology, Math.max(50, Math.floor(budget.remaining * 0.25))) : undefined,
+        examples: undefined, resources: undefined, note: "Shortened to fit this step's skill context budget." };
+    }
+    const tokens = estimateTokens(JSON.stringify(result));
+    await account(tokens);
+    return { ...result, tokens };
   },
 });
 

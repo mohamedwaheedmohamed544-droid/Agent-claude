@@ -276,15 +276,33 @@ export async function getSkillVersion(scope: Scope, key: string, version?: numbe
     return { id: meta.id, key, version: 0, stage: meta.lifecycle === "active" ? "active" : "draft", content, contract: null, contentHash: versionHash(content, null, []),
       changeNote: null, createdAt: meta.createdAt, publishedAt: null, resources: [] };
   }
+  // Token intelligence: released versions never change, so their definition is cached (keyed by id AND content hash,
+  // so a built-in updated by a release is never served stale). Drafts are always read fresh.
+  const head = await queryOne<{ id: string; stage: VersionStage; content_hash: string | null }>(
+    "SELECT id, stage, content_hash FROM skill_versions WHERE workspace_id IS NOT DISTINCT FROM $1 AND skill_key=$2 AND version=$3", [meta.workspaceId, meta.key, v], c);
+  if (!head) throw notFound(`Skill "${key}" has no version ${v}`);
+  const cacheKey = head.content_hash ? `${head.id}:${head.content_hash}` : null;
+  const hit = cacheKey && head.stage !== "draft" ? definitionCache.get(cacheKey) : undefined;
+  if (hit) { cacheStats.hits++; return { ...hit, stage: head.stage }; }
+  cacheStats.misses++;
   const row = await versionRow(meta, v, c);
   if (!row) throw notFound(`Skill "${key}" has no version ${v}`);
   const content = row.content ?? await legacyContent(meta, c);
   const resources = await resourceList(row.id, c);
-  return {
+  const detail: SkillVersionDetail = {
     id: row.id, key, version: row.version, stage: row.stage, content, contract: row.definition, contentHash: row.content_hash ?? versionHash(content, row.definition, resources),
     changeNote: row.change_note, createdAt: row.created_at, publishedAt: row.published_at, resources,
   };
+  if (cacheKey && row.stage !== "draft" && row.content) {
+    if (definitionCache.size >= 300) definitionCache.delete(definitionCache.keys().next().value!);
+    definitionCache.set(cacheKey, detail);
+  }
+  return detail;
 }
+
+const definitionCache = new Map<string, SkillVersionDetail>();
+export const cacheStats = { hits: 0, misses: 0 };
+export function clearDefinitionCache() { definitionCache.clear(); cacheStats.hits = 0; cacheStats.misses = 0; }
 
 async function legacyContent(meta: SkillMeta, c?: Queryable): Promise<SkillContent> {
   const r = (await queryOne<{ description: string; instructions: string }>(

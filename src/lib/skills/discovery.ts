@@ -349,6 +349,9 @@ export async function discoverSkills(p: {
     const semantic = r.similarity === null || r.similarity === undefined ? null : semanticConfidence(Number(r.similarity));
     let score = semantic === null ? lexical : Math.max(lexical, semantic) + 0.15 * Math.min(lexical, semantic);
     if (assigned.has(r.key)) score += 0.05;
+    // Learning signal (bounded ±0.05, only with enough evidence): proven skills rank a little higher, weak or rarely
+    // chosen ones a little lower. It re-orders candidates; it never changes a skill or bypasses any check.
+    score += (await performanceSignals()).get(r.key) ?? 0;
     if (rule.required) score = Math.max(score, settings.autoSelect);
     score = Math.round(Math.min(1, score) * 1000) / 1000;
     ranked.push({ key: r.key, name: r.name, nameAr: r.name_ar, summary: r.summary, domainPath: r.domain_id ? domainPaths.get(r.domain_id) ?? [] : [],
@@ -374,6 +377,26 @@ async function domainPathMap(): Promise<Map<string, string[]>> {
 }
 
 // ───────────────────────── agent prompt index & gaps ─────────────────────────
+
+let signals: { at: number; map: Map<string, number> } | null = null;
+/** Per-skill ranking adjustment from aggregated performance (cached 10 minutes per instance). */
+export async function performanceSignals(): Promise<Map<string, number>> {
+  if (signals && Date.now() - signals.at < 10 * 60_000) return signals.map;
+  const map = new Map<string, number>();
+  try {
+    const { skillPerformance, ANALYSIS } = await import("./evaluation");
+    for (const p of await skillPerformance(30)) {
+      let adj = 0;
+      if (p.runs >= ANALYSIS.minRuns && p.quality !== null) adj += Math.max(-0.05, Math.min(0.05, ((p.quality - 0.8) / 0.2) * 0.05));
+      if (p.feedback.n >= ANALYSIS.minFeedback && p.feedback.positiveRate !== null) adj += p.feedback.positiveRate < ANALYSIS.lowPositive ? -0.02 : 0.01;
+      if (p.offered >= ANALYSIS.minOffered && (p.loadRate ?? 1) < ANALYSIS.lowLoadRate) adj -= 0.03;
+      if (adj) map.set(p.key, Math.max(-0.05, Math.min(0.05, Math.round(adj * 1000) / 1000)));
+    }
+  } catch { /* evidence unavailable: no adjustment */ }
+  signals = { at: Date.now(), map };
+  return map;
+}
+export function clearPerformanceSignals() { signals = null; }
 
 /** The L1 skill index appended to an agent's per-step context (empty string when nothing qualifies). */
 export function renderSkillIndex(skills: DiscoveredSkill[]): string {

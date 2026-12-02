@@ -105,6 +105,16 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     expect(Number(usage[0].cost_usd)).toBeGreaterThan(0);
   });
 
+  it("caches only the stable prefix of the system prompt when one is given", async () => {
+    const u = await makeUser();
+    await chat({ system: "STABLE AGENT PROMPT\n\nToday: 2026-12-02. Skills library: …", systemStableChars: "STABLE AGENT PROMPT".length,
+      messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } });
+    expect(captured.at(-1)!.body.system).toEqual([
+      { type: "text", text: "STABLE AGENT PROMPT", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\n\nToday: 2026-12-02. Skills library: …" },
+    ]);
+  });
+
   it("uses structured outputs for JSON and maps tiers to effort", async () => {
     const u = await makeUser();
     nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: '{"proceed":true,"reason":"ok"}' }] }];

@@ -12,7 +12,7 @@ import { Mono, ReasonDialog, useUsd } from "./shared";
 export interface Performance {
   key: string; runs: number; succeeded: number; successRate: number | null; quality: number | null; retries: number;
   avgCostUsd: number | null; recentAvgCostUsd: number | null; feedback: { n: number; positiveRate: number | null };
-  judge: { n: number; avg: number | null }; offered: number; loaded: number; loadRate: number | null; stepSuccessWhenUsed: number | null; workspaces: number;
+  judge: { n: number; avg: number | null }; offered: number; loaded: number; loadRate: number | null; avgLoadTokens?: number | null; stepSuccessWhenUsed: number | null; workspaces: number;
 }
 interface Rec { id: string; kind: string; skillKey: string | null; title: string; evidence: Record<string, unknown>; status: string; updatedAt: string }
 
@@ -76,7 +76,7 @@ export function IntelligenceTab() {
           <div className="overflow-x-auto px-5 pb-5">
             <Table><thead><tr>
               <Th>{t("adm.sk.int.skill")}</Th><Th>{t("adm.sk.int.runs")}</Th><Th>{t("adm.sk.int.success")}</Th><Th>{t("adm.sk.int.qualityScore")}</Th>
-              <Th>{t("adm.sk.int.feedback")}</Th><Th>{t("adm.sk.int.judge")}</Th><Th>{t("adm.sk.int.loadRate")}</Th><Th>{t("adm.sk.int.stepSuccess")}</Th><Th>{t("adm.sk.int.cost")}</Th>
+              <Th>{t("adm.sk.int.feedback")}</Th><Th>{t("adm.sk.int.judge")}</Th><Th>{t("adm.sk.int.loadRate")}</Th><Th>{t("adm.sk.int.stepSuccess")}</Th><Th>{t("adm.sk.int.loadTokens")}</Th><Th>{t("adm.sk.int.cost")}</Th>
             </tr></thead>
               <tbody>{perf.data.skills.map((p) => (
                 <tr key={p.key} data-testid="perf-row" data-key={p.key}>
@@ -86,6 +86,7 @@ export function IntelligenceTab() {
                   <Td>{p.judge.n ? `${score(p.judge.avg)} (${p.judge.n})` : "—"}</Td>
                   <Td>{p.offered ? `${share(p.loadRate)} (${p.loaded}/${p.offered})` : "—"}</Td>
                   <Td>{share(p.stepSuccessWhenUsed)}</Td>
+                  <Td>{p.avgLoadTokens ?? "—"}</Td>
                   <Td>{p.avgCostUsd === null ? "—" : usd(p.avgCostUsd)}{p.recentAvgCostUsd && p.avgCostUsd && p.recentAvgCostUsd > p.avgCostUsd * 1.5 ? <Badge tone="warning">{t("adm.sk.int.rising")}</Badge> : null}</Td>
                 </tr>
               ))}</tbody></Table>

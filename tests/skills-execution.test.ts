@@ -53,7 +53,7 @@ afterEach(() => { delete process.env.NEXUS_MOCK_DELAY_MS; });
 describe("single runs: telemetry, retry, timeout, failure", () => {
   it("records tokens, model, tier and attempts for every run", async () => {
     const key = await execSkill();
-    const r = await runSkill({ workspaceId: ws.workspaceId, key, input: { text: "Quarterly revenue grew 12%." }, userId: ws.userId, agentSlug });
+    const r = await runSkill({ workspaceId: ws.workspaceId, key, input: { text: "Quarterly revenue grew 12%." }, userId: ws.userId, agentSlug, tier: "standard" }); // pinned: tier learning may otherwise explore
     expect(r).toMatchObject({ status: "succeeded", attempts: 1, tier: "standard", errorKind: null });
     expect(r.usage.inputTokens).toBeGreaterThan(0);
     expect(r.usage.outputTokens).toBeGreaterThan(0);
@@ -67,7 +67,7 @@ describe("single runs: telemetry, retry, timeout, failure", () => {
 
   it("an output that breaks the contract is retried once, one tier higher, with the validation issues", async () => {
     const key = await execSkill();
-    const r = await runSkill({ workspaceId: ws.workspaceId, key, input: { text: "[invalid-once] fix me" }, userId: ws.userId, agentSlug });
+    const r = await runSkill({ workspaceId: ws.workspaceId, key, input: { text: "[invalid-once] fix me" }, userId: ws.userId, agentSlug, tier: "standard" }); // escalation from standard
     expect(r).toMatchObject({ status: "succeeded", attempts: 2, tier: "advanced" });
     const always = await runSkill({ workspaceId: ws.workspaceId, key, input: { text: "[invalid-always]" }, userId: ws.userId, agentSlug });
     expect(always).toMatchObject({ status: "invalid", attempts: 2, errorKind: "invalid_output" });

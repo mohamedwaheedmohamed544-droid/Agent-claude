@@ -29,6 +29,12 @@ export interface CallContext {
 
 export interface ChatRequest {
   system: string;
+  /**
+   * Prompt caching: the first `systemStableChars` characters of `system` are the same on every call (e.g. an agent's
+   * compiled prompt); the rest changes per call (date, skill index, memory). Providers that support it cache only the
+   * stable prefix, so per-step context no longer invalidates the cache.
+   */
+  systemStableChars?: number;
   messages: ChatMessage[];
   tools?: ToolSpec[];
   /** Constrains the reply to JSON matching this schema (Claude structured outputs). */
@@ -224,7 +230,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
     const reason = i === 0 ? decision.explanation : cand.reason;
     try {
       const res = await adapter(cand.provider).call({
-        model: cand.model, system: req.system, messages: req.messages, tools: req.tools, jsonSchema: req.jsonSchema,
+        model: cand.model, system: req.system, systemStableChars: req.systemStableChars, messages: req.messages, tools: req.tools, jsonSchema: req.jsonSchema,
         maxTokens: req.maxTokens ?? 32_000, tier,
       });
       const promptTokens = res.usage.input + res.usage.cacheRead + res.usage.cacheWrite;
