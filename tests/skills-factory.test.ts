@@ -258,7 +258,7 @@ describe("capability-gap recommendations", () => {
     await setConsent(b.workspaceId, b.userId, "owner", true, ["capability_gaps"], null);
     expect((await consentState(a.workspaceId)).transmitting).toBe(true);
     await analyzeGaps({ force: true });
-    const rec = (await listRecommendations()).find((r) => (r.evidence.terms as string[]).includes(tag))!;
+    const rec = (await listRecommendations()).find((r) => ((r.evidence.terms as string[] | undefined) ?? []).includes(tag))!;
     expect(rec).toMatchObject({ kind: "new", status: "proposed", evidence: { signals: 4, workspaces: 2 } });
     expect(rec.evidence.terms).toEqual(expect.arrayContaining(["payroll", "reconciliation"]));
     expect(JSON.stringify(rec)).not.toMatch(/Khalid|Jeddah|GOSI|March/); // single-request words never surface
@@ -266,7 +266,7 @@ describe("capability-gap recommendations", () => {
     // Re-analysis refreshes rather than duplicates; a dismissal is respected.
     await decideRecommendation(rec.id, "dismissed", owner);
     await analyzeGaps({ force: true });
-    const again = (await listRecommendations()).filter((r) => (r.evidence.terms as string[]).includes(tag));
+    const again = (await listRecommendations()).filter((r) => ((r.evidence.terms as string[] | undefined) ?? []).includes(tag));
     expect(again).toHaveLength(1);
     expect(again[0].status).toBe("dismissed");
     // Rate limit: a non-forced run right after does nothing.

@@ -197,10 +197,10 @@ export function FactoryTab({ onNavigate }: { onNavigate: (tab: SkillTab) => void
           actions={<Button size="sm" variant="outline" loading={analyzing} icon={<Sparkles className="size-4" />} onClick={analyze}>{t("adm.sk.fac.analyze")}</Button>} />
         {analyzeMsg && <div className="px-5 pb-3"><Alert tone={analyzeMsg.tone}>{analyzeMsg.text}</Alert></div>}
         {recResult && <div className="px-5 pb-3"><IntakeReportView result={recResult} /></div>}
-        {!data ? <div className="p-5"><Skeleton className="h-20" /></div> : !data.recommendations.length ? <p className="px-5 pb-5 text-sm text-fg-3">{t("adm.sk.fac.noRecs")}</p> : (
+        {!data ? <div className="p-5"><Skeleton className="h-20" /></div> : !data.recommendations.filter((r) => r.kind === "new").length ? <p className="px-5 pb-5 text-sm text-fg-3">{t("adm.sk.fac.noRecs")}</p> : (
           <Table>
             <thead><tr><Th>{t("adm.sk.fac.rec")}</Th><Th>{t("adm.sk.fac.evidence")}</Th><Th>{t("adm.sk.col.status")}</Th><Th /></tr></thead>
-            <tbody>{data.recommendations.map((r) => (
+            <tbody>{data.recommendations.filter((r) => r.kind === "new").map((r) => (
               <tr key={r.id} data-testid="recommendation-row">
                 <Td className="min-w-[14rem]">
                   <span className="block font-medium text-fg">{r.title}</span>

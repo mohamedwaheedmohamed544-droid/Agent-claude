@@ -10,6 +10,7 @@ import { pruneCache } from "@/lib/optimizer/cache";
 import { reencryptBatch } from "@/lib/security/key-rotation";
 import { cronHttpStatus, runCronJobs } from "@/lib/cron";
 import { analyzeGaps } from "@/lib/skills/factory/gaps";
+import { analyzePerformance } from "@/lib/skills/evaluation";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -44,6 +45,8 @@ export async function GET(req: NextRequest) {
     { name: "prune_cache", critical: false, run: () => pruneCache() },
     // Skills Factory: capability-gap recommendations (self rate-limited to about once a day; consenting workspaces only).
     { name: "skill_gaps", critical: false, run: () => analyzeGaps() },
+    // Skills intelligence: performance-based recommendations (self rate-limited to about once a day; never applied automatically).
+    { name: "skill_performance", critical: false, run: () => analyzePerformance() },
     { name: "prune_rate_limits", critical: false, run: () => pruneRateLimits() },
     { name: "prune_sessions", critical: false, run: () => query("DELETE FROM sessions WHERE expires_at < now()") },
     { name: "prune_admin_sessions", critical: false, run: () => query("DELETE FROM admin_panel_sessions WHERE expires_at < now()") },

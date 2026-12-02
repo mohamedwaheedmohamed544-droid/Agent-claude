@@ -1,5 +1,6 @@
 import { discoverSkills, indexTokens, recordGap, renderSkillIndex } from "../skills/discovery";
 import { getSkillSettings } from "../skills/settings";
+import { recordStepUsage } from "../skills/evaluation";
 import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import type Anthropic from "@anthropic-ai/sdk";
 import { query, queryOne } from "../db";
@@ -209,6 +210,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
   try {
     const result = await executeStep(agent, s, cp, optimizing);
     await outcome(true);
+    await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: true }).catch(() => {});
     if ((cp.compactionSavedTokens ?? 0) > 0) {
       await logEvent(s.workspaceId, "compaction", { agentSlug: agent.slug, purpose: "agent_step", tokensSaved: cp.compactionSavedTokens, detail: { stepId: s.stepId, removedTokens: cp.compactedTokens } });
     }
@@ -219,6 +221,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
       && (!(e instanceof AppError) || e.code === "invalid_model_output");
     if (quality) {
       await outcome(false);
+      await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: false }).catch(() => {});
       cp.lastAttemptFailed = true;
       await saveCheckpoint(s, cp);
     }

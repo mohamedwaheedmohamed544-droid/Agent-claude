@@ -44,7 +44,7 @@ test("the Skills center is in the panel navigation and its overview loads", asyn
   await expect(nav).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("skills-totals")).toBeVisible();
   await expect(page.getByTestId("skills-lifecycle")).toBeVisible();
-  for (const tab of ["Overview", "Library", "Domains", "Factory", "Assignments", "Dependencies", "Testing", "Analytics", "Security", "Configuration"]) {
+  for (const tab of ["Overview", "Library", "Domains", "Factory", "Assignments", "Dependencies", "Testing", "Analytics", "Intelligence", "Security", "Configuration"]) {
     await expect(page.getByRole("tab", { name: tab })).toBeVisible();
   }
   // Every tab renders without errors (the pageerror handler fails the test otherwise).
@@ -228,6 +228,19 @@ test("factory: import a SKILL.md file as a draft", async ({ page }) => {
   await expect(result).toContainText("Drafted");
   await expect(result).toContainText(name.replace(/-/g, "_"));
   await expect(page.getByTestId("import-row").first()).toHaveAttribute("data-status", "drafted");
+});
+
+test("intelligence: run performance analysis, see quality per skill, open a skill's quality evidence", async ({ page }) => {
+  await adminSession(page);
+  await open(page, "intelligence");
+  const panel = page.getByTestId("skills-intelligence");
+  await expect(panel).toBeVisible();
+  await panel.getByTestId("analyze-performance").click();
+  await expect(page.getByText(/Analysed \d+ skills/)).toBeVisible();
+  await page.goto(`${ADMIN}/admin-panel/skills/${KEY}?section=quality`);
+  await expect(page.getByTestId("skill-quality")).toBeVisible();
+  await expect(page.getByTestId("skill-quality")).toContainText("By agent");
+  await expect(page.getByTestId("evaluate-criteria")).toBeVisible();
 });
 
 test("Arabic: the Skills center renders right-to-left with Arabic labels", async ({ page, context }) => {
