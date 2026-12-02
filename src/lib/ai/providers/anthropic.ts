@@ -67,7 +67,12 @@ export const anthropicAdapter: ProviderAdapter = {
         assistantContent: res.content,
         stopReason: res.stop_reason,
         model: res.model ?? req.model,
-        usage: { input: u?.input_tokens ?? 0, output: u?.output_tokens ?? 0, cacheRead: u?.cache_read_input_tokens ?? 0, cacheWrite: u?.cache_creation_input_tokens ?? 0 },
+        usage: {
+          input: u?.input_tokens ?? 0, output: u?.output_tokens ?? 0, cacheRead: u?.cache_read_input_tokens ?? 0, cacheWrite: u?.cache_creation_input_tokens ?? 0,
+          cacheWrite1h: (u as { cache_creation?: { ephemeral_1h_input_tokens?: number } } | undefined)?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+          searches: (u as { server_tool_use?: { web_search_requests?: number } } | undefined)?.server_tool_use?.web_search_requests ?? 0,
+        },
+        requestId: res.id ?? null,
         refusal: res.stop_reason === "refusal" ? details?.category ?? "declined" : null,
       };
     } catch (e) {

@@ -74,19 +74,20 @@ function pricingTable(): Array<[string, number, number]> {
 }
 
 /**
- * Estimated cost. Cache reads bill at ~0.1× and cache writes at ~1.25× the input rate.
- * `extraUsd` covers server-tool fees (e.g. web search at $10 per 1,000 searches).
+ * Estimated cost. Cache reads bill at ~0.1× the input rate; cache writes at ~1.25× (5-minute) or ~2× (1-hour, `write1h`
+ * is the part of `write` written with a 1-hour lifetime). `extraUsd` covers server-tool fees (e.g. web search).
  */
 export function estimateCostUsd(
   model: string, inputTokens: number, outputTokens: number,
-  cache: { read?: number; write?: number } = {}, extraUsd = 0,
+  cache: { read?: number; write?: number; write1h?: number } = {}, extraUsd = 0,
 ): number {
   const entry = pricingTable()
     .filter(([p]) => model.startsWith(p))
     .sort((a, b) => b[0].length - a[0].length)[0];
   if (!entry) return extraUsd;
   const inRate = entry[1] / 1_000_000;
-  return inputTokens * inRate + (cache.read ?? 0) * inRate * 0.1 + (cache.write ?? 0) * inRate * 1.25 +
+  const write1h = Math.min(cache.write1h ?? 0, cache.write ?? 0);
+  return inputTokens * inRate + (cache.read ?? 0) * inRate * 0.1 + ((cache.write ?? 0) - write1h) * inRate * 1.25 + write1h * inRate * 2 +
     outputTokens * (entry[2] / 1_000_000) + extraUsd;
 }
 

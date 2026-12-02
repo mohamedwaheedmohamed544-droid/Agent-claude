@@ -100,21 +100,61 @@ export function anthropic(): Anthropic {
   return client;
 }
 
-async function recordUsage(
-  ctx: CallContext, model: string, promptTokens: number, completionTokens: number,
-  latencyMs: number, success: boolean, error?: string, costUsd?: number,
-  route: { provider?: ProviderId; reason?: string | null; fallbackFrom?: string | null } = {},
-): Promise<number> {
-  const cost = costUsd ?? estimateCostUsd(model, promptTokens, completionTokens);
-  await query(
-    `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error, provider, route_reason, fallback_from)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-    [ctx.workspaceId, ctx.userId ?? null, ctx.taskId ?? null, ctx.agentSlug ?? null, model, ctx.purpose,
-      promptTokens, completionTokens, cost, latencyMs, success, error ? redactSecrets(error).slice(0, 500) : null,
-      route.provider ?? "anthropic", route.reason?.slice(0, 500) ?? null, route.fallbackFrom ?? null],
-  ).catch((e) => console.error("[usage] record failed", e.message));
-  return cost;
+/** One AI call as recorded for metering. Token components come from the provider's response, never from estimates. */
+export interface UsageRecord {
+  model: string;
+  provider: ProviderId | "voyage";
+  /** Uncached input tokens. */
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cacheWrite1h?: number;
+  searches?: number;
+  reasoning?: number;
+  requestId?: string | null;
+  latencyMs: number;
+  success: boolean;
+  error?: string;
+  /** Known cost (USD); otherwise estimated from the components. */
+  costUsd?: number;
+  routeReason?: string | null;
+  fallbackFrom?: string | null;
 }
+
+const RECORD_ATTEMPTS = 3;
+
+/**
+ * Writes one usage record. Usage is what customers will be charged for, so a failed write is retried; if it still fails
+ * the complete record is logged as a structured error (usage.record_failed) so it can be reconciled, and the call's
+ * result is still returned (the provider has already done, and billed, the work).
+ */
+async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
+  const cost = r.costUsd ?? estimateCostUsd(r.model, r.input, r.output, { read: r.cacheRead, write: r.cacheWrite, write1h: r.cacheWrite1h }, (r.searches ?? 0) * WEB_SEARCH_USD);
+  const promptTokens = r.input + (r.cacheRead ?? 0) + (r.cacheWrite ?? 0);
+  const params = [ctx.workspaceId, ctx.userId ?? null, ctx.taskId ?? null, ctx.agentSlug ?? null, r.model, ctx.purpose,
+    promptTokens, r.output, cost, r.latencyMs, r.success, r.error ? redactSecrets(r.error).slice(0, 500) : null,
+    r.provider, r.routeReason?.slice(0, 500) ?? null, r.fallbackFrom ?? null,
+    r.input, r.cacheRead ?? 0, r.cacheWrite ?? 0, r.cacheWrite1h ?? 0, r.searches ?? 0, r.reasoning ?? 0, r.requestId?.slice(0, 200) ?? null];
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await query(
+        `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error,
+           provider, route_reason, fallback_from, input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, search_requests, reasoning_tokens, provider_request_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, params);
+      return cost;
+    } catch (e) {
+      if (attempt >= RECORD_ATTEMPTS) {
+        console.error(JSON.stringify({ level: "error", msg: "usage.record_failed", error: (e as Error).message, ctx: { ...ctx }, record: { ...r, error: r.error ? redactSecrets(r.error).slice(0, 500) : undefined, costUsd: cost } }));
+        return cost;
+      }
+      await new Promise((res) => setTimeout(res, 100 * 4 ** (attempt - 1)));
+    }
+  }
+}
+
+/** Claude web search fee per search (USD 10 per 1,000). Replaced by the published rate card in the pricing engine. */
+const WEB_SEARCH_USD = 0.01;
 
 
 /**
@@ -171,7 +211,8 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
     classification: level, provider: req.provider ?? null, model: req.modelOverride ?? null });
   const hit = await cacheGet(req.ctx.workspaceId, key, check);
   if (hit) {
-    await recordUsage(req.ctx, `cache:${hit.model}`, 0, 0, 0, true, undefined, 0, { provider: hit.provider as ProviderId, reason: "reused an identical earlier decision (runtime cache)" });
+    await recordUsage(req.ctx, { model: `cache:${hit.model}`, provider: hit.provider as ProviderId, input: 0, output: 0, latencyMs: 0, success: true, costUsd: 0,
+      routeReason: "reused an identical earlier decision (runtime cache)" });
     await logEvent(req.ctx.workspaceId, "cache_hit", { agentSlug: req.ctx.agentSlug, purpose: req.ctx.purpose, tokensSaved: hit.promptTokens + hit.completionTokens, usdSaved: hit.costUsd });
     return {
       content: hit.content, toolCalls: [], stopReason: "end_turn", model: hit.model, provider: hit.provider as ProviderId,
@@ -210,8 +251,8 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
       ...r.toolCalls.map((t) => ({ type: "tool_use", id: t.id, name: t.name, input: t.input })),
     ] as unknown as AssistantContent;
     const c0 = decision.candidates[0];
-    const cost = await recordUsage(req.ctx, "mock", r.promptTokens, r.completionTokens, Date.now() - started, true, undefined, undefined,
-      { provider: c0.provider, reason: decision.explanation });
+    const cost = await recordUsage(req.ctx, { model: "mock", provider: c0.provider, input: r.promptTokens, output: r.completionTokens, latencyMs: Date.now() - started,
+      success: true, routeReason: decision.explanation });
     return {
       content: r.content, toolCalls: r.toolCalls, assistantContent, stopReason: r.toolCalls.length ? "tool_use" : "end_turn",
       model: "mock", usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, costUsd: cost }, usedFallback: false, provider: c0.provider,
@@ -234,9 +275,11 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
         maxTokens: req.maxTokens ?? 32_000, tier,
       });
       const promptTokens = res.usage.input + res.usage.cacheRead + res.usage.cacheWrite;
-      const cost = await recordUsage(req.ctx, res.model, promptTokens, res.usage.output, Date.now() - started, !res.refusal, res.refusal ? `declined: ${res.refusal}` : undefined,
-        estimateCostUsd(res.model, res.usage.input, res.usage.output, { read: res.usage.cacheRead, write: res.usage.cacheWrite }),
-        { provider: cand.provider, reason, fallbackFrom: previous });
+      const cost = await recordUsage(req.ctx, {
+        model: res.model, provider: cand.provider, input: res.usage.input, output: res.usage.output, cacheRead: res.usage.cacheRead, cacheWrite: res.usage.cacheWrite,
+        cacheWrite1h: res.usage.cacheWrite1h, searches: res.usage.searches, reasoning: res.usage.reasoning, requestId: res.requestId,
+        latencyMs: Date.now() - started, success: !res.refusal, error: res.refusal ? `declined: ${res.refusal}` : undefined, routeReason: reason, fallbackFrom: previous,
+      });
       if (res.refusal) throw new AppError(422, "model_refusal", `The model declined this request (${res.refusal}).`);
       return {
         content: res.content, toolCalls: res.toolCalls, assistantContent: res.assistantContent, stopReason: res.stopReason, model: res.model,
@@ -245,7 +288,8 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
     } catch (e) {
       if (e instanceof AppError) throw e; // refusal: do not shop the request around to other models
       const pe = e instanceof ProviderError ? e : new ProviderError(cand.provider, "retryable", e instanceof Error ? e.message : String(e));
-      await recordUsage(req.ctx, cand.model, 0, 0, Date.now() - started, false, pe.message, 0, { provider: cand.provider, reason, fallbackFrom: previous });
+      await recordUsage(req.ctx, { model: cand.model, provider: cand.provider, input: 0, output: 0, latencyMs: Date.now() - started, success: false, error: pe.message, costUsd: 0,
+        routeReason: reason, fallbackFrom: previous });
       lastErr = pe;
       previous = `${cand.provider}/${cand.model}`;
       if (pe.kind === "account") {
@@ -303,10 +347,10 @@ export async function embed(
       });
       const body = (await res.json().catch(() => null)) as { data?: Array<{ embedding: number[]; index: number }>; usage?: { total_tokens?: number }; detail?: string } | null;
       if (!res.ok || !body?.data) throw new Error(`HTTP ${res.status}${body?.detail ? `: ${body.detail}` : ""}`);
-      await recordUsage(ctx, model, body.usage?.total_tokens ?? 0, 0, Date.now() - started, true);
+      await recordUsage(ctx, { model, provider: "voyage", input: body.usage?.total_tokens ?? 0, output: 0, latencyMs: Date.now() - started, success: true });
       out.push(...body.data.sort((a, b) => a.index - b.index).map((d) => d.embedding));
     } catch (e) {
-      await recordUsage(ctx, model, 0, 0, Date.now() - started, false, e instanceof Error ? e.message : String(e));
+      await recordUsage(ctx, { model, provider: "voyage", input: 0, output: 0, latencyMs: Date.now() - started, success: false, error: e instanceof Error ? e.message : String(e), costUsd: 0 });
       throw new AppError(502, "embedding_error", `Embedding failed: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   }
@@ -341,7 +385,8 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   const sources: WebSearchResult["sources"] = [];
   let answer = "";
   const started = Date.now();
-  let totals = { prompt: 0, output: 0, cost: 0 };
+  let totals = { input: 0, output: 0, read: 0, write: 0, searches: 0, cost: 0 };
+  let requestId: string | null = null;
   try {
     for (let turn = 0; turn < 4; turn++) {
       const res = await anthropic().beta.messages.stream({
@@ -356,9 +401,10 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
       }).finalMessage();
       const u = usageOf(res.usage);
       totals = {
-        prompt: totals.prompt + u.promptTokens, output: totals.output + u.output,
-        cost: totals.cost + estimateCostUsd(res.model ?? model, u.input, u.output, { read: u.read, write: u.write }, u.searches * 0.01),
+        input: totals.input + u.input, output: totals.output + u.output, read: totals.read + u.read, write: totals.write + u.write, searches: totals.searches + u.searches,
+        cost: totals.cost + estimateCostUsd(res.model ?? model, u.input, u.output, { read: u.read, write: u.write }, u.searches * WEB_SEARCH_USD),
       };
+      requestId = res.id ?? requestId;
       for (const block of res.content) {
         if (block.type === "text") {
           answer += block.text;
@@ -373,12 +419,15 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
       if (res.stop_reason !== "pause_turn") break;
       messages.push({ role: "assistant", content: res.content });
     }
-    await recordUsage(ctx, model, totals.prompt, totals.output, Date.now() - started, true, undefined, totals.cost, { provider: "anthropic", reason: "web search (Claude server tool)" });
+    await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
+      requestId, latencyMs: Date.now() - started, success: true, costUsd: totals.cost, routeReason: "web search (Claude server tool)" });
     if (!answer.trim() && !sources.length) throw new Error("Web search returned no results");
     return { answer: answer.trim(), sources: sources.slice(0, 20) };
   } catch (e) {
     if (e instanceof AppError) throw e;
-    await recordUsage(ctx, model, totals.prompt, totals.output, Date.now() - started, false, e instanceof Error ? e.message : String(e), totals.cost);
+    // Searches already run are billed by the provider even when the call fails afterwards: record what was used.
+    await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
+      requestId, latencyMs: Date.now() - started, success: false, error: e instanceof Error ? e.message : String(e), costUsd: totals.cost });
     const acct = accountError(e);
     if (acct) throw acct;
     throw new AppError(502, "web_search_error", `Web search failed: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);

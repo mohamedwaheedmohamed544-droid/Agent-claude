@@ -86,9 +86,10 @@ export const openaiAdapter: ProviderAdapter = {
     }
     if (!res.ok) { const e = await readError(res); throw classify(res.status, e.message, e.code); }
     const j = await readJson<{
+      id?: string;
       model?: string;
       choices: Array<{ finish_reason: string; message: { content: string | null; refusal?: string | null; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
+      usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } };
     }>("openai", res);
     const c = j.choices?.[0];
     if (!c) throw new ProviderError("openai", "retryable", "OpenAI returned no choices");
@@ -110,7 +111,9 @@ export const openaiAdapter: ProviderAdapter = {
       ] as unknown as ProviderResult["assistantContent"],
       stopReason: refusal ? "refusal" : toolCalls.length ? "tool_use" : c.finish_reason === "length" ? "max_tokens" : "end_turn",
       model: j.model ?? req.model,
-      usage: { input: Math.max(0, (j.usage?.prompt_tokens ?? 0) - cached), output: j.usage?.completion_tokens ?? 0, cacheRead: cached, cacheWrite: 0 },
+      usage: { input: Math.max(0, (j.usage?.prompt_tokens ?? 0) - cached), output: j.usage?.completion_tokens ?? 0, cacheRead: cached, cacheWrite: 0,
+        reasoning: j.usage?.completion_tokens_details?.reasoning_tokens ?? 0 },
+      requestId: j.id ?? null,
       refusal,
     };
   },
