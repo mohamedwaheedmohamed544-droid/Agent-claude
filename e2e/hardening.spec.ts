@@ -32,11 +32,11 @@ test.describe("Security hardening", () => {
     const ctx = await pwRequest.newContext({ baseURL });
     await signup(ctx);
     const h = { origin: baseURL! };
-    expect((await ctx.patch("/api/settings", { headers: h, data: { dailyTokenLimit: 7000 } })).status()).toBe(200);
+    expect((await ctx.patch("/api/settings", { headers: h, data: { dailyCreditLimit: 7000 } })).status()).toBe(200);
     expect((await ctx.post("/api/settings/emergency-stop", { data: { active: true } })).status()).toBe(200);
     expect((await ctx.patch("/api/settings", { headers: h, data: { workspaceName: "Renamed Co" } })).status()).toBe(200);
     const s = (await (await ctx.get("/api/settings")).json()).settings;
-    expect(s).toMatchObject({ dailyTokenLimit: 7000, emergencyStop: true });
+    expect(s).toMatchObject({ dailyCreditLimit: 7000, emergencyStop: true });
     expect((await ctx.post("/api/settings/emergency-stop", { data: { active: false } })).status()).toBe(200);
   });
 
