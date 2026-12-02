@@ -93,6 +93,7 @@ export const googleAdapter: ProviderAdapter = {
     }
     if (!res.ok) { const e = await readError(res); throw classify(res.status, e.message, e.code); }
     const j = await readJson<{
+      responseId?: string;
       modelVersion?: string;
       candidates?: Array<{ finishReason?: string; content?: { parts?: Part[] } }>;
       promptFeedback?: { blockReason?: string };
@@ -114,7 +115,9 @@ export const googleAdapter: ProviderAdapter = {
       ] as unknown as ProviderResult["assistantContent"],
       stopReason: refusal ? "refusal" : toolCalls.length ? "tool_use" : cand?.finishReason === "MAX_TOKENS" ? "max_tokens" : "end_turn",
       model: j.modelVersion ?? req.model,
-      usage: { input: Math.max(0, (u.promptTokenCount ?? 0) - cached), output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0), cacheRead: cached, cacheWrite: 0 },
+      usage: { input: Math.max(0, (u.promptTokenCount ?? 0) - cached), output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0), cacheRead: cached, cacheWrite: 0,
+        reasoning: u.thoughtsTokenCount ?? 0 },
+      requestId: j.responseId ?? null,
       refusal,
     };
   },

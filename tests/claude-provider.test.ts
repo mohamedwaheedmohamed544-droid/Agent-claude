@@ -105,6 +105,43 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     expect(Number(usage[0].cost_usd)).toBeGreaterThan(0);
   });
 
+  it("records every billable usage component and the provider's request id", async () => {
+    const u = await makeUser();
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "done" }],
+      usage: { input_tokens: 120, cache_read_input_tokens: 900, cache_creation_input_tokens: 300,
+        cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 200 }, server_tool_use: { web_search_requests: 3 } } }];
+    await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "agent_step" } });
+    const row = (await query<Record<string, unknown>>(
+      `SELECT provider, prompt_tokens, completion_tokens, input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, search_requests,
+              provider_request_id, cost_usd FROM usage_records WHERE workspace_id=$1`, [u.workspaceId]))[0];
+    expect(row).toMatchObject({ provider: "anthropic", prompt_tokens: 1320, completion_tokens: 40, input_tokens: 120, cache_read_tokens: 900,
+      cache_write_tokens: 300, cache_write_1h_tokens: 200, search_requests: 3, provider_request_id: "msg_test" });
+    // Searches are part of the cost (USD 10 per 1,000) and 1-hour cache writes cost more than 5-minute ones.
+    const inRate = 4 / 1e6, outRate = 20 / 1e6;
+    const expected = 120 * inRate + 900 * inRate * 0.1 + 100 * inRate * 1.25 + 200 * inRate * 2 + 40 * outRate + 3 * 0.01;
+    expect(Number(row.cost_usd)).toBeCloseTo(expected, 6);
+  });
+
+  it("records Voyage embeddings as provider voyage, not anthropic", async () => {
+    const u = await makeUser();
+    process.env.VOYAGE_API_KEY = "voyage-test-key";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith("https://api.voyageai.com/")) {
+        return new Response(JSON.stringify({ data: [{ index: 0, embedding: new Array(1024).fill(0.01) }], usage: { total_tokens: 37 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      await embed(["hello"], { workspaceId: u.workspaceId, purpose: "embedding" });
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.VOYAGE_API_KEY;
+    }
+    const row = (await query<{ provider: string; input_tokens: number; model: string }>("SELECT provider, input_tokens, model FROM usage_records WHERE workspace_id=$1", [u.workspaceId]))[0];
+    expect(row).toMatchObject({ provider: "voyage", input_tokens: 37 });
+  });
+
   it("caches only the stable prefix of the system prompt when one is given", async () => {
     const u = await makeUser();
     await chat({ system: "STABLE AGENT PROMPT\n\nToday: 2026-12-02. Skills library: …", systemStableChars: "STABLE AGENT PROMPT".length,

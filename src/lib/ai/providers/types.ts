@@ -31,7 +31,15 @@ export interface ProviderResult {
   assistantContent: AssistantContent;
   stopReason: string | null;
   model: string;
-  usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /**
+   * Authoritative usage from the provider's response. `input` excludes cached tokens. `cacheWrite1h` is the part of
+   * `cacheWrite` written with a 1-hour lifetime (billed higher than 5-minute writes). `searches` = server-side web
+   * searches run during the call. `reasoning` = reasoning tokens when the provider reports them (already included in
+   * `output`, where every provider bills them).
+   */
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number; searches?: number; reasoning?: number };
+  /** The provider's id for this request/response, for reconciliation with its usage reports. */
+  requestId?: string | null;
   refusal: string | null;
 }
 
