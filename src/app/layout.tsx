@@ -31,7 +31,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       </head>
       <body className="antialiased">
         {children}
-        <SpeedInsights />
+        {/* Vercel serves its script only on Vercel; elsewhere (local, CI, e2e) it would 404 and log errors. */}
+        {process.env.VERCEL ? <SpeedInsights /> : null}
       </body>
     </html>
   );
