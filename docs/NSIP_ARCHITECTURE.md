@@ -783,3 +783,4 @@ All findings in the Skills scope are fixed and verified. **P-7** (retention for 
 - `e2e/admin-skills.spec.ts` adds a test for the Intelligence tab, "Analyse now" and the skill Quality section.
 - Full unit suite: 533/533 **three runs in a row**.
 - Production build: passes.
+- **End-to-end suite (all projects, fresh database):** 71 passed.
