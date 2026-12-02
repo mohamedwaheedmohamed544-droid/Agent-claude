@@ -255,6 +255,23 @@ test("factory: bulk import a bundle of skills; each becomes a draft or says why 
   await expect(result.locator('[data-testid="bundle-item"][data-status="rejected"]')).toContainText("policy_override");
 });
 
+test("library: select imported drafts and approve & activate them in one go", async ({ page }) => {
+  await adminSession(page);
+  const key = `bulk_ok_${RUN}`; // imported as a draft by the bulk-import test above
+  await open(page, "library");
+  await page.getByLabel("Search by name, key or keyword").fill(key);
+  const row = page.locator(`[data-testid="library-row"][data-key="${key}"]`);
+  await expect(row).toBeVisible();
+  await row.getByRole("checkbox").check();
+  await page.getByTestId("release-selected").click();
+  const dialog = page.getByTestId("release-dialog");
+  await dialog.getByLabel("Reason").fill("bulk release test");
+  await page.getByTestId("release-confirm").click();
+  await expect(page.getByTestId("release-summary")).toHaveText("1 activated, 0 held for review, 0 skipped, 0 failed.");
+  await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await expect(row.getByText("Active")).toBeVisible();
+});
+
 test("intelligence: run performance analysis, see quality per skill, open a skill's quality evidence", async ({ page }) => {
   await adminSession(page);
   await open(page, "intelligence");

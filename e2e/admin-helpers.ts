@@ -25,7 +25,13 @@ export async function resetPanel() {
 
 /** Calls the panel's API from inside the page, exactly as the panel's own screens do. */
 export async function adminApi(page: Page, path: string, init: { method?: string; body?: unknown } = {}) {
-  if (!page.url().startsWith(ADMIN)) await page.goto(`${ADMIN}/admin-panel/login`);
+  if (!page.url().startsWith(ADMIN)) {
+    // The first visit can be interrupted by a second navigation to the same page (the dev server reloading after it
+    // compiles the route); retry once rather than fail the test on that race.
+    try { await page.goto(`${ADMIN}/admin-panel/login`); }
+    catch (e) { if (!/interrupted by another navigation/.test(String(e))) throw e; await page.waitForLoadState("load"); }
+    if (!page.url().startsWith(ADMIN)) await page.goto(`${ADMIN}/admin-panel/login`);
+  }
   return page.evaluate(async ({ path, init }) => {
     const res = await fetch(path, { method: init.method ?? (init.body !== undefined ? "POST" : "GET"), credentials: "same-origin",
       headers: init.body !== undefined ? { "content-type": "application/json" } : undefined, body: init.body !== undefined ? JSON.stringify(init.body) : undefined });

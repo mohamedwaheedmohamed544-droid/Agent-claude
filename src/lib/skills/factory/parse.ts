@@ -231,6 +231,14 @@ export async function parseSkillPackage(buf: Buffer): Promise<ParsedSkill> {
     }
   };
   const usable = entries.filter((e) => !/(^|\/)(__MACOSX|\.git|\.DS_Store|\.[^/]+)(\/|$)/.test(e.name));
+  // A file with several skill folders is a bundle: importing it here used to take the first skill silently.
+  const manifestsAt = (depth: number) => new Set(usable.filter((e) => /(^|\/)(SKILL\.md|skill\.json)$/i.test(e.name) && e.name.split("/").length === depth)
+    .map((e) => e.name.split("/").slice(0, -1).join("/")));
+  const top = manifestsAt(2), wrapped = manifestsAt(3);
+  const skillsInFile = !manifestsAt(1).size ? (top.size || wrapped.size) : 1;
+  if (skillsInFile > 1) {
+    throw new AppError(400, "skill_bundle_detected", `This file contains ${skillsInFile} skills. Turn on "This file is a bundle of several skills" to import them all.`);
+  }
   const manifest = usable.find((e) => /(^|\/)SKILL\.md$/i.test(e.name) && e.name.split("/").length <= 2) ?? usable.find((e) => /(^|\/)skill\.json$/i.test(e.name) && e.name.split("/").length <= 2);
   if (!manifest) throw reject("The package must contain SKILL.md or skill.json at its root (or in one top-level folder)");
   const root = manifest.name.includes("/") ? manifest.name.slice(0, manifest.name.lastIndexOf("/") + 1) : "";
