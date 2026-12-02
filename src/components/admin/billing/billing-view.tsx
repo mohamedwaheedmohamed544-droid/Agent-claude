@@ -9,9 +9,10 @@ import { PackagesTab } from "./packages-tab";
 import { SettingsTab } from "./settings-tab";
 import { RequestsTab } from "./requests-tab";
 import { RatesTab } from "./rates-tab";
+import { PreviewTab } from "./preview-tab";
 import { pct, useNum, useSar } from "./shared";
 
-type Tab = "overview" | "requests" | "plans" | "packages" | "rates" | "settings";
+type Tab = "overview" | "requests" | "preview" | "plans" | "packages" | "rates" | "settings";
 
 interface Overview {
   settings: { version: number; creditValueSar: number; targetMargin: number };
@@ -32,12 +33,13 @@ export function BillingView() {
   return (
     <div className="space-y-6">
       <PageHeader title={t("adm.nav.billing")} description={t("adm.bill.desc")}
-        actions={<Tabs<Tab> value={tab} onChange={setTab} items={(["overview", "requests", "plans", "packages", "rates", "settings"] as const).map((v) => ({
+        actions={<Tabs<Tab> value={tab} onChange={setTab} items={(["overview", "requests", "preview", "plans", "packages", "rates", "settings"] as const).map((v) => ({
           value: v, label: t(`adm.bill.tab.${v}`), ...(v === "requests" && pendingCount ? { count: pendingCount } : {}) }))} />} />
       {tab === "overview" && <OverviewTab />}
       {tab === "requests" && <RequestsTab onChanged={() => void pending.reload()} />}
       {tab === "plans" && <PlansTab />}
       {tab === "packages" && <PackagesTab />}
+      {tab === "preview" && <PreviewTab />}
       {tab === "rates" && <RatesTab />}
       {tab === "settings" && <SettingsTab />}
     </div>

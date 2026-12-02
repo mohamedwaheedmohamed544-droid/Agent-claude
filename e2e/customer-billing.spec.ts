@@ -101,7 +101,7 @@ test("customer requests a plan and a top-up, the team completes them, the custom
 
   // Token usage everywhere the customer used to see cost.
   await c.page.goto("/analytics");
-  await expect(c.page.getByText("Daily credits used")).toBeVisible();
+  await expect(c.page.getByRole("heading", { name: "Daily credits used" })).toBeVisible();
   await expect(c.page.getByText("Credits per completed task")).toBeVisible();
   await snap(c.page, "customer-analytics");
   await c.page.goto("/");

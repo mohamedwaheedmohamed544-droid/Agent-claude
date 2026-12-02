@@ -35,6 +35,9 @@ const toSettings = (r: Row): BillingSettings => ({
   consumptionOrder: r.consumption_order, reason: r.reason, createdBy: r.created_by, createdAt: r.created_at,
 });
 
+/** Called after the settings change (the pricing engine registers to drop its cached copy). */
+export const settingsChangeListeners: Array<() => void> = [];
+
 export async function getBillingSettings(client?: Queryable): Promise<BillingSettings> {
   const r = await queryOne<Row>("SELECT * FROM billing_settings ORDER BY version DESC LIMIT 1", [], client);
   if (!r) throw new Error("billing_settings has no version (migration 039 not applied)");
@@ -84,6 +87,7 @@ export async function updateBillingSettings(i: BillingSettingsInput & { reason: 
       [before.version + 1, i.creditValueSar, i.targetMargin, i.minExecutionCredits, i.validityDays.purchased, i.validityDays.promotional,
         i.validityDays.enterprise, i.consumptionOrder, i.reason, i.actorLabel], c);
     const after = toSettings(row!);
+    for (const fn of settingsChangeListeners) fn();
     await platformAudit({ actorLabel: i.actorLabel, action: "billing.settings.updated", targetType: "billing_settings", targetId: String(after.version),
       reason: i.reason, ip: i.ip ?? null, metadata: { from: snapshot(before), to: snapshot(after) } }, c);
     return after;

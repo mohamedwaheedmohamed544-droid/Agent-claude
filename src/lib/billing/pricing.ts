@@ -13,7 +13,7 @@
 import { query, queryOne, transaction, type Queryable } from "../db";
 import { badRequest, conflict, notFound } from "../errors";
 import { platformAudit } from "../platform/audit";
-import { getBillingSettings, type BillingSettings } from "./settings";
+import { getBillingSettings, settingsChangeListeners, type BillingSettings } from "./settings";
 
 export const RATE_PROVIDERS = ["anthropic", "openai", "google", "voyage"] as const;
 export type RateProvider = (typeof RATE_PROVIDERS)[number];
@@ -99,6 +99,7 @@ export async function setFx(p: { sarPerUsd: number; reason: string; actorLabel: 
     const before = await currentFx(c);
     const r = await queryOne<{ version: number; sar_per_unit: string; reason: string | null; created_by: string; created_at: Date }>(
       "INSERT INTO fx_rates(version, sar_per_unit, reason, created_by) VALUES ($1,$2,$3,$4) RETURNING *", [before.version + 1, p.sarPerUsd, p.reason.trim(), p.actorLabel], c);
+    invalidatePricingCache();
     await platformAudit({ actorLabel: p.actorLabel, action: "billing.fx.updated", targetType: "fx_rate", targetId: String(r!.version), reason: p.reason, ip: p.ip ?? null,
       metadata: { from: before.sarPerUsd, to: p.sarPerUsd } }, c);
     return toFx(r!);
@@ -229,6 +230,7 @@ export async function publishCard(p: { id: string; effectiveFrom?: Date | null; 
     const last = await queryOne<{ at: Date }>("SELECT max(effective_from) AS at FROM rate_cards WHERE provider=$1 AND status='published'", [card.provider], c);
     if (last?.at && at.getTime() < last.at.getTime()) throw badRequest("The effective date must not be earlier than the provider's latest published card.");
     await query("UPDATE rate_cards SET status='published', effective_from=$2, published_by=$3, published_at=now() WHERE id=$1", [p.id, at, p.actorLabel], c);
+    invalidatePricingCache();
     await platformAudit({ actorLabel: p.actorLabel, action: "billing.rate_card.published", targetType: "rate_card", targetId: p.id, reason: p.reason, ip: p.ip ?? null,
       metadata: { provider: card.provider, version: card.version, effectiveFrom: at, items: card.items } }, c);
   });
@@ -283,4 +285,57 @@ export async function unpricedModels(days = 30): Promise<Array<{ provider: strin
     if (!card || !pickItem(card.items, u.model)) out.push({ provider: u.provider, model: u.model, calls: u.calls, lastUsedAt: u.last_used });
   }
   return out;
+}
+
+// ───────────────────────── Pricing at record time ─────────────────────────
+
+export interface CallPricing {
+  status: "priced" | "unpriced" | "free";
+  costUsd: number | null;
+  costSar: number;
+  priceSar: number;
+  versions: { card: string; cardVersion: number; pattern: string; fx: number; settings: number } | null;
+}
+
+const CACHE_MS = 30_000;
+let cache: { at: number; cards: Map<string, RateCard[]>; fx: FxRate; settings: BillingSettings } | null = null;
+
+/** Drops this instance's cached cards / exchange rate / settings (called after any change; others expire in 30 s). */
+export function invalidatePricingCache() { cache = null; }
+settingsChangeListeners.push(invalidatePricingCache);
+
+async function pricingContext() {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache;
+  const [published, fx, settings] = await Promise.all([
+    loadCards("WHERE status='published' ORDER BY provider, effective_from DESC, version DESC", []), currentFx(), getBillingSettings(),
+  ]);
+  const cards = new Map<string, RateCard[]>();
+  for (const c of published) cards.set(c.provider, [...(cards.get(c.provider) ?? []), c]);
+  cache = { at: Date.now(), cards, fx, settings };
+  return cache;
+}
+
+/**
+ * Prices one recorded call with the card in force for its provider and model, the current exchange rate and settings.
+ * Calls with no billable usage are 'free'; models no published card covers are 'unpriced'. Never throws: a pricing
+ * problem must not lose the usage record (it is recorded as unpriced and logged).
+ */
+export async function priceCall(provider: string, model: string, usage: CallUsage, at: Date = new Date()): Promise<CallPricing> {
+  const billable = usage.input + usage.output + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.searches ?? 0);
+  if (!billable) return { status: "free", costUsd: 0, costSar: 0, priceSar: 0, versions: null };
+  try {
+    const ctx = await pricingContext();
+    const card = (ctx.cards.get(provider) ?? []).find((c) => c.effectiveFrom && c.effectiveFrom.getTime() <= at.getTime()) ?? null;
+    const item = card ? pickItem(card.items, model) : null;
+    if (!card || !item) return { status: "unpriced", costUsd: null, costSar: 0, priceSar: 0, versions: null };
+    const { usd } = costOfUsage(item, usage);
+    const costSar = usd * ctx.fx.sarPerUsd;
+    return {
+      status: "priced", costUsd: usd, costSar, priceSar: targetPriceSar(costSar, ctx.settings),
+      versions: { card: card.id, cardVersion: card.version, pattern: item.modelPattern, fx: ctx.fx.version, settings: ctx.settings.version },
+    };
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", msg: "pricing.failed", provider, model, error: (e as Error).message }));
+    return { status: "unpriced", costUsd: null, costSar: 0, priceSar: 0, versions: null };
+  }
 }
