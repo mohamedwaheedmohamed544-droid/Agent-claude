@@ -13,6 +13,7 @@ interface Analytics {
   daily: Array<{ day: string; runs: number; costUsd: number }>; gaps: { signals: number; workspaces: number };
   factory: { imports: number; rejected: number; generations: number; generationCost: number };
   savings?: { indexTokens: number; tierUsd: number; downgrades: number };
+  workspaceSkills?: { runs: number; workspaces: number; costUsd: number } | null;
 }
 type SortKey = "runs" | "successRate" | "costUsd" | "avgMs" | "failed";
 
@@ -39,6 +40,7 @@ export function AnalyticsTab() {
         </Select>
       </div>
       {!data || !totals ? <Skeleton className="h-64" /> : (<>
+        {data.workspaceSkills && data.workspaceSkills.runs > 0 && <p className="text-[13px] text-fg-2" data-testid="skills-workspace-runs">{t("adm.sk.an.wsSkills", { runs: num(data.workspaceSkills.runs), n: data.workspaceSkills.workspaces, usd: usd(data.workspaceSkills.costUsd) })}</p>}
         {data.savings && <p className="text-[13px] text-fg-2" data-testid="skills-savings">{t("adm.sk.an.savings", { tokens: num(data.savings.indexTokens), usd: usd(data.savings.tierUsd), n: data.savings.downgrades })}</p>}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat label={t("adm.sk.an.runs")} value={num(totals.runs)} icon={<Activity className="size-4" />} hint={t("adm.sk.an.skillsUsed", { n: data.perSkill.length })} />

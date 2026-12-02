@@ -75,6 +75,10 @@ export interface SkillPerformance {
 }
 
 /** Performance per skill over a window, aggregated across workspaces (no content). */
+/**
+ * Cross-workspace aggregates cover GLOBAL library skills only: a workspace's own skill may share its key with another
+ * workspace's skill, so pooling those would mix tenants' evidence.
+ */
 export async function skillPerformance(days = 30, key?: string): Promise<SkillPerformance[]> {
   const d = String(Math.min(365, Math.max(1, Math.floor(days))));
   const runs = await query<{ key: string; runs: number; succeeded: number; attempted: number; quality: number | null; retries: number; avg_cost: number | null; recent_cost: number | null; workspaces: number }>(
@@ -84,16 +88,16 @@ export async function skillPerformance(days = 30, key?: string): Promise<SkillPe
             avg(cost_usd) FILTER (WHERE quality_score IS NOT NULL)::float AS avg_cost,
             avg(cost_usd) FILTER (WHERE quality_score IS NOT NULL AND created_at > now() - interval '7 days')::float AS recent_cost,
             count(DISTINCT workspace_id)::int AS workspaces
-       FROM skill_runs WHERE NOT is_test AND created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) GROUP BY skill_key`, [d, key ?? null]);
+       FROM skill_runs WHERE NOT is_test AND created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) AND skill_key IN (SELECT key FROM skills WHERE workspace_id IS NULL) GROUP BY skill_key`, [d, key ?? null]);
   const usage = await query<{ key: string; offered: number; loaded: number; used: number; used_ok: number; fb: number; fb_pos: number; workspaces: number; load_tokens: number | null }>(
     `SELECT skill_key AS key, count(*) FILTER (WHERE offered)::int AS offered, count(*) FILTER (WHERE loaded)::int AS loaded,
             avg(loaded_tokens) FILTER (WHERE loaded_tokens > 0)::float AS load_tokens,
             count(*) FILTER (WHERE (loaded OR ran) AND step_succeeded IS NOT NULL)::int AS used, count(*) FILTER (WHERE (loaded OR ran) AND step_succeeded)::int AS used_ok,
             count(feedback)::int AS fb, count(*) FILTER (WHERE feedback = 1)::int AS fb_pos, count(DISTINCT workspace_id)::int AS workspaces
-       FROM skill_step_usage WHERE created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) GROUP BY skill_key`, [d, key ?? null]);
+       FROM skill_step_usage WHERE created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR skill_key=$2) AND skill_key IN (SELECT key FROM skills WHERE workspace_id IS NULL) GROUP BY skill_key`, [d, key ?? null]);
   const judge = await query<{ key: string; n: number; avg: number }>(
     `SELECT skill_key AS key, count(*)::int AS n, avg(score)::float AS avg FROM skill_evaluations WHERE evaluator='judge' AND created_at > now() - ($1 || ' days')::interval
-       AND ($2::text IS NULL OR skill_key=$2) GROUP BY skill_key`, [d, key ?? null]);
+       AND ($2::text IS NULL OR skill_key=$2) AND skill_key IN (SELECT key FROM skills WHERE workspace_id IS NULL) GROUP BY skill_key`, [d, key ?? null]);
   const keys = new Set([...runs.map((r) => r.key), ...usage.map((u) => u.key), ...judge.map((j) => j.key)]);
   const r1 = (x: number | null) => (x === null ? null : Math.round(x * 1000) / 1000);
   return [...keys].sort().map((k) => {
@@ -112,6 +116,8 @@ export async function skillPerformance(days = 30, key?: string): Promise<SkillPe
 /** Agent and model compatibility, failure kinds and the fields that most often fail validation (names only). */
 export async function skillCompatibility(key: string, days = 90) {
   const d = String(Math.min(365, Math.max(1, Math.floor(days))));
+  // Global library skills only (see skillPerformance): workspace skills with the same key are different skills.
+  if (!(await queryOne("SELECT 1 FROM skills WHERE key=$1 AND workspace_id IS NULL", [key]))) return { byAgent: [], byModel: [], failureKinds: [], issueFields: [] };
   const byAgent = await query<{ agent: string; runs: number; successRate: number | null; quality: number | null }>(
     `SELECT agent_slug AS agent, count(*)::int AS runs,
             round(100.0 * count(*) FILTER (WHERE status='succeeded') / NULLIF(count(*) FILTER (WHERE quality_score IS NOT NULL), 0), 1)::float AS "successRate",

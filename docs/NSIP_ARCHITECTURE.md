@@ -847,3 +847,135 @@ This phase integrates with the **existing runtime optimizer** (tier policy, savi
 - **End-to-end suite (all projects, fresh database):** 71 passed.
 
 **Migration numbering:** this work now uses 035–038, so Super Admin migrations should start at **039**.
+
+### Phase 9: Comprehensive testing and hardening (branch `feature/skills-hardening`)
+
+This phase has no migration and no new feature. It adds an acceptance suite that walks through every testing requirement, plus security, tenant-isolation and scale checks. It also fixes the one tenant-isolation defect those checks found.
+
+**Defect found and fixed: workspace skills with the same key were pooled**
+- Two workspaces may each own a *different* skill under the same key. The library allows this; only global keys are unique.
+- Several places aggregated `skill_runs` and `skill_step_usage` by key alone, so the two tenants' evidence was mixed:
+  - per-skill tier learning (Phase 8);
+  - the discovery ranking signal (Phase 8);
+  - the owner's performance and compatibility views (Phase 7);
+  - Analytics (Phase 6).
+- Only aggregate counts were mixed, never content. Still, workspace A's results could change which model tier workspace B's skill started at.
+- The fix:
+  - Global library skills still aggregate across workspaces (counts only).
+  - A workspace's own skill learns only from that workspace's runs.
+  - Performance, compatibility and the ranking signal cover global skills only.
+  - Analytics shows workspace-owned skills as a single total (runs, workspaces, cost) instead of per key.
+- Files: `tokens.ts`, `evaluation.ts`, `discovery.ts`, `admin.ts`, the Analytics tab, and EN/AR strings.
+
+**Test-model fix:** the deterministic test model's `[skill:…]` hook accepted only letters and `_`. Real keys may contain digits, so it now matches the real key format. This is test infrastructure only.
+
+**Acceptance suite: blueprint §13, items 1–25**
+
+`tests/skills-acceptance.test.ts` has one test per item (8–9 and 14–15 are combined). It runs on the real code paths: library, governance, discovery, the tool executor, the agent runner and task engine, the optimizer, and learning. `tests/skills-provider.test.ts` covers item 24 over the **real Anthropic SDK path** against a local fake Messages API. Deeper cases stay in the per-feature files:
+
+| # | Requirement | Acceptance test | Deeper coverage |
+|---|---|---|---|
+| 1 | Creating a skill | `acceptance` 1 | `skills-library` |
+| 2 | Updating a skill | `acceptance` 2 | `skills-library`, `skills-governance` |
+| 3 | Importing a skill | `acceptance` 3 | `skills-factory` (SKILL.md, JSON, zip, sources) |
+| 4 | Generating a skill | `acceptance` 4 | `skills-factory` |
+| 5 | Approving and rejecting | `acceptance` 5 | `skills-governance` |
+| 6 | Discovering relevant skills | `acceptance` 6 | `skills-discovery` (EN/AR, hybrid) |
+| 7 | Rejecting irrelevant skills | `acceptance` 7 | `skills-discovery` |
+| 8 | Loading definitions | `acceptance` 8–9 | `skills-discovery`, `skills-tokens` |
+| 9 | Loading resources | `acceptance` 8–9 | `skills-library` (integrity) |
+| 10 | Single execution | `acceptance` 10 | `skills-execution` |
+| 11 | Multiple skills (plans) | `acceptance` 11 | `skills-execution` |
+| 12 | Resolving dependencies | `acceptance` 12 | `skills-execution` (transitive, cycles) |
+| 13 | Missing dependencies | `acceptance` 13 | `skills-execution` |
+| 14 | Assigning to agents | `acceptance` 14–15 | `skills-governance` (rules) |
+| 15 | Enforcing permissions | `acceptance` 14–15, `skills-admin-access` | `skills-security` (S-1 matrix) |
+| 16 | Caching and invalidation | `acceptance` 16 | `skills-tokens` |
+| 17 | Token consumption | `acceptance` 17 | `skills-tokens` |
+| 18 | Concurrent execution | `acceptance` 18 | `skills-execution` |
+| 19 | Failure and recovery | `acceptance` 19 | `skills-execution` (timeouts, cancellation) |
+| 20 | Version rollback | `acceptance` 20 | `skills-governance` |
+| 21 | Tenant isolation | `acceptance` 21 | `skills-library`, `skills-discovery`, `skills-customer-boundary` |
+| 22 | Imported-content security | `acceptance` 22 | `skills-factory`, `skills-security` (S-2…S-5) |
+| 23 | Existing agents | `acceptance` 23 | `skills-discovery`, `skills.test` |
+| 24 | Existing AI providers | `skills-provider` | `claude-provider` |
+| 25 | Existing learning | `acceptance` 25 | `skills-evaluation` |
+
+**Tenant isolation (item 21) is checked across every surface.** Workspaces A and B each own a skill with the same key, and the test checks:
+- B cannot run, load, discover or list A's skill.
+- B's runs never record A's skill.
+- Tier statistics are per workspace.
+- Performance and analytics do not pool the two.
+- B's data export contains nothing of A's.
+
+**Authentication and authorization of the owner's API.** `tests/skills-admin-access.test.ts` calls every handler of all 25 `/api/admin/skills` routes (36 handlers) through the real route wrapper as each of these, and none can read or change anything:
+
+| Caller | Response |
+|---|---|
+| Nobody | 401 |
+| A customer, even a workspace owner, with the token as a bearer and in the admin cookie | 401 |
+| The owner before the second factor | 403 `mfa_required` |
+| The fully verified owner from another origin (CSRF) | 403 on every write |
+
+A snapshot of the library, versions, rules, review log and settings is identical afterwards. The customer side was already covered: `/api/skills/**` returns 404, and customer responses carry no skill data.
+
+**Scale check: 10,000 skills**
+
+`tests/scale/skills-discovery-10k.test.ts` runs on its own database through `vitest.scale.config.mts`, and is not part of `npm test` because it seeds 12,000 skills. To run it:
+
+```
+TEST_DATABASE_URL=postgres://…/nexus_scale_test npx vitest run --config vitest.scale.config.mts
+```
+
+The library holds 10,000 global skills built from a shared business vocabulary, so common words match thousands of skills (the worst case for ranking), plus 2,000 skills owned by 20 other tenants. Measured on the test container:
+
+| Check | Result |
+|---|---|
+| Discovery: 8 request types × 5 rounds, including a 12-common-word worst case and Arabic | p50 **43 ms**, p95 **146 ms**, max 170 ms; a second run gave p50 48 ms, p95 128 ms (budget p95 < 400 ms) |
+| Relevance | a specific Hajj-logistics skill still ranks **first** among 12,000 |
+| Isolation | no other tenant's skill is ever returned |
+| Query plan | the candidate query uses the GIN full-text index `skills_tsv_idx` |
+| Owner library listing (search, filter, page 1 and 5, 50 per page) | p50 32 ms, p95 33 ms |
+
+The check uses lexical discovery only. The vector path relies on the existing HNSW index, and its latency at scale needs embedding credentials (Voyage), so it is not measured here. It is listed under open items rather than claimed.
+
+**Security findings this phase**
+- **Found and fixed:** the cross-tenant aggregation described above (low severity: counts only).
+- **No new findings in:**
+  - owner-API authentication, 2FA, and the origin check;
+  - the customer boundary;
+  - import screening;
+  - the permission matrix (deny beats allow; skills grant no tools);
+  - cross-tenant runs, loads, listing and export.
+
+**Open items (not claimed as done)**
+- **Live provider check:** one task with real Claude, which needs API credits on the production key. Item 24 is proven against the real SDK path with a local fake API, not against Anthropic itself.
+- **Hybrid (vector) discovery latency at 10k skills:** needs Voyage embeddings configured.
+- **Owner action after deploy:** pick and confirm the billing workspace in Admin → Skills → Configuration (or set `NEXUS_PLATFORM_WORKSPACE_ID`).
+- **Pending owner decisions from earlier phases:**
+  - P-7 retention (assigned to the other account);
+  - whether a customer's compliance export should keep skill-usage data;
+  - whether to add a hard filter that strips skill names from model answers. Today the prompt tells agents never to name skills, but nothing enforces it.
+
+**Files**
+- New:
+  - `tests/skills-acceptance.test.ts`
+  - `tests/skills-provider.test.ts`
+  - `tests/skills-admin-access.test.ts`
+  - `tests/scale/skills-discovery-10k.test.ts`
+  - `vitest.scale.config.mts`
+- Changed:
+  - `src/lib/skills/{tokens,evaluation,discovery,admin}.ts`
+  - `src/components/admin/skills/analytics-tab.tsx`
+  - `src/i18n/messages/admin-skills.ts`
+  - `src/lib/ai/mock.ts`
+- No migration.
+- `vitest.config.mts` now excludes `tests/scale/**`. The acceptance and provider files clean up the global skills they create, so later files see an unchanged library.
+
+**Results**
+- Type check clean; ESLint 0 errors (12 existing warnings).
+- Unit suite: **567/567, three runs in a row** (65 files, including 26 new tests).
+- Migrations on an empty DB applied twice: 40, then 0.
+- `next build` passes.
+- Scale suite: 5/5.
+- **End-to-end suite (all projects, fresh database): 71 passed.** The first full run had one failure: the admin sign-in helper's first visit to the login page was cut off by a second navigation to the same page (a test-harness race, before any Skills page loaded). The helper now retries that one navigation. The admin-skills project then passed 9/9 on its own, and the full suite passed 71/71.

@@ -14,12 +14,19 @@ import { decideTier, logEvent, TIERS, type TierStats } from "../optimizer/policy
 import { getWorkspaceSettings } from "../settings";
 import { getSkillSettings } from "./settings";
 
-/** Outcome statistics of a skill by the tier its runs STARTED at (first-attempt success). */
-export async function skillTierStats(key: string): Promise<Record<ModelTier, TierStats>> {
+/**
+ * Outcome statistics of a skill by the tier its runs STARTED at (first-attempt success).
+ *
+ * Tenant isolation: a GLOBAL skill learns from all workspaces (aggregate counts only). A workspace's own skill learns
+ * only from that workspace's runs, because two workspaces may each own a different skill with the same key.
+ */
+export async function skillTierStats(key: string, workspaceId?: string | null): Promise<Record<ModelTier, TierStats>> {
   const rows = await query<{ tier: ModelTier; n: number; successes: number; mean_cost: number | null }>(
     `SELECT start_tier AS tier, count(*)::int AS n, count(*) FILTER (WHERE status='succeeded' AND attempts=1)::int AS successes, avg(cost_usd)::float AS mean_cost
-       FROM skill_runs WHERE skill_key=$1 AND NOT is_test AND quality_score IS NOT NULL AND start_tier IS NOT NULL AND created_at > now() - interval '90 days'
-      GROUP BY start_tier`, [key]);
+       FROM skill_runs r WHERE skill_key=$1 AND NOT is_test AND quality_score IS NOT NULL AND start_tier IS NOT NULL AND created_at > now() - interval '90 days'
+        AND (CASE WHEN $2::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM skills s WHERE s.key=$1 AND s.workspace_id=$2::uuid) THEN r.workspace_id=$2::uuid
+                  ELSE EXISTS (SELECT 1 FROM skills s WHERE s.key=$1 AND s.workspace_id IS NULL) END)
+      GROUP BY start_tier`, [key, workspaceId ?? null]);
   const out = Object.fromEntries(TIERS.map((t) => [t, { n: 0, successes: 0, meanCost: 0 }])) as Record<ModelTier, TierStats>;
   for (const r of rows) if (TIERS.includes(r.tier)) out[r.tier] = { n: r.n, successes: r.successes, meanCost: r.mean_cost ?? 0 };
   return out;
@@ -34,7 +41,7 @@ export async function chooseSkillTier(p: { workspaceId: string; key: string; exp
   const configured: ModelTier = "standard";
   const settings = await getWorkspaceSettings(p.workspaceId);
   const mode = settings.optimizer?.mode ?? "auto";
-  const stats = await skillTierStats(p.key);
+  const stats = await skillTierStats(p.key, p.workspaceId);
   const d = decideTier({ configured, stats, mode, pinnedModel: false, retryAfterFailure: false, exploreKey: p.exploreKey });
   if (d.tier !== configured) {
     const saving = stats[configured].n && stats[d.tier].n ? Math.max(0, stats[configured].meanCost - stats[d.tier].meanCost) : 0;
