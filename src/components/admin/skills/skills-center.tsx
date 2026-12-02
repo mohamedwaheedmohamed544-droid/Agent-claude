@@ -12,10 +12,11 @@ import { AssignmentsTab } from "./assignments-tab";
 import { DependenciesTab } from "./dependencies-tab";
 import { TestingTab } from "./testing-tab";
 import { AnalyticsTab } from "./analytics-tab";
+import { IntelligenceTab } from "./intelligence-tab";
 import { SecurityTab } from "./security-tab";
 import { ConfigTab } from "./config-tab";
 
-export const SKILL_TABS = ["overview", "library", "domains", "factory", "assignments", "dependencies", "testing", "analytics", "security", "configuration"] as const;
+export const SKILL_TABS = ["overview", "library", "domains", "factory", "assignments", "dependencies", "testing", "analytics", "intelligence", "security", "configuration"] as const;
 export type SkillTab = (typeof SKILL_TABS)[number];
 
 /** NEXUS SKILLS INTELLIGENCE CENTER — the owner's view of the global skills library (admin panel only). */
@@ -44,6 +45,7 @@ export function SkillsCenter() {
         {tab === "dependencies" && <DependenciesTab />}
         {tab === "testing" && <TestingTab />}
         {tab === "analytics" && <AnalyticsTab />}
+        {tab === "intelligence" && <IntelligenceTab />}
         {tab === "security" && <SecurityTab />}
         {tab === "configuration" && <ConfigTab />}
       </div>

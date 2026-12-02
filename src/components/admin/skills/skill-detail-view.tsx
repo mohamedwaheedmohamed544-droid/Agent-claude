@@ -1,5 +1,6 @@
 "use client";
 
+import { SkillQualitySection } from "./intelligence-tab";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -26,7 +27,7 @@ export interface SkillDetail {
   usage30d: Usage | null; runs: RunRow[]; usedBy: string[]; readOnly: boolean;
 }
 
-const SECTIONS = ["definition", "versions", "governance", "testing", "resources", "assignments", "usage", "reviews"] as const;
+const SECTIONS = ["definition", "versions", "governance", "testing", "resources", "assignments", "usage", "quality", "reviews"] as const;
 type Section = (typeof SECTIONS)[number];
 
 /** One skill in the owner's Skills center: definition, versions, governance, tests, resources, assignments, usage, reviews. */
@@ -83,6 +84,7 @@ export function SkillDetailView({ skillKey, workspace }: { skillKey: string; wor
       {section === "resources" && <ResourcesSection data={data} />}
       {section === "assignments" && <RulesPanel skillKey={m.key} />}
       {section === "usage" && <UsageSection data={data} />}
+      {section === "quality" && <SkillQualitySection skillKey={m.key} versions={data.history.map((h) => h.version)} />}
       {section === "reviews" && <ReviewsSection reviews={data.reviews} />}
 
       <ReasonDialog open={!!toggle} onClose={() => setToggle(null)} tone={toggle === "disable" || toggle === "deprecate" || toggle === "make_available" ? "danger" : "primary"}
