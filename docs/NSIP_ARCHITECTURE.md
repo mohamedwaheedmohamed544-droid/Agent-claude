@@ -700,3 +700,33 @@ Python code, a wedding menu, poem translation and a general-knowledge question i
 **Known limitations**
 - The Testing Center shows results of runs started in the session; there is no cross-skill test history list yet.
 - Library search uses full-text matching, so words in a key can also match other skills.
+
+### Security baseline 2026-12-01: remediation (on the Phase 6 branch, before merge)
+
+All findings in the Skills scope are fixed and verified. **P-7** (retention for skill-run content and gap excerpts) was assigned by the assessment to its author (Platform), so it is not done here; see the note at the end.
+
+| Finding | Fix | Verified by |
+|---|---|---|
+| **S-1** Discovery doubled as authorization | Authorization is a separate step that runs before ranking (`authorize` in `discovery.ts`). A skill is authorized if it is assigned, matches an allow or require rule, is the workspace's own skill, or is a global skill the owner made **available to all**; a **deny rule always wins**. The agent must also be **equipped** (tools, clearance) for the run to execute. `runSkill` now authorizes assigned skills too: before, an assigned skill skipped the check, so a deny rule could not stop it. Each run records `skill_runs.authorized_by`. New `skills.availability` field: existing skills stay `all` (decision D4), and **new global skills start `restricted`** (staged rollout) until the owner chooses "Make available to all". | `tests/skills-security.test.ts` (authorization matrix: restricted, allow rule, assigned, deny beats assignment, discovery off); `e2e/admin-skills.spec.ts` (restricted, then available, with an audit entry) |
+| **S-2** Zip bomb | Each package entry is decompressed as a stream and stopped when its **actual** bytes pass the per-file limit (4 MB) or the package budget (20 MB). Declared header sizes are only an early reject, never relied on. The manifest is capped at 1 MB and the LICENSE file at 256 KB. | A 120 MB file of zeros compressed to about 120 KB, with headers falsified to 1 KB, is not inflated; process memory grows by less than 60 MB. An oversized single file is skipped with a note. |
+| **S-3** Source prefix matched sibling paths | Prefixes must end with `/`, enforced in the application and by a DB CHECK constraint. Matching ignores any prefix without a trailing slash, and non-conforming sources are disabled by migration 036. | A sibling-repository URL is refused with nothing fetched; the DB rejects a prefix without a slash. |
+| **S-4** Single-tenant terms reached the owner | A recommendation needs signals from **at least 2 workspaces**, and a word surfaces only if requests from at least 2 **different** workspaces used it. Workspace, organization and agent names are always removed. | One workspace yields no recommendation. With two workspaces, only shared words surface: no codenames, places or company name. |
+| **S-5** Screening lost on edit | Every save (create, edit, import, generation) re-screens the content and **keeps the strictest verdict**. Uploaded text resources are screened too. | An imported draft flagged for review still needs acknowledgement after an edit. An injection in authored text and a credential in an uploaded file both block activation and submission. |
+| **S-6** `runSkill` failed open without an agent | Throws `agent_required` unless the call is a test or explicitly `trusted` (recorded as `authorized_by='trusted'`). | Unit test. |
+| **S-8** Plan deadline computed once | Re-checked for every parallel wave. | Covered by the existing plan tests. |
+| **P-6** Defence-in-depth filters | `workspace_id` added to the step run-count and task cancel lookups. | Covered by the existing execution tests. |
+| **G-1** Platform costs could be billed to a customer | Only a workspace with `is_platform_internal` can be the billing workspace. The owner confirms it once in Configuration (audited). If the flag is later removed, billing stops rather than charging that workspace. | A customer workspace is refused (`not_platform_workspace`); confirming marks it and writes an audit entry; removing the flag stops billing. The e2e test requires ticking the confirmation. |
+| **QA-1** Red, flaky unit gate | New global test skills now start restricted, so they no longer leak into other suites. Tests that need them make them available explicitly, and the discovery test asserts the real guarantee. | Full unit suite **3 runs in a row: 526/526 each**. |
+
+**Release gate (this branch):**
+- `tsc` clean; ESLint 0 errors.
+- Vitest ×3 green (526/526).
+- Migrations on an empty DB applied twice: 38 applied, then 0.
+- `next build` passes.
+- `npm audit --omit=dev`: unchanged (2 moderate via `exceljs` → `uuid`, no high or critical).
+
+**Migration numbering (G-3):** this branch adds `035_skills_governance.sql` and `036_skills_hardening.sql`. Super Admin migrations must start from 037 or later.
+
+**Not done here:**
+- **P-7 (retention):** the assessment assigns it to its author (Platform). The tables involved are `skill_runs` (`input`/`output`) and `skill_gap_signals` (`query_excerpt`, which defaults to a 90-day maximum per the recommendation). I can implement it instead if preferred.
+- **S-7:** moot, because customers can no longer author skills.
