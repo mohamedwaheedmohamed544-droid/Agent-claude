@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { queryOne } from "@/lib/db";
+import { query, queryOne } from "@/lib/db";
 import { syncCatalog } from "@/lib/agents/registry";
 import { runSkill } from "@/lib/skills/store";
 import { activateVersion, createSkill, setSkillAvailability, type Actor } from "@/lib/skills/library";
@@ -52,6 +52,19 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   await new Promise<void>((r) => server.close(() => r()));
+});
+
+/**
+ * Leave the shared test database as we found it: the global skills this file created (and their evidence) would
+ * otherwise be discovered and analysed by the files that run after it.
+ */
+let suiteStart = new Date();
+beforeAll(async () => { suiteStart = (await queryOne<{ now: Date }>("SELECT now() AS now"))!.now; });
+afterAll(async () => {
+  const keys = (await query<{ key: string }>("SELECT key FROM skills WHERE workspace_id IS NULL AND created_at >= $1", [suiteStart])).map((r) => r.key);
+  if (!keys.length) return;
+  for (const t of ["skill_runs", "skill_step_usage", "skill_evaluations", "skill_access_rules"]) await query(`DELETE FROM ${t} WHERE skill_key = ANY($1)`, [keys]);
+  await query("UPDATE skills SET enabled=false, lifecycle='deprecated' WHERE workspace_id IS NULL AND key = ANY($1)", [keys]);
 });
 
 const owner: Actor = { label: "admin-panel", reason: "Phase 9 provider test" };

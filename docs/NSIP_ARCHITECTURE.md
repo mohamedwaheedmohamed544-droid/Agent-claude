@@ -921,17 +921,17 @@ A snapshot of the library, versions, rules, review log and settings is identical
 
 **Scale check: 10,000 skills**
 
-`tests/scale/skills-discovery-10k.test.ts` runs on its own database through `vitest.scale.config.ts`, and is not part of `npm test` because it seeds 12,000 skills. To run it:
+`tests/scale/skills-discovery-10k.test.ts` runs on its own database through `vitest.scale.config.mts`, and is not part of `npm test` because it seeds 12,000 skills. To run it:
 
 ```
-TEST_DATABASE_URL=postgres://…/nexus_scale_test npx vitest run --config vitest.scale.config.ts
+TEST_DATABASE_URL=postgres://…/nexus_scale_test npx vitest run --config vitest.scale.config.mts
 ```
 
 The library holds 10,000 global skills built from a shared business vocabulary, so common words match thousands of skills (the worst case for ranking), plus 2,000 skills owned by 20 other tenants. Measured on the test container:
 
 | Check | Result |
 |---|---|
-| Discovery: 8 request types × 5 rounds, including a 12-common-word worst case and Arabic | p50 **43 ms**, p95 **146 ms**, max 170 ms (budget p95 < 400 ms) |
+| Discovery: 8 request types × 5 rounds, including a 12-common-word worst case and Arabic | p50 **43 ms**, p95 **146 ms**, max 170 ms; a second run gave p50 48 ms, p95 128 ms (budget p95 < 400 ms) |
 | Relevance | a specific Hajj-logistics skill still ranks **first** among 12,000 |
 | Isolation | no other tenant's skill is ever returned |
 | Query plan | the candidate query uses the GIN full-text index `skills_tsv_idx` |
@@ -963,10 +963,18 @@ The check uses lexical discovery only. The vector path relies on the existing HN
   - `tests/skills-provider.test.ts`
   - `tests/skills-admin-access.test.ts`
   - `tests/scale/skills-discovery-10k.test.ts`
-  - `vitest.scale.config.ts`
+  - `vitest.scale.config.mts`
 - Changed:
   - `src/lib/skills/{tokens,evaluation,discovery,admin}.ts`
   - `src/components/admin/skills/analytics-tab.tsx`
   - `src/i18n/messages/admin-skills.ts`
   - `src/lib/ai/mock.ts`
 - No migration.
+- `vitest.config.mts` now excludes `tests/scale/**`. The acceptance and provider files clean up the global skills they create, so later files see an unchanged library.
+
+**Results**
+- Type check clean; ESLint 0 errors (12 existing warnings).
+- Unit suite: **567/567, three runs in a row** (65 files, including 26 new tests).
+- Migrations on an empty DB applied twice: 40, then 0.
+- `next build` passes.
+- Scale suite: 5/5.

@@ -3,7 +3,7 @@ import path from "node:path";
 
 /**
  * Scale checks (NSIP phase 9). Not part of `npm test`: they seed 10,000 skills, so they run against their own database:
- *   TEST_DATABASE_URL=postgres://…/nexus_scale_test npx vitest run --config vitest.scale.config.ts
+ *   TEST_DATABASE_URL=postgres://…/nexus_scale_test npx vitest run --config vitest.scale.config.mts
  */
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },

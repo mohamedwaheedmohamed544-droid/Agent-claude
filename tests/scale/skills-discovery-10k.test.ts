@@ -1,6 +1,6 @@
 /**
  * NSIP phase 9 — scale check: discovery and the owner's library listing with 10,000 global skills (plus workspace
- * skills of other tenants). Runs against its own database (see vitest.scale.config.ts); never part of `npm test`.
+ * skills of other tenants). Runs against its own database (see vitest.scale.config.mts); never part of `npm test`.
  *
  * It measures, it does not guess: latencies are printed and asserted against budgets with wide margins, relevance is
  * checked (a specific skill must still win among 10k distractors), and the query plan must use the full-text index.

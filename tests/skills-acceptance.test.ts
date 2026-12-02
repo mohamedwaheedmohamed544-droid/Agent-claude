@@ -5,7 +5,7 @@
  * SDK path is item 24 in `skills-provider.test.ts`. Deeper per-feature cases live in the other `skills-*` files
  * (see the traceability table in docs/NSIP_ARCHITECTURE.md, phase 9).
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { query, queryOne } from "@/lib/db";
 import { ensureWorkspaceSeeded, syncCatalog } from "@/lib/agents/registry";
 import { getAgentRuntime } from "@/lib/agents/runtime";
@@ -54,6 +54,19 @@ async function released(over: Record<string, unknown> = {}, opts: { contract?: u
   return key;
 }
 
+/**
+ * Leave the shared test database as we found it: the global skills this file created (and their evidence) would
+ * otherwise be discovered and analysed by the files that run after it.
+ */
+let suiteStart = new Date();
+beforeAll(async () => { suiteStart = (await queryOne<{ now: Date }>("SELECT now() AS now"))!.now; });
+afterAll(async () => {
+  const keys = (await query<{ key: string }>("SELECT key FROM skills WHERE workspace_id IS NULL AND created_at >= $1", [suiteStart])).map((r) => r.key);
+  if (!keys.length) return;
+  for (const t of ["skill_runs", "skill_step_usage", "skill_evaluations", "skill_access_rules"]) await query(`DELETE FROM ${t} WHERE skill_key = ANY($1)`, [keys]);
+  await query("UPDATE skills SET enabled=false, lifecycle='deprecated' WHERE workspace_id IS NULL AND key = ANY($1)", [keys]);
+});
+
 let ws: { workspaceId: string; userId: string };
 beforeAll(async () => {
   await syncCatalog();
@@ -92,7 +105,7 @@ describe("NSIP acceptance (blueprint §13)", () => {
   });
 
   it("4. generating a skill: an AI draft billed to the platform workspace, never auto-published", async () => {
-    const r = await generateSkill({ scope: null, brief: `Interview kits for hiring warehouse supervisors ${uid()} in Jeddah.`, domainKey: "human_resources" }, owner);
+    const r = await generateSkill({ scope: null, brief: `Cold-chain temperature audit checklists ${uid()} for pharmacy warehouses.`, domainKey: "project_operations" }, owner);
     expect(r).toMatchObject({ status: "drafted", version: 1 });
     expect(await getSkillMeta(null, r.key)).toMatchObject({ lifecycle: "draft", source: { kind: "generated" } });
     const g = await queryOne<{ workspace_id: string | null; model: string }>("SELECT workspace_id, model FROM skill_generations WHERE id=$1", [r.generationId]);
