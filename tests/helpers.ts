@@ -32,7 +32,7 @@ export async function taskState(taskId: string) {
  * it, then a consume entry attributed to the workspace. `at` (SQL expression) backdates the usage; the ledger is
  * append-only, so its trigger is switched off for that one update (test database only).
  */
-export async function useCredits(workspaceId: string, credits: number, opts: { agentSlug?: string | null; taskId?: string | null; at?: string } = {}) {
+export async function recordCreditUse(workspaceId: string, credits: number, opts: { agentSlug?: string | null; taskId?: string | null; at?: string } = {}) {
   const { billingScopeOf } = await import("@/lib/billing/customer");
   const { consumeCredits, ensureBillingAccount, grantCredits } = await import("@/lib/billing/wallets");
   const scope = await billingScopeOf(workspaceId);
