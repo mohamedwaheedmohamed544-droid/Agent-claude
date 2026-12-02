@@ -10,7 +10,7 @@ import {
   addOrgMember, attachWorkspace, createOrganization, createOrgWorkspace, deleteOrganization, detachWorkspace,
   leaveOrganization, listOrganizations, organizationAudit, organizationOverview, requireOrgRole, updateOrgMember,
 } from "@/lib/organizations";
-import { makeUser, useCredits } from "./helpers";
+import { makeUser, recordCreditUse } from "./helpers";
 
 async function orgWithAdmin() {
   const owner = await makeUser("Org Owner");
@@ -113,7 +113,7 @@ describe("Organizations: roles and audit", () => {
     const { owner, orgId } = await orgWithAdmin();
     const wsId = await createOrgWorkspace(orgId, owner.userId, "Acme Marketing");
     await query("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd) VALUES ($1,'seed','test',1500,1000,2.5)", [wsId]);
-    await useCredits(wsId, 2_500);
+    await recordCreditUse(wsId, 2_500);
     const o = await organizationOverview(orgId);
     expect(o.workspaces).toEqual([expect.objectContaining({ id: wsId, name: "Acme Marketing", monthCredits: 2500, members: 1 })]);
     expect(o.totals.monthCredits).toBe(2500);

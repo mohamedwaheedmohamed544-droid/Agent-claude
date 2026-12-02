@@ -9,14 +9,14 @@ import { budgetStatus } from "@/lib/budgets";
 import { query, queryOne } from "@/lib/db";
 import { getWorkspaceSettings, WorkspaceSettingsSchema } from "@/lib/settings";
 import { listAgentRecords } from "@/lib/agents/registry";
-import { makeUser, useCredits } from "./helpers";
+import { makeUser, recordCreditUse } from "./helpers";
 
 async function setSettings(workspaceId: string, patch: Record<string, unknown>) {
   await query("UPDATE workspaces SET settings = COALESCE(settings,'{}'::jsonb) || $2::jsonb WHERE id=$1", [workspaceId, JSON.stringify(patch)]);
 }
 /** Records `credits` used by the workspace (attributed to an agent when given). */
 async function spend(workspaceId: string, credits: number, agentSlug: string | null = null, at?: string) {
-  await useCredits(workspaceId, credits, { agentSlug, at });
+  await recordCreditUse(workspaceId, credits, { agentSlug, at });
 }
 const call = (workspaceId: string, agentSlug: string | null = null) =>
   chat({ system: "s", messages: [{ role: "user", content: "hello" }], ctx: { workspaceId, agentSlug, purpose: "test" } });
