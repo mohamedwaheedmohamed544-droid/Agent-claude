@@ -128,7 +128,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /AIza[0-9A-Za-z_-]{30,}/g, // Google API keys
   /\bpat-(?:na|eu|ap)\d-[0-9a-f-]{20,}/gi, // HubSpot private app tokens
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe
-  /sk-[A-Za-z0-9_-]{16,}/g,
+  // OpenAI/Anthropic-style keys. Not inside a word: "task-router-…" and "risk-management-…" are not keys.
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/g,
   /(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /xox[baprs]-[A-Za-z0-9-]{10,}/g,
