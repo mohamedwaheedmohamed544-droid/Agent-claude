@@ -53,6 +53,9 @@ export async function submitFeedback(workspaceId: string, userId: string, role: 
 
   // The rating also teaches the runtime optimizer: "needs work" counts as a failure of the tier that produced it.
   if (step) await applyFeedbackToObservations(workspaceId, step.id, f.rating);
+  // …and becomes quality evidence for the skills that step (or every step of the task) loaded or ran.
+  const { applyFeedbackToSkills } = await import("./skills/evaluation");
+  await applyFeedbackToSkills(workspaceId, f.taskId, step?.id ?? null, f.rating).catch(() => 0);
   let lesson: { id: string; status: string } | null = null;
   if (correction && !row!.memory_id && agentSlug !== "orchestrator") {
     const m = await addMemory({

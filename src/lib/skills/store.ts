@@ -12,6 +12,7 @@ import { audit } from "../audit";
 import { ROLE_RANK, type Role } from "../auth/session";
 import { chatJson } from "../ai/llm";
 import type { ModelTier } from "../ai/models";
+import { runQuality } from "./evaluation";
 import { getTool } from "../tools/registry";
 import { SAFETY_POLICY } from "../agents/definitions";
 import { wrapUntrusted } from "../security/untrusted";
@@ -158,11 +159,11 @@ export async function runSkill(p: {
   const record = async (status: RunStatus, output: Record<string, unknown> | null, issues: Issue[], errorKind: string | null = null): Promise<RunResult> => {
     const r = await queryOne<{ id: string }>(
       `INSERT INTO skill_runs(workspace_id, skill_key, skill_version, agent_slug, task_id, step_id, is_test, test_name, input, output, status, issues, duration_ms, created_by,
-                              input_tokens, output_tokens, cost_usd, model, tier, attempts, error_kind, plan_id, plan_step, authorized_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
+                              input_tokens, output_tokens, cost_usd, model, tier, attempts, error_kind, plan_id, plan_step, authorized_by, quality_score)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
       [p.workspaceId, p.key, versionNo, p.agentSlug ?? null, p.taskId ?? null, p.stepId ?? null, Boolean(p.test), p.test?.name ?? null,
         JSON.parse(redactSecrets(JSON.stringify(p.input ?? {}))), output ? JSON.parse(redactSecrets(JSON.stringify(output))) : null, status, JSON.stringify(issues), Date.now() - started, p.userId,
-        usage.inputTokens, usage.outputTokens, usage.costUsd, model, tier, Math.max(1, attempts), errorKind, p.plan?.id ?? null, p.plan?.step ?? null, authorizedBy]);
+        usage.inputTokens, usage.outputTokens, usage.costUsd, model, tier, Math.max(1, attempts), errorKind, p.plan?.id ?? null, p.plan?.step ?? null, authorizedBy, runQuality(status, Math.max(1, attempts), errorKind)]);
     return { runId: r!.id, status, output, issues, version: versionNo, usage: { ...usage }, model, tier, attempts: Math.max(1, attempts), errorKind };
   };
 

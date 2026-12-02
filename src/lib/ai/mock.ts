@@ -122,6 +122,13 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
       procedure: executable ? "Answer the request and list the steps taken." : "", tests: executable ? [{ name: "Basic", inputJson: JSON.stringify({ request: "Plan a team offsite" }) }] : [],
     }));
   }
+  if (req.jsonSchema?.name === "skill_improvement") {
+    return done(JSON.stringify({ summary: "[mock] Improved: a sharper one-line summary of what the skill does and when to use it.", keywords: ["improved", "mock"],
+      instructions: "[mock] 1. Confirm the inputs. 2. Apply the method step by step. 3. Check every output field before answering.",
+      methodology: "[mock] Structured method with an explicit self-check.", evaluationCriteria: ["Every output field is filled", "Steps are explicit"],
+      changeNote: "Added an explicit self-check because outputs often failed validation." }));
+  }
+  if (req.jsonSchema?.name === "skill_judgement") return done(JSON.stringify({ score: userText.includes("[weak]") ? 0.4 : 0.85, notes: "[mock] Meets most criteria." }));
   if (req.jsonSchema?.name === "step_condition") return done(JSON.stringify({ proceed: true, reason: "mock: condition satisfied" }));
   if (req.jsonSchema?.name === "agent_draft") {
     const m = userText.match(/<request>([\s\S]*?)<\/request>/);
