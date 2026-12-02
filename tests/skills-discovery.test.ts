@@ -13,7 +13,7 @@ import { executeTool } from "@/lib/tools/executor";
 import { handleChatMessage } from "@/lib/orchestrator/chat";
 import { runTask } from "@/lib/orchestrator/engine";
 import { runSkill } from "@/lib/skills/store";
-import { activateVersion, createSkill, putResource, setSkillEnabled, updateDomain, saveVersion, type Actor } from "@/lib/skills/library";
+import { activateVersion, createSkill, putResource, setSkillAvailability, setSkillEnabled, updateDomain, saveVersion, type Actor } from "@/lib/skills/library";
 import { DISCOVERY, discoverSkills, indexPendingSkills, indexTokens, queryTerms, skillAccess, stem, type DiscoveringAgent } from "@/lib/skills/discovery";
 import { makeUser } from "./helpers";
 
@@ -35,7 +35,8 @@ async function globalSkill(over: Record<string, unknown> = {}, opts: { key?: str
     keywords: ["hajj", "umrah", "pilgrims", "crowd flow", "حج", "عمرة", "حجاج"],
     domainKey: "project_operations", instructions: "Map each pilgrim group's movements by day; size transport and camps; flag crowd peaks.",
     ...over } }, owner);
-  if (opts.activate !== false) await activateVersion({ scope: null, key, version: 1 }, owner);
+  await setSkillAvailability({ scope: null, key, availability: "all" }, owner); // new global skills start restricted
+  if (opts.activate !== false) await activateVersion({ scope: null, key, version: 1, acknowledgeFindings: true }, owner);
   return key;
 }
 
@@ -176,7 +177,7 @@ describe("progressive loading through the real tool executor", () => {
       keywords: ["hajj", "umrah", "pilgrims", "حج"], domainKey: "project_operations", instructions: "Use templates/movement.md to map each group's movements by day; size transport and camps.",
       methodology: "Day-by-day movement matrix (Mina, Arafat, Muzdalifah).", references: [{ title: "Movement template", resource: "templates/movement.md" }] } }, owner);
     await putResource({ scope: null, key, version: 2, path: "templates/movement.md", kind: "template", mediaType: "text/markdown", text: "| Day | Group | From | To | Transport |\n|---|---|---|---|---|" }, owner);
-    await activateVersion({ scope: null, key, version: 2 }, owner);
+    await activateVersion({ scope: null, key, version: 2, acknowledgeFindings: true }, owner);
 
     const ctx = { workspaceId: u.workspaceId, userId: u.userId, taskId: null, stepId: null, agentSlug: "documents", conversationId: null };
     const found = await executeTool("find_skills", { query: "Plan pilgrim transport for hajj groups" }, ctx, rt.allowedTools);

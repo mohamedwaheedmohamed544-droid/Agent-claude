@@ -187,7 +187,7 @@ describe("skills: create, version, activate, roll back", () => {
     await createSkill({ scope: null, key, content: content({ requiredTools: [] }), contract }, owner);
     await activateVersion({ scope: null, key, version: 1 }, owner);
     expect(await getSkillMeta(null, key)).toMatchObject({ executable: true, activeVersion: 1 });
-    const r = await runSkill({ workspaceId: u.workspaceId, key, input: { topic: "New warehouse" }, userId: u.userId });
+    const r = await runSkill({ workspaceId: u.workspaceId, key, input: { topic: "New warehouse" }, userId: u.userId , trusted: true });
     expect(r).toMatchObject({ status: "succeeded", version: 1 });
     expect(typeof r.output!.memo).toBe("string");
   });

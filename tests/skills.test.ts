@@ -58,7 +58,7 @@ describe("test-before-publish and versioning", () => {
     expect(v1).toMatchObject({ version: 1, status: "draft" });
     await expect(publishVersion({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", key: "proposal_scoring", version: 1 })).rejects.toMatchObject({ code: "untested" });
     // Agents cannot use an unpublished skill.
-    await expect(runSkill({ workspaceId: u.workspaceId, key: "proposal_scoring", input: { proposal: "x" }, userId: u.userId })).rejects.toMatchObject({ status: 409 });
+    await expect(runSkill({ workspaceId: u.workspaceId, key: "proposal_scoring", input: { proposal: "x" }, userId: u.userId , trusted: true })).rejects.toMatchObject({ status: 409 });
 
     const t = await runTests({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", key: "proposal_scoring" });
     expect(t).toMatchObject({ version: 1, passed: true });
@@ -68,7 +68,7 @@ describe("test-before-publish and versioning", () => {
     // Editing opens v2 as a draft; runs still use v1 until v2 is tested and published.
     const v2 = await saveDraft({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", key: "proposal_scoring", definition: scoring({ procedure: "Version two procedure: score strictly against the tender requirements and list gaps." }) });
     expect(v2).toMatchObject({ version: 2, status: "draft" });
-    const run = await runSkill({ workspaceId: u.workspaceId, key: "proposal_scoring", input: { proposal: "Delivery in 3 months" }, userId: u.userId });
+    const run = await runSkill({ workspaceId: u.workspaceId, key: "proposal_scoring", input: { proposal: "Delivery in 3 months" }, userId: u.userId , trusted: true });
     expect(run).toMatchObject({ status: "succeeded", version: 1 });
     expect(run.output).toMatchObject({ verdict: "go" });
     const d = await skillDetail(u.workspaceId, "proposal_scoring");

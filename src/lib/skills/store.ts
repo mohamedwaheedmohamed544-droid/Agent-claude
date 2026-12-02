@@ -137,7 +137,11 @@ export async function runSkill(p: {
   /** Multi-skill plans: the plan this run belongs to and its step id. */
   plan?: { id: string; step: string } | null;
   tier?: ModelTier; timeoutMs?: number;
+  /** Internal callers that run a skill outside any agent (none in production today). Required when there is no agent. */
+  trusted?: boolean;
 }): Promise<RunResult> {
+  // Fail closed: a run needs an agent to authorise against, unless it is a test or an explicitly trusted internal call.
+  if (!p.agentSlug && !p.test && !p.trusted) throw new AppError(400, "agent_required", "Skills run on behalf of an agent");
   const row = await skillRow(p.workspaceId, p.key);
   const versionNo = p.test?.version ?? row.published_version;
   if (!versionNo) throw conflict(`Skill "${p.key}" has no published version yet`);
@@ -150,33 +154,35 @@ export async function runSkill(p: {
   let model: string | null = null;
   let tier: ModelTier | null = null;
   let attempts = 0;
+  let authorizedBy: string | null = p.test ? "test" : p.trusted && !p.agentSlug ? "trusted" : null;
   const record = async (status: RunStatus, output: Record<string, unknown> | null, issues: Issue[], errorKind: string | null = null): Promise<RunResult> => {
     const r = await queryOne<{ id: string }>(
       `INSERT INTO skill_runs(workspace_id, skill_key, skill_version, agent_slug, task_id, step_id, is_test, test_name, input, output, status, issues, duration_ms, created_by,
-                              input_tokens, output_tokens, cost_usd, model, tier, attempts, error_kind, plan_id, plan_step)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING id`,
+                              input_tokens, output_tokens, cost_usd, model, tier, attempts, error_kind, plan_id, plan_step, authorized_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id`,
       [p.workspaceId, p.key, versionNo, p.agentSlug ?? null, p.taskId ?? null, p.stepId ?? null, Boolean(p.test), p.test?.name ?? null,
         JSON.parse(redactSecrets(JSON.stringify(p.input ?? {}))), output ? JSON.parse(redactSecrets(JSON.stringify(output))) : null, status, JSON.stringify(issues), Date.now() - started, p.userId,
-        usage.inputTokens, usage.outputTokens, usage.costUsd, model, tier, Math.max(1, attempts), errorKind, p.plan?.id ?? null, p.plan?.step ?? null]);
+        usage.inputTokens, usage.outputTokens, usage.costUsd, model, tier, Math.max(1, attempts), errorKind, p.plan?.id ?? null, p.plan?.step ?? null, authorizedBy]);
     return { runId: r!.id, status, output, issues, version: versionNo, usage: { ...usage }, model, tier, attempts: Math.max(1, attempts), errorKind };
   };
 
   if (p.agentSlug && !p.test) {
     // Loop prevention: a task step may start only so many skill runs.
     if (p.stepId) {
-      const n = (await queryOne<{ n: number }>("SELECT count(*)::int AS n FROM skill_runs WHERE step_id=$1 AND NOT is_test AND status NOT IN ('skipped','cancelled')", [p.stepId]))!.n;
+      const n = (await queryOne<{ n: number }>("SELECT count(*)::int AS n FROM skill_runs WHERE workspace_id=$2 AND step_id=$1 AND NOT is_test AND status NOT IN ('skipped','cancelled')", [p.stepId, p.workspaceId]))!.n;
       if (n >= SKILL_LIMITS.maxRunsPerStep) return record("blocked", null, [{ field: "limit", message: `This step has already run ${n} skills (limit ${SKILL_LIMITS.maxRunsPerStep}); finish with what you have` }], "run_limit");
     }
-    // Permission requirements: the agent may use the skill (assigned, or — with discovery on — equipped for it; decision D4),
-    // has every required tool, and sufficient data clearance. Skills never grant permissions.
+    // Authorization (assigned / allow or require rule / available to all; a deny rule always wins) and equipment
+    // (required tools and clearance) — checked on every run, also for assigned skills. Skills never grant permissions.
     const { getAgent } = await import("../agents/store");
     const agent = await getAgent(p.workspaceId, p.agentSlug);
     const issues: Issue[] = [];
     if (!agent) issues.push({ field: "agent", message: "Unknown agent" });
-    else if (!agent.config.skills.some((s) => s.key === p.key)) {
+    else {
       const { skillAccess } = await import("./discovery");
       const access = await skillAccess(p.workspaceId, { ...agent, skills: agent.config.skills }, p.key);
       if (!access.ok) issues.push({ field: "agent", message: access.reason });
+      else authorizedBy = access.source;
     }
     for (const t of def.requiredTools) if (!agent?.allowedTools.includes(t)) issues.push({ field: "agent", message: `Needs tool "${t}", which this agent may not use` });
     if (!permits(agent?.permissions.dataClearance ?? DEFAULT_CLEARANCE, def.requiredClearance)) issues.push({ field: "agent", message: `Needs ${def.requiredClearance} clearance` });
@@ -185,7 +191,7 @@ export async function runSkill(p: {
     const { resolveDependencies } = await import("./execution");
     const deps = await resolveDependencies(p.workspaceId, { ...agent!, skills: agent!.config.skills }, p.key);
     if (deps.missing.length) return record("blocked", null, deps.missing.map((m) => ({ field: "dependencies", message: `Missing dependency "${m.key}": ${m.reason}` })), "missing_dependency");
-    if (p.taskId && (await queryOne<{ cancel_requested: boolean }>("SELECT cancel_requested FROM tasks WHERE id=$1", [p.taskId]))?.cancel_requested) {
+    if (p.taskId && (await queryOne<{ cancel_requested: boolean }>("SELECT cancel_requested FROM tasks WHERE id=$1 AND workspace_id=$2", [p.taskId, p.workspaceId]))?.cancel_requested) {
       return record("cancelled", null, [{ field: "", message: "The task was cancelled" }], "cancelled");
     }
   }

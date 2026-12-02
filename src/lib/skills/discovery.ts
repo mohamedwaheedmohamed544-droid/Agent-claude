@@ -57,13 +57,28 @@ function ruleMatches(r: Rule, agent: DiscoveringAgent): boolean {
   return r.target_kind === "workspace" || (r.target_kind === "agent" && r.target_key === agent.slug) || (r.target_kind === "department" && r.target_key === (agent.departmentKey ?? null));
 }
 
-/** Applies allow / deny / require rules: deny wins; if allow rules exist the agent must match one; require forces the offer. */
-export function ruleDecision(rules: Rule[], key: string, agent: DiscoveringAgent): { denied: string | null; required: boolean } {
-  const mine = rules.filter((r) => r.skill_key === key);
-  if (mine.some((r) => r.effect === "deny" && ruleMatches(r, agent))) return { denied: "The platform has restricted this skill for this agent", required: false };
+export type AuthorizationSource = "assigned" | "require_rule" | "allow_rule" | "workspace_skill" | "available_to_all";
+
+/**
+ * AUTHORIZATION (separate from discovery and from the equipment check): may this agent use this skill at all?
+ *   deny rule → never · assigned → yes · require/allow rule → yes · allow rules exist but none matches → no ·
+ *   otherwise (discovery on, domain enabled) a workspace's own skill, or a global skill the owner made available to all.
+ * Restricted global skills (the default for new ones) are therefore usable only through assignment or rules.
+ */
+export function authorize(rules: Rule[], s: { key: string; workspace_id: string | null; availability: string; domain_id: string | null },
+  agent: DiscoveringAgent, ctx: { workspaceId: string; discoveryOn: boolean; disabledDomains: Set<string> }): { ok: true; source: AuthorizationSource } | { ok: false; reason: string } {
+  const mine = rules.filter((r) => r.skill_key === s.key);
+  if (mine.some((r) => r.effect === "deny" && ruleMatches(r, agent))) return { ok: false, reason: "The platform has restricted this skill for this agent" };
+  if (agent.skills.some((x) => x.key === s.key)) return { ok: true, source: "assigned" };
+  if (mine.some((r) => r.effect === "require" && ruleMatches(r, agent))) return { ok: true, source: "require_rule" };
   const allows = mine.filter((r) => r.effect === "allow");
-  if (allows.length && !allows.some((r) => ruleMatches(r, agent))) return { denied: "The platform has limited this skill to other agents", required: false };
-  return { denied: null, required: mine.some((r) => r.effect === "require" && ruleMatches(r, agent)) };
+  if (allows.some((r) => ruleMatches(r, agent))) return { ok: true, source: "allow_rule" };
+  if (allows.length) return { ok: false, reason: "The platform has limited this skill to other agents" };
+  if (!ctx.discoveryOn) return { ok: false, reason: `Skill "${s.key}" is not assigned to this agent` };
+  if (s.domain_id && ctx.disabledDomains.has(s.domain_id)) return { ok: false, reason: `Skill "${s.key}" is not available` };
+  if (s.workspace_id !== null && s.workspace_id === ctx.workspaceId) return { ok: true, source: "workspace_skill" };
+  if (s.availability === "all") return { ok: true, source: "available_to_all" };
+  return { ok: false, reason: "The platform has not made this skill available to this agent" };
 }
 
 /** What discovery needs to know about the agent (a subset of AgentRuntime). */
@@ -193,12 +208,12 @@ export async function indexPendingSkills(ctx: { workspaceId: string; userId?: st
 // ───────────────────────── eligibility ─────────────────────────
 
 type CandidateRow = {
-  id: string; key: string; workspace_id: string | null; name: string; name_ar: string; summary: string; executable: boolean;
+  id: string; key: string; workspace_id: string | null; availability: string; name: string; name_ar: string; summary: string; executable: boolean;
   required_tools: string[]; required_clearance: "internal" | "confidential" | "restricted"; classification: string;
   domain_id: string | null; na: number; nab: number; nall: number; similarity: number | null;
 };
 
-const CANDIDATE_COLS = `s.id, s.key, s.workspace_id, s.name, s.name_ar, s.summary, s.executable, s.required_tools, s.required_clearance, s.classification, s.domain_id`;
+const CANDIDATE_COLS = `s.id, s.key, s.workspace_id, s.availability, s.name, s.name_ar, s.summary, s.executable, s.required_tools, s.required_clearance, s.classification, s.domain_id`;
 
 async function disabledDomains(): Promise<Set<string>> {
   const rows = await query<{ id: string; parent_id: string | null; enabled: boolean }>("SELECT id, parent_id, enabled FROM skill_domains");
@@ -224,23 +239,18 @@ function denialReason(agent: DiscoveringAgent, s: Pick<CandidateRow, "required_t
 }
 
 /**
- * Whether the agent may load or run this skill. Assigned skills are always considered (subject to tools and clearance);
- * with discovery enabled any active skill the agent is equipped for is permitted (decision D4).
+ * Whether the agent may load or run this skill: it must be active, AUTHORIZED (see `authorize`) and the agent must be
+ * EQUIPPED for it (tools, clearance). Checked server-side on every load and run; nothing is cached across workspaces.
  */
-export async function skillAccess(workspaceId: string, agent: DiscoveringAgent, key: string): Promise<{ ok: true; workspaceId: string | null } | { ok: false; reason: string }> {
+export async function skillAccess(workspaceId: string, agent: DiscoveringAgent, key: string): Promise<{ ok: true; workspaceId: string | null; source: AuthorizationSource } | { ok: false; reason: string }> {
   const s = await queryOne<CandidateRow & { lifecycle: string; enabled: boolean }>(
     `SELECT ${CANDIDATE_COLS}, s.lifecycle, s.enabled, 0 AS na, 0 AS nab, 0 AS nall, NULL::real AS similarity FROM skills s
       WHERE s.key=$1 AND (s.workspace_id IS NULL OR s.workspace_id=$2) ORDER BY (s.workspace_id IS NULL) LIMIT 1`, [key, workspaceId]);
   if (!s || s.lifecycle !== "active" || !s.enabled) return { ok: false, reason: `Skill "${key}" is not available` };
-  const rule = ruleDecision(await rulesFor(workspaceId), key, agent);
-  if (rule.denied) return { ok: false, reason: rule.denied };
-  const assigned = agent.skills.some((x) => x.key === key) || rule.required;
-  if (!assigned) {
-    if (!(await discoveryActive())) return { ok: false, reason: `Skill "${key}" is not assigned to this agent` };
-    if (s.domain_id && (await disabledDomains()).has(s.domain_id)) return { ok: false, reason: `Skill "${key}" is not available` };
-  }
+  const auth = authorize(await rulesFor(workspaceId), s, agent, { workspaceId, discoveryOn: await discoveryActive(), disabledDomains: await disabledDomains() });
+  if (!auth.ok) return auth;
   const why = denialReason(agent, s);
-  return why ? { ok: false, reason: why } : { ok: true, workspaceId: s.workspace_id };
+  return why ? { ok: false, reason: why } : { ok: true, workspaceId: s.workspace_id, source: auth.source };
 }
 
 // ───────────────────────── discovery ─────────────────────────
@@ -327,12 +337,14 @@ export async function discoverSkills(p: {
   }
 
   const ranked: DiscoveredSkill[] = [];
+  const discoveryOn = true; // discoverSkills returned early above when discovery is off
   for (const r of byKey.values()) {
     if (exclude.has(r.key)) continue;
-    if (r.domain_id && off.has(r.domain_id) && !assigned.has(r.key)) continue;
+    // Only AUTHORIZED skills are ranked; then only those the agent is EQUIPPED for.
+    const auth = authorize(rules, r, p.agent, { workspaceId: p.workspaceId, discoveryOn, disabledDomains: off });
+    if (!auth.ok) continue;
     if (denialReason(p.agent, r)) continue;
-    const rule = ruleDecision(rules, r.key, p.agent);
-    if (rule.denied) continue;
+    const rule = { required: auth.source === "require_rule" };
     const lexical = lexicalConfidence(r.na, r.nab, r.nall);
     const semantic = r.similarity === null || r.similarity === undefined ? null : semanticConfidence(Number(r.similarity));
     let score = semantic === null ? lexical : Math.max(lexical, semantic) + 0.15 * Math.min(lexical, semantic);

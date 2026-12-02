@@ -14,7 +14,7 @@ import { executeTool } from "@/lib/tools/executor";
 import { handleChatMessage } from "@/lib/orchestrator/chat";
 import { runSkill, skillMetrics, SKILL_LIMITS } from "@/lib/skills/store";
 import { resolveDependencies, runSkillPlan, validatePlan, planRuns, PLAN_LIMITS } from "@/lib/skills/execution";
-import { activateVersion, createSkill, saveVersion, type Actor } from "@/lib/skills/library";
+import { activateVersion, createSkill, saveVersion, setSkillAvailability, type Actor } from "@/lib/skills/library";
 import { makeUser } from "./helpers";
 
 const owner: Actor = { label: "admin-panel", reason: "Phase 4 execution test" };
@@ -33,7 +33,8 @@ async function execSkill(opts: { deps?: Array<{ key: string; required?: boolean;
   await createSkill({ scope: null, key, contract: contract({ requiredTools: opts.requiredTools ?? [] }), content: {
     name: `Exec ${key}`, nameAr: "مهارة تنفيذية", summary: "Summarises text into a sentence and key points for testing.", domainKey: "productivity_admin",
     instructions: "Summarise the text.", requiredTools: opts.requiredTools ?? [], dependencies: opts.deps ?? [] } }, owner);
-  if (opts.activate !== false) await activateVersion({ scope: null, key, version: 1 }, owner);
+  await setSkillAvailability({ scope: null, key, availability: "all" }, owner); // new global skills start restricted
+  if (opts.activate !== false) await activateVersion({ scope: null, key, version: 1, acknowledgeFindings: true }, owner);
   return key;
 }
 
@@ -104,7 +105,7 @@ describe("dependency resolution", () => {
     const blocked = await runSkill({ workspaceId: ws.workspaceId, key: dependent, input: { text: "x" }, userId: ws.userId, agentSlug });
     expect(blocked).toMatchObject({ status: "blocked", errorKind: "missing_dependency" });
     expect(blocked.issues[0].message).toContain(`Missing dependency "${prereq}"`);
-    await activateVersion({ scope: null, key: prereq, version: 1 }, owner);
+    await activateVersion({ scope: null, key: prereq, version: 1, acknowledgeFindings: true }, owner);
     expect((await runSkill({ workspaceId: ws.workspaceId, key: dependent, input: { text: "x" }, userId: ws.userId, agentSlug })).status).toBe("succeeded");
 
     // A prerequisite the agent is not equipped for blocks the dependent skill too (no chaining around permissions).
@@ -133,7 +134,7 @@ describe("dependency resolution", () => {
     const y = await execSkill({ deps: [{ key: x }] });
     await saveVersion({ scope: null, key: x, contract: contract(), content: { name: `Exec ${x}`, nameAr: "مهارة", summary: "Summarises text into a sentence and key points for testing.",
       domainKey: "productivity_admin", instructions: "Summarise the text.", dependencies: [{ key: y }] } }, owner);
-    await activateVersion({ scope: null, key: x, version: 2 }, owner);
+    await activateVersion({ scope: null, key: x, version: 2, acknowledgeFindings: true }, owner);
     const res = await resolveDependencies(ws.workspaceId, a, x);
     expect(res.missing).toEqual([]);
     expect(res.resolved.map((r) => r.key)).toEqual([y]);

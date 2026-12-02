@@ -8,7 +8,7 @@ import { query, queryOne } from "@/lib/db";
 import { ensureWorkspaceSeeded, syncCatalog } from "@/lib/agents/registry";
 import { loadSkills } from "@/lib/agents/runtime";
 import { getAgent } from "@/lib/agents/store";
-import { createSkill, getSkillMeta, saveVersion, type Actor } from "@/lib/skills/library";
+import { createSkill, getSkillMeta, saveVersion, setSkillAvailability, type Actor } from "@/lib/skills/library";
 import { activate, addRule, approve, deprecate, reject, removeRule, restore, reviewHistory, rollback, submitForReview, listRules } from "@/lib/skills/governance";
 import { discoverSkills, skillAccess } from "@/lib/skills/discovery";
 import { billingWorkspace, clearSkillSettingsCache, getSkillSettings, updateSkillSettings } from "@/lib/skills/settings";
@@ -37,7 +37,7 @@ beforeAll(async () => {
   await syncCatalog();
   platform = await makeUser("Platform owner");
   await ensureWorkspaceSeeded(platform.workspaceId);
-  await updateSkillSettings({ billingWorkspaceId: platform.workspaceId }, owner);
+  await updateSkillSettings({ billingWorkspaceId: platform.workspaceId, confirmPlatformWorkspace: true }, owner);
 });
 afterAll(async () => {
   await updateSkillSettings({ discoveryEnabled: true, autoSelect: 0.55, suggest: 0.35, maxIndex: 6 }, owner);
@@ -131,6 +131,7 @@ describe("access rules (assignments)", () => {
     const key = `acc_${uid()}`;
     await createSkill({ scope: null, key, content: content({ keywords: [`zz${key}`, "ramadan"], ...over }) }, owner);
     await submitForReview(null, key, 1, owner); await approve(null, key, 1, owner); await activate(null, key, 1, owner);
+    await setSkillAvailability({ scope: null, key, availability: "all" }, owner); // new global skills start restricted (S-1)
     return key;
   }
 
@@ -194,7 +195,7 @@ describe("platform settings", () => {
 describe("owner read models", () => {
   it("overview, analytics and run lists are aggregates and metadata only — never customer inputs or outputs", async () => {
     const u = await makeUser("Analytics");
-    await runSkill({ workspaceId: u.workspaceId, key: "kpi_digest", input: { period: "Week 1 SECRET-CUSTOMER-TEXT", metrics: [{ name: "Revenue", current: 2, previous: 1 }] }, userId: u.userId });
+    await runSkill({ workspaceId: u.workspaceId, key: "kpi_digest", input: { period: "Week 1 SECRET-CUSTOMER-TEXT", metrics: [{ name: "Revenue", current: 2, previous: 1 }] }, userId: u.userId , trusted: true });
     const overview = await skillsOverview();
     expect(overview.totals.global).toBeGreaterThan(20);
     expect(overview.totals.domains).toBeGreaterThanOrEqual(30);

@@ -180,7 +180,7 @@ export async function runSkillPlan(p: {
     }
     const ready = p.steps.filter((s) => !results.has(s.id) && (s.after ?? []).every((a) => results.get(a)?.status === "succeeded"));
     if (!ready.length) break;
-    const cancelled = p.taskId ? (await queryOne<{ c: boolean }>("SELECT cancel_requested AS c FROM tasks WHERE id=$1", [p.taskId]))?.c : false;
+    const cancelled = p.taskId ? (await queryOne<{ c: boolean }>("SELECT cancel_requested AS c FROM tasks WHERE id=$1 AND workspace_id=$2", [p.taskId, p.workspaceId]))?.c : false;
     const remaining = PLAN_LIMITS.deadlineMs - (Date.now() - started);
     if (cancelled || remaining <= 1000) {
       const why = cancelled ? "the task was cancelled" : "the plan's time limit was reached";
@@ -189,11 +189,17 @@ export async function runSkillPlan(p: {
     }
     for (let i = 0; i < ready.length; i += PLAN_LIMITS.maxParallel) {
       const wave = ready.slice(i, i + PLAN_LIMITS.maxParallel);
+      // The deadline is re-checked for every wave (S-8); steps that can no longer start are cancelled.
+      const left = PLAN_LIMITS.deadlineMs - (Date.now() - started);
+      if (left <= 1000) {
+        for (const s of wave) results.set(s.id, await recordUnrun({ ...base, key: s.skill, planStep: s.id }, "cancelled", "Not started: the plan's time limit was reached", "deadline"));
+        continue;
+      }
       const runs = await Promise.all(wave.map((s) => {
         const input: Record<string, unknown> = { ...(s.input ?? {}) };
         for (const [field, ref] of Object.entries(s.inputFrom ?? {})) input[field] = pick(results.get(ref.split(".")[0])!.output, ref);
         return runSkill({ workspaceId: p.workspaceId, key: s.skill, input, userId: p.userId, agentSlug: p.agentSlug, taskId: p.taskId, stepId: p.stepId,
-          plan: { id: planId, step: s.id }, timeoutMs: Math.min(remaining, 90_000) })
+          plan: { id: planId, step: s.id }, timeoutMs: Math.min(left, 90_000) })
           .catch((e): RunResult => ({ runId: "", status: "failed", output: null, issues: [{ field: "", message: e instanceof Error ? e.message : String(e) }], version: 0,
             usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, model: null, tier: null, attempts: 0, errorKind: e instanceof AppError ? e.code : "error" }));
       }));
