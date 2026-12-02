@@ -71,7 +71,7 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     expect(detail.steps.map((s: { agent: string }) => s.agent).sort()).toEqual(["marketing", "research", "writing"]);
     expect(detail.steps.find((s: { agent: string }) => s.agent === "writing").dependsOn.sort()).toEqual(["analysis", "research"]);
     expect(detail.artifacts).toHaveLength(1);
-    expect(detail.usage.calls).toBeGreaterThan(0);
+    expect(detail.usage).toEqual({ credits: expect.any(Number) }); // customers see credits only (no tokens or AI call counts)
     const dl = await request.get(`/api/artifacts/${detail.artifacts[0].id}`);
     expect(dl.status()).toBe(200);
     expect(dl.headers()["content-type"]).toContain("wordprocessingml");
@@ -155,7 +155,8 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     await signup(request);
     await request.post("/api/chat", { data: { message: "hello" } });
     const a = await (await request.get("/api/analytics?days=7")).json();
-    expect(a.totals.calls).toBeGreaterThan(0);
+    expect(a.credits).toEqual({ used: expect.any(Number), perCompletedTask: null });
+    expect(JSON.stringify(a)).not.toMatch(/token|usd|cost/i);
     const h = await (await request.get("/api/health/workspace")).json();
     expect(h.database.ok).toBe(true);
     expect(h.configuration).toBeUndefined(); // deployment configuration moved to the platform console
