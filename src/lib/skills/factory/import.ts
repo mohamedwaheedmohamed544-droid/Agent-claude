@@ -10,7 +10,7 @@ import { sha256 } from "../../security/crypto";
 import { createSkill, putResource, saveVersion, validateVersion, versionHash, type Actor, type Scope } from "../library";
 import type { SkillContent, SkillSource } from "../library-schema";
 import type { SkillDefinition } from "../schema";
-import { parseSkillJson, parseSkillMarkdown, parseSkillPackage, type ParsedSkill } from "./parse";
+import { parseSkillJson, parseSkillMarkdown, parseSkillPackage, splitSkillBundle, type ParsedSkill } from "./parse";
 import { screenSkill, type Finding, type ScreeningReport } from "./screening";
 
 export interface DuplicateCandidate { key: string; scope: "global" | "workspace"; kind: "identical" | "same_key" | "similar"; similarity: number }
@@ -135,4 +135,36 @@ export async function listImports(scope: Scope | "all", limit = 50) {
             report->'screening'->>'verdict' AS verdict, jsonb_array_length(coalesce(report->'duplicates','[]'::jsonb)) AS duplicates, report->'screening'->'findings' AS findings, created_by AS "createdBy", created_at AS "createdAt"
        FROM skill_imports WHERE ($1::text = 'all' OR workspace_id IS NOT DISTINCT FROM $2::uuid) ORDER BY created_at DESC LIMIT $3`,
     [scope === "all" ? "all" : "one", scope === "all" ? null : scope, Math.min(200, limit)]);
+}
+
+export interface BundleItem {
+  folder: string; status: IntakeResult["status"] | "failed"; key: string | null; version: number | null;
+  /** Screening and validation findings that need a reviewer (counts only), or the reason the skill was not imported. */
+  findings: number; reason: string | null;
+}
+export interface BundleResult { total: number; drafted: number; rejected: number; duplicate: number; failed: number; items: BundleItem[] }
+
+/**
+ * Bulk import: a bundle .zip with one folder per skill. Each skill goes through the normal import path (validation,
+ * security screening, duplicate detection) and becomes a DRAFT; one bad skill never stops the others. `license`
+ * applies only to skills that carry none (e.g. the owner's confirmation that the organisation holds the rights).
+ */
+export async function importSkillBundle(p: { scope: Scope; filename: string; data: Buffer; allowSimilar?: boolean; license?: string | null }, actor: Actor): Promise<BundleResult> {
+  const skills = await splitSkillBundle(p.data);
+  const items: BundleItem[] = [];
+  for (const s of skills) {
+    try {
+      const r = await importSkill({ scope: p.scope, filename: `${s.folder}.zip`, data: s.zip, allowSimilar: p.allowSimilar,
+        source: { kind: "imported", origin: `${p.filename.slice(0, 80)}/${s.folder}`, license: p.license ?? undefined } }, actor);
+      const blocking = [...(r.report.screening?.findings ?? []), ...r.report.schema.issues];
+      const why = r.status === "rejected"
+        ? [...(r.report.screening?.findings ?? []).filter((f) => f.severity === "block").map((f) => f.code), ...r.report.schema.issues.map((i) => `${i.field}: ${i.message}`)].join("; ").slice(0, 300) || "invalid"
+        : r.status === "duplicate" ? (r.report.duplicates ?? []).map((d) => `${d.kind}:${d.key}`).slice(0, 3).join(", ") : null;
+      items.push({ folder: s.folder, status: r.status, key: r.key, version: r.version, findings: blocking.length, reason: why });
+    } catch (e) {
+      items.push({ folder: s.folder, status: "failed", key: null, version: null, findings: 0, reason: e instanceof AppError ? e.message.slice(0, 200) : "Import failed" });
+    }
+  }
+  const count = (st: BundleItem["status"]) => items.filter((i) => i.status === st).length;
+  return { total: items.length, drafted: count("drafted"), rejected: count("rejected"), duplicate: count("duplicate"), failed: count("failed"), items };
 }
