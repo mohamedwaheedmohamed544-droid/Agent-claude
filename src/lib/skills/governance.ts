@@ -220,3 +220,79 @@ export async function removeRule(id: string, actor: Actor) {
   const { invalidateRuntime } = await import("../agents/runtime");
   invalidateRuntime(r.workspace_id ?? undefined);
 }
+
+// ───────────────────────── bulk release ─────────────────────────
+
+export const RELEASE_LIMIT = 50;
+export interface ReleaseItem {
+  key: string;
+  /** activated = live for agents; held = stopped where a person must look (findings to acknowledge, failed checks); skipped = nothing to do. */
+  status: "activated" | "held" | "skipped" | "failed";
+  version: number | null; stage: string | null; reason: string | null; available: boolean | null;
+}
+
+/**
+ * Bulk release of GLOBAL library skills: for each key, its newest pending version (draft, review or approved) goes
+ * through the same steps as one-by-one release — submit (validation, screening, tests) → approve → activate — and,
+ * if asked, the skill is made available to every equipped agent. Every transition is recorded per skill with the
+ * owner's reason. A skill whose checks fail, or whose screening findings need a person and were not acknowledged,
+ * is HELD with the reason; one skill never stops the others. Built-in skills are never touched.
+ */
+export async function releaseSkills(p: { keys: string[]; acknowledgeFindings?: boolean; makeAvailable?: boolean }, actor: Actor): Promise<{ items: ReleaseItem[]; activated: number; held: number; skipped: number; failed: number }> {
+  requireReason(actor);
+  const keys = [...new Set(p.keys)];
+  if (!keys.length) throw badRequest("Choose at least one skill");
+  if (keys.length > RELEASE_LIMIT) throw badRequest(`At most ${RELEASE_LIMIT} skills per request`);
+  const { setSkillAvailability } = await import("./library");
+  const items: ReleaseItem[] = [];
+  for (const key of keys) {
+    const item: ReleaseItem = { key, status: "failed", version: null, stage: null, reason: null, available: null };
+    try {
+      const meta = await getSkillMeta(null, key);
+      if (meta.workspaceId) throw notFound(`Global skill "${key}" not found`);
+      if (meta.builtin) { items.push({ ...item, status: "skipped", reason: "Built-in skills are released with the platform" }); continue; }
+      const v = await queryOne<{ version: number; stage: VersionStage }>(
+        `SELECT version, stage FROM skill_versions WHERE workspace_id IS NULL AND skill_key=$1 AND stage IN ('draft','validation','testing','review','approved')
+          ORDER BY version DESC LIMIT 1`, [key]);
+      if (v) {
+        item.version = v.version;
+        let stage: string = v.stage;
+        if (stage === "draft") {
+          const r = await submitForReview(null, key, v.version, actor);
+          stage = r.stage;
+          if (!r.passed) {
+            const why = !r.validation.ok ? `validation: ${r.validation.issues.map((i) => i.message).join("; ")}`
+              : r.screening.verdict === "reject" ? `screening: ${r.screening.findings.filter((f) => f.severity === "block").map((f) => f.code).join(", ")}`
+              : "tests failed";
+            items.push({ ...item, status: "held", stage, reason: why.slice(0, 300) });
+            continue;
+          }
+        }
+        if (stage === "validation" || stage === "testing") { items.push({ ...item, status: "held", stage, reason: "Checks are still running for this version" }); continue; }
+        if (stage === "review") {
+          try { await approve(null, key, v.version, actor, { acknowledgeFindings: p.acknowledgeFindings }); stage = "approved"; }
+          catch (e) {
+            if (e instanceof AppError && e.code === "screening_review_required") { items.push({ ...item, status: "held", stage, reason: e.message }); continue; }
+            throw e;
+          }
+        }
+        if (stage === "approved") { await activate(null, key, v.version, actor); stage = "active"; }
+        item.stage = stage;
+        item.status = "activated";
+      } else {
+        item.stage = meta.lifecycle;
+        item.status = "skipped";
+        item.reason = meta.lifecycle === "active" ? "Already active" : `Nothing to release (${meta.lifecycle})`;
+      }
+      if (p.makeAvailable && (item.status === "activated" || item.stage === "active")) {
+        if ((await getSkillMeta(null, key)).availability !== "all") await setSkillAvailability({ scope: null, key, availability: "all" }, actor);
+        item.available = true;
+      }
+      items.push(item);
+    } catch (e) {
+      items.push({ ...item, status: "failed", reason: e instanceof AppError ? e.message.slice(0, 300) : "Release failed" });
+    }
+  }
+  const n = (s: ReleaseItem["status"]) => items.filter((i) => i.status === s).length;
+  return { items, activated: n("activated"), held: n("held"), skipped: n("skipped"), failed: n("failed") };
+}
