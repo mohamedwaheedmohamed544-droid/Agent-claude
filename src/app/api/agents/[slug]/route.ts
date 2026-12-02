@@ -5,6 +5,7 @@ import { query } from "@/lib/db";
 import { notFound } from "@/lib/errors";
 import { deleteAgent, getAgentRecord, listDepartments, listVersions, stripRecord, updateAgent, validateAgentConfig } from "@/lib/agents/registry";
 import { getAgentRuntime, toolCatalog } from "@/lib/agents/runtime";
+import { asCustomer, customerAgent, customerPatch, customerSystemPrompt, customerValidation } from "@/lib/agents/customer-view";
 import { getPresence } from "@/lib/office/events";
 import { listMeetings } from "@/lib/office/meetings";
 import { getWorkspaceSettings } from "@/lib/settings";
@@ -51,8 +52,9 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
     query<{ id: string; index: number }>(`SELECT w.id, w.idx AS index FROM office_workstations w WHERE w.agent_id=$1`, [agent.id]).then((r) => r[0] ?? null),
   ]);
   return {
-    agent, versions, presence, skills: runtime?.skills ?? [], validation, effectiveTools,
-    runtime: { version: runtime?.version ?? agent.version, systemPromptPreview: runtime?.systemPrompt ?? "", cachedAt: runtime?.builtAt ?? null },
+    // Skills are backend-only: no assignments, skill records or skill sections of the prompt reach customers.
+    agent: customerAgent(agent), versions, presence, validation: customerValidation(validation), effectiveTools,
+    runtime: { version: runtime?.version ?? agent.version, systemPromptPreview: customerSystemPrompt(runtime?.systemPrompt ?? ""), cachedAt: runtime?.builtAt ?? null },
     stats, recentSteps, toolUsage, tasks, conversations, meetings, memory, activity,
     department: departments.find((d) => d.key === agent.office.departmentKey) ?? null, workstation,
   };
@@ -60,10 +62,12 @@ export const GET = workspaceRoute(async ({ workspaceId, params }) => {
 
 const Patch = z.object({ config: z.record(z.string(), z.unknown()), changeNote: z.string().max(300).nullish() });
 
-/** Edit configuration (admins). Creates a new immutable version; future tasks use it, running ones are unaffected. */
+/** Edit configuration (admins; skills are not editable here). Creates a new immutable version; future tasks use it, running ones are unaffected. */
 export const PATCH = workspaceRoute(async ({ req, user, workspaceId, params, ip }) => {
   const b = Patch.parse(await readJson(req, 200_000));
-  return { agent: await updateAgent(workspaceId, user.id, params.slug, b.config, b.changeNote ?? null, ip) };
+  // A `skills` field is ignored: the merge keeps the agent's existing (backend-managed) skill assignments.
+  const agent = await asCustomer(() => updateAgent(workspaceId, user.id, params.slug, customerPatch(b.config), b.changeNote ?? null, ip));
+  return { agent: customerAgent(agent) };
 }, { minRole: "admin", rate: { limit: 60, windowSec: 60, bucket: "agent-admin" } });
 
 /** Permanent removal from the workforce (soft tombstone; history preserved). Requires ?confirm=<slug>. */

@@ -9,7 +9,7 @@ import { useApp } from "@/components/providers";
 import { api } from "@/lib/client/api";
 import { timeAgo, useApi } from "@/lib/client/hooks";
 import { useAgentActions } from "./agent-actions";
-import { ActionMenu, AgentFace, ChipRow, Checkbox, LifecycleBadge, PresenceBadge } from "./shared";
+import { ActionMenu, AgentFace, Checkbox, LifecycleBadge, PresenceBadge } from "./shared";
 import { LIFECYCLES, PRESENCE_STATUSES, localDept, localName, localRole, type AgentListItem, type AgentListResponse, type DepartmentRecord } from "./types";
 
 type Sort = "name" | "department" | "lastActive" | "created";
@@ -41,7 +41,7 @@ export function AgentList() {
     const rows = (list.data?.agents ?? []).filter((a) => {
       if (status && (a.lifecycle !== "active" || (a.presence?.status ?? "idle") !== status)) return false;
       if (!needle) return true;
-      return [a.nameAr, a.nameEn, a.slug, a.roleTitle, a.roleTitleAr, a.departmentName ?? "", a.departmentNameAr ?? "", ...a.skillNames]
+      return [a.nameAr, a.nameEn, a.slug, a.roleTitle, a.roleTitleAr, a.departmentName ?? "", a.departmentNameAr ?? ""]
         .join(" ").toLowerCase().includes(needle);
     });
     const cmp: Record<Sort, (a: AgentListItem, b: AgentListItem) => number> = {
@@ -200,7 +200,7 @@ function AgentCard({ agent: a, deptColor, selectable, selected, onSelect, menu }
         {dept && <Badge tone="neutral"><span className="size-2 rounded-full" style={{ background: deptColor ?? a.color }} aria-hidden />{dept}</Badge>}
       </div>
       <div className="mt-3 flex-1">
-        {a.skillNames.length ? <ChipRow items={a.skillNames} max={3} tone="accent" /> : <p className="text-[12.5px] text-fg-3">{t("agents.builder.skills.none")}</p>}
+        <p className="line-clamp-2 text-[12.5px] text-fg-3" dir="auto">{(locale === "ar" ? a.descriptionAr || a.description : a.description || a.descriptionAr) || "—"}</p>
       </div>
       <div className="mt-3 border-t border-border pt-2.5 text-[12.5px] text-fg-3">
         {a.currentTask ? (

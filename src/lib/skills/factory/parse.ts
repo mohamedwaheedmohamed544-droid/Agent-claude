@@ -135,34 +135,72 @@ function kindOf(path: string): ResourceKind {
   return "asset";
 }
 
+class ZipLimit extends Error {}
+
+/**
+ * Decompresses one entry as a stream and stops as soon as the ACTUAL bytes exceed `max` (S-2): sizes declared in the
+ * zip headers are attacker-controlled and never trusted, so a "zip bomb" cannot inflate into memory.
+ */
+function readBounded(e: JSZip.JSZipObject, max: number): Promise<Buffer> {
+  return new Promise((resolve, rejectP) => {
+    const chunks: Buffer[] = [];
+    let size = 0, done = false;
+    const stream = e.nodeStream("nodebuffer");
+    const stop = () => { stream.pause(); (stream as unknown as { destroy?: () => void }).destroy?.(); };
+    stream.on("data", (d: Buffer) => {
+      if (done) return;
+      size += d.length;
+      if (size > max) { done = true; stop(); rejectP(new ZipLimit()); return; }
+      chunks.push(Buffer.from(d));
+    });
+    stream.on("error", (err: Error) => { if (!done) { done = true; rejectP(err); } });
+    stream.on("end", () => { if (!done) { done = true; resolve(Buffer.concat(chunks)); } });
+  });
+}
+
 /** A .zip package → draft. */
 export async function parseSkillPackage(buf: Buffer): Promise<ParsedSkill> {
   let zip: JSZip;
   try { zip = await JSZip.loadAsync(buf); } catch { throw reject("The package is not a valid .zip file"); }
   const entries = Object.values(zip.files).filter((e) => !e.dir);
   if (entries.length > PACKAGE_LIMITS.maxEntries) throw reject(`The package has too many files (${entries.length}; limit ${PACKAGE_LIMITS.maxEntries})`);
+  // Declared sizes are only a cheap early reject; the real limits below are enforced on actual decompressed bytes.
   let declared = 0;
   for (const e of entries) declared += (e as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0;
   if (declared > PACKAGE_LIMITS.maxUncompressedBytes) throw reject("The package expands to an unsafe size");
+  let budget = PACKAGE_LIMITS.maxUncompressedBytes;
+  const take = async (e: JSZip.JSZipObject, max: number): Promise<Buffer | null> => {
+    try {
+      const b = await readBounded(e, Math.min(max, budget));
+      budget -= b.length;
+      return b;
+    } catch (err) {
+      if (!(err instanceof ZipLimit)) throw reject("The package could not be decompressed");
+      if (budget <= max) throw reject("The package expands to an unsafe size");
+      return null; // this one file is too large; it is skipped with a note
+    }
+  };
   const usable = entries.filter((e) => !/(^|\/)(__MACOSX|\.git|\.DS_Store|\.[^/]+)(\/|$)/.test(e.name));
   const manifest = usable.find((e) => /(^|\/)SKILL\.md$/i.test(e.name) && e.name.split("/").length <= 2) ?? usable.find((e) => /(^|\/)skill\.json$/i.test(e.name) && e.name.split("/").length <= 2);
   if (!manifest) throw reject("The package must contain SKILL.md or skill.json at its root (or in one top-level folder)");
   const root = manifest.name.includes("/") ? manifest.name.slice(0, manifest.name.lastIndexOf("/") + 1) : "";
-  const text = await manifest.async("string");
+  const manifestBytes = await take(manifest, 1024 * 1024);
+  if (!manifestBytes) throw reject("The manifest is larger than 1 MB");
+  const text = manifestBytes.toString("utf8");
   const parsed = /\.json$/i.test(manifest.name) ? parseSkillJson(text) : parseSkillMarkdown(text, root.replace(/\/$/, "") || "Imported skill");
   let total = 0;
   for (const e of usable) {
     if (e === manifest || !e.name.startsWith(root)) continue;
     const path = e.name.slice(root.length);
-    if (/^LICEN[SC]E(\.(md|txt))?$/i.test(path) && !parsed.license) { parsed.license = (await e.async("string")).split("\n")[0].trim().slice(0, 200) || null; }
+    if (/^LICEN[SC]E(\.(md|txt))?$/i.test(path) && !parsed.license) { parsed.license = (await take(e, 256 * 1024))?.toString("utf8").split("\n")[0].trim().slice(0, 200) || null; }
     if (isExecutablePath(path)) {
       parsed.notes.push({ severity: "warn", code: "executable_dropped", message: "Executable file not imported (skills are declarative; decision D3)", location: `resources.${path}` });
       continue;
     }
     if (!RESOURCE_PATH_RE.test(path)) { parsed.notes.push({ severity: "warn", code: "path_dropped", message: "File skipped: unsupported path", location: `resources.${path}` }); continue; }
     const ext = path.split(".").pop()!.toLowerCase();
-    const bytes = await e.async("nodebuffer");
-    if (bytes.length > MAX_RESOURCE_BYTES) { parsed.notes.push({ severity: "warn", code: "resource_too_large", message: "File skipped: larger than 4 MB", location: `resources.${path}` }); continue; }
+    const bytes = await take(e, MAX_RESOURCE_BYTES);
+    if (!bytes) { parsed.notes.push({ severity: "warn", code: "resource_too_large", message: "File skipped: larger than 4 MB", location: `resources.${path}` }); continue; }
     total += bytes.length;
     if (TEXT_TYPES[ext]) parsed.resources.push({ path, kind: kindOf(path), mediaType: TEXT_TYPES[ext], text: bytes.toString("utf8"), sizeBytes: bytes.length });
     else if (BINARY_TYPES[ext]) parsed.resources.push({ path, kind: kindOf(path), mediaType: BINARY_TYPES[ext], base64: bytes.toString("base64"), sizeBytes: bytes.length });

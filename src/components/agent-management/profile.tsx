@@ -17,9 +17,10 @@ import { AVATAR_BY_KEY } from "@/lib/office/avatars";
 import { useAgentActions } from "./agent-actions";
 import { ActionMenu, AgentFace, ChipRow, LifecycleBadge, PresenceBadge } from "./shared";
 import { ValidationList } from "./config-summary";
-import { localDept, localName, localRole, localSkill, type AgentDetail, type AgentListResponse } from "./types";
+import { localDept, localName, localRole, type AgentDetail, type AgentListResponse } from "./types";
 
-const TABS = ["overview", "instructions", "skills", "tools", "permissions", "memory", "tasks", "conversations", "meetings", "performance", "activity", "office", "versions"] as const;
+// No skills tab: skills are a backend-only capability, never shown to customers.
+const TABS = ["overview", "instructions", "tools", "permissions", "memory", "tasks", "conversations", "meetings", "performance", "activity", "office", "versions"] as const;
 type Tab = (typeof TABS)[number];
 
 /** Agent profile (/agents/:slug): live header, lifecycle actions and every facet of the agent in tabs. */
@@ -117,7 +118,7 @@ export function AgentProfile({ slug }: { slug: string }) {
 
       <Tabs<Tab> value={tab} onChange={setTab} className="w-full" items={TABS.map((k) => ({
         value: k, label: t(`agents.profile.tab.${k}`),
-        count: k === "skills" ? data.skills.length : k === "tools" ? data.effectiveTools.filter((x) => x.allowed).length : k === "tasks" ? data.tasks.length : k === "versions" ? data.versions.length : undefined,
+        count: k === "tools" ? data.effectiveTools.filter((x) => x.allowed).length : k === "tasks" ? data.tasks.length : k === "versions" ? data.versions.length : undefined,
       }))} />
 
       <div role="tabpanel" aria-label={t(`agents.profile.tab.${tab}`)}>
@@ -182,46 +183,6 @@ export function AgentProfile({ slug }: { slug: string }) {
               <pre className="mx-5 mb-5 whitespace-pre-wrap rounded-xl bg-surface-2 p-3 font-mono text-[12.5px] text-fg-2">{a.ai.systemInstructions || "—"}</pre>
             </Card>
           </div>
-        )}
-
-        {tab === "skills" && (
-          <Card className="p-5">
-            <Alert tone="info">{t("agents.skills.grantNote")}</Alert>
-            {(data.validation.missingTools.length > 0 || data.validation.missingSkills.length > 0) && (
-              <div className="mt-3">
-                <Alert tone="warning" title={t("agents.builder.skills.missingTitle")}>
-                  {data.validation.missingTools.length > 0 && <p>{t("agents.builder.skills.missingTools", { list: data.validation.missingTools.join(", ") })}</p>}
-                  {data.validation.missingSkills.length > 0 && <p>{t("agents.builder.skills.missingSkills", { list: data.validation.missingSkills.join(", ") })}</p>}
-                </Alert>
-              </div>
-            )}
-            {data.skills.length === 0 ? <EmptyState title={t("agents.builder.skills.none")} /> : (
-              <ul className="mt-4 grid gap-3 md:grid-cols-2">
-                {data.skills.map((s) => {
-                  const mandatory = a.skills.find((x) => x.key === s.key)?.mandatory;
-                  const missTools = s.requiredTools.filter((x) => !a.tools.includes(x));
-                  const missDeps = s.dependsOn.filter((x) => !a.skills.some((y) => y.key === x));
-                  const ok = !missTools.length && !missDeps.length;
-                  return (
-                    <li key={s.key} className="rounded-xl border border-border p-4">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-medium text-fg">{localSkill(s, locale)}</p>
-                        {mandatory && <Badge tone="accent">{t("agents.builder.skills.mandatory")}</Badge>}
-                        <Badge tone={ok ? "success" : "warning"}>{ok ? t("agents.builder.skills.depsOk") : t("agents.builder.skills.depsMissing")}</Badge>
-                      </div>
-                      <p className="mt-1 text-[13px] text-fg-2">{s.description}</p>
-                      {s.requiredTools.length > 0 && (
-                        <p className="mt-2 text-[12px] text-fg-3">{t("agents.skills.requiresTools")}: {s.requiredTools.map((x) => (
-                          <span key={x} className={cx("me-1 font-mono", missTools.includes(x) && "text-warning")} dir="ltr">{x}</span>
-                        ))}</p>
-                      )}
-                      {missDeps.length > 0 && <p className="mt-1 text-[12px] text-warning">{t("agents.builder.skills.missingSkills", { list: missDeps.join(", ") })}</p>}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Card>
         )}
 
         {tab === "tools" && (

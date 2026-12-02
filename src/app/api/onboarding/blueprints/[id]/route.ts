@@ -2,6 +2,7 @@ import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
 import { badRequest } from "@/lib/errors";
 import { editBlueprint } from "@/lib/onboarding/store";
+import { customerBlueprint } from "@/lib/agents/customer-view";
 
 const key = z.string().regex(/^[a-z][a-z0-9_]{0,60}$/);
 const Edit = z.discriminatedUnion("op", [
@@ -20,5 +21,5 @@ const Body = z.object({ edit: Edit, baseHash: z.string().regex(/^[0-9a-f]{64}$/)
 export const PATCH = workspaceRoute(async ({ req, workspaceId, user, role, params, ip }) => {
   if (!z.string().uuid().safeParse(params.id).success) throw badRequest("Invalid id");
   const b = Body.parse(await readJson(req, 16_000));
-  return { blueprint: await editBlueprint({ workspaceId, userId: user.id, role, id: params.id, edit: b.edit, baseHash: b.baseHash, ip }) };
+  return { blueprint: customerBlueprint(await editBlueprint({ workspaceId, userId: user.id, role, id: params.id, edit: b.edit, baseHash: b.baseHash, ip })) };
 }, { minRole: "admin", rate: { limit: 120, windowSec: 60, bucket: "onboarding-edit" } });

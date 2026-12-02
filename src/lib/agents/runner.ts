@@ -1,4 +1,5 @@
-import { DISCOVERY, discoverSkills, indexTokens, recordGap, renderSkillIndex } from "../skills/discovery";
+import { discoverSkills, indexTokens, recordGap, renderSkillIndex } from "../skills/discovery";
+import { getSkillSettings } from "../skills/settings";
 import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import type Anthropic from "@anthropic-ai/sdk";
 import { query, queryOne } from "../db";
@@ -118,13 +119,14 @@ async function buildInitialCheckpoint(agent: AgentConfig, s: StepContext): Promi
       : Promise.resolve([]),
   ]);
   // Skills library: offer the few skills that match this assignment (L1 only), excluding skills already in the prompt.
+  const skillSettings = await getSkillSettings();
   const discovered = agent.allowedTools.includes("load_skill")
     ? await discoverSkills({
         workspaceId: s.workspaceId, agent: { ...agent, skills: agent.config.skills }, text: `${s.title}\n${s.instruction}\n${s.expectedOutput ?? ""}`,
-        minScore: DISCOVERY.autoSelect, limit: DISCOVERY.maxIndex, excludeKeys: agent.skills.map((x) => x.key), ctx: { userId: s.userId, taskId: s.taskId },
+        minScore: skillSettings.autoSelect, limit: skillSettings.maxIndex, excludeKeys: agent.skills.map((x) => x.key), ctx: { userId: s.userId, taskId: s.taskId },
       }).catch(() => null)
     : null;
-  if (discovered && !discovered.skills.length && (discovered.best?.score ?? 0) < DISCOVERY.suggest) {
+  if (discovered && discovered.method !== "none" && !discovered.skills.length && (discovered.best?.score ?? 0) < skillSettings.suggest) {
     await recordGap({ workspaceId: s.workspaceId, agentSlug: agent.slug, taskId: s.taskId, stepId: s.stepId, source: "step", text: `${s.title}\n${s.instruction}`, best: discovered.best });
   }
   const skillIndex = discovered ? renderSkillIndex(discovered.skills) : "";

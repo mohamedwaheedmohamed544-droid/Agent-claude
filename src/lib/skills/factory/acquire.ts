@@ -10,7 +10,8 @@ import { safeFetch } from "../../security/net";
 import type { Actor, Scope } from "../library";
 import { importSkill, type IntakeResult } from "./import";
 
-const PREFIX_RE = /^https:\/\/[a-z0-9.-]+(:[0-9]+)?\/[^?#@\s]*$/;
+/** https, no credentials/query/fragment, and ending with "/" so a prefix can never match a sibling path (S-3). */
+const PREFIX_RE = /^https:\/\/[a-z0-9.-]+(:[0-9]+)?\/(?:[^?#@\s]*\/)?$/;
 const MAX_DOWNLOAD = 4 * 1024 * 1024;
 
 export interface SkillSourceRow { id: string; label: string; urlPrefix: string; license: string | null; enabled: boolean; createdBy: string; createdAt: string }
@@ -23,7 +24,7 @@ export async function listSources(): Promise<SkillSourceRow[]> {
 /** Approves a source. The prefix must be an https URL path (no credentials, query or fragment) and should end with "/". */
 export async function addSource(p: { label: string; urlPrefix: string; license?: string | null }, actor: Actor): Promise<SkillSourceRow> {
   const prefix = p.urlPrefix.trim();
-  if (!PREFIX_RE.test(prefix)) throw badRequest("The source must be an https URL path without credentials, query or fragment, e.g. https://raw.githubusercontent.com/org/repo/");
+  if (!PREFIX_RE.test(prefix)) throw badRequest("The source must be an https URL path ending with \"/\", without credentials, query or fragment, e.g. https://raw.githubusercontent.com/org/repo/");
   if (!p.label?.trim()) throw badRequest("Give the source a name");
   if (!actor.reason || actor.reason.trim().length < 3) throw badRequest("A reason is required");
   const r = await queryOne<SkillSourceRow>(
@@ -46,7 +47,7 @@ export async function setSourceEnabled(id: string, enabled: boolean, actor: Acto
 
 /** The enabled source that covers a URL (the longest matching prefix), or null. */
 export async function sourceFor(url: string): Promise<SkillSourceRow | null> {
-  const rows = (await listSources()).filter((s) => s.enabled && url.startsWith(s.urlPrefix));
+  const rows = (await listSources()).filter((s) => s.enabled && s.urlPrefix.endsWith("/") && url.startsWith(s.urlPrefix));
   return rows.sort((a, b) => b.urlPrefix.length - a.urlPrefix.length)[0] ?? null;
 }
 

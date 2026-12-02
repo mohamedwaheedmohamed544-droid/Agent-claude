@@ -16,6 +16,7 @@ import { acquireFromUrl, addSource, setSourceEnabled } from "@/lib/skills/factor
 import { analyzeGaps, clusterSignals, decideRecommendation, generateFromRecommendation, listRecommendations } from "@/lib/skills/factory/gaps";
 import { parseFrontMatter } from "@/lib/skills/factory/parse";
 import { consentState, setConsent } from "@/lib/learning";
+import { clearSkillSettingsCache } from "@/lib/skills/settings";
 import { makeUser } from "./helpers";
 
 const fetched = vi.hoisted(() => ({ responses: new Map<string, { status: number; bytes: Buffer; finalUrl?: string }>() }));
@@ -82,7 +83,7 @@ describe("import", () => {
     const r = await importSkill({ scope: null, filename: "skill.json", data: Buffer.from(JSON.stringify(json)) }, owner);
     expect(r).toMatchObject({ status: "drafted", key });
     await activateVersion({ scope: null, key, version: 1 }, owner);
-    expect((await runSkill({ workspaceId: u.workspaceId, key, input: { notes: "We agreed to launch in May." }, userId: u.userId })).status).toBe("succeeded");
+    expect((await runSkill({ workspaceId: u.workspaceId, key, input: { notes: "We agreed to launch in May." }, userId: u.userId , trusted: true })).status).toBe("succeeded");
   });
 
   it("imports a .zip package with resources; executables are dropped and the licence is captured", async () => {
@@ -178,6 +179,8 @@ describe("duplicate detection", () => {
 
 describe("AI generation", () => {
   it("needs a billing workspace for the global library; drafts are recorded with model, tokens and cost", async () => {
+    await query("UPDATE platform_skill_settings SET billing_workspace_id=NULL WHERE id=1"); // other suites may have chosen one
+    clearSkillSettingsCache();
     await expect(generateSkill({ scope: null, brief: "A skill for writing job descriptions for Saudi companies." }, owner)).rejects.toMatchObject({ code: "platform_workspace_missing" });
     const platform = await makeUser("Platform");
     process.env.NEXUS_PLATFORM_WORKSPACE_ID = platform.workspaceId;
@@ -198,7 +201,7 @@ describe("AI generation", () => {
     expect(ex.status).toBe("drafted");
     expect((await getSkillVersion(null, ex.key, 1)).contract?.outputs.map((o) => o.key)).toEqual(["answer", "steps"]);
     await activateVersion({ scope: null, key: ex.key, version: 1 }, owner);
-    expect((await runSkill({ workspaceId: platform.workspaceId, key: ex.key, input: { request: "Plan an offsite" }, userId: platform.userId })).status).toBe("succeeded");
+    expect((await runSkill({ workspaceId: platform.workspaceId, key: ex.key, input: { request: "Plan an offsite" }, userId: platform.userId , trusted: true })).status).toBe("succeeded");
 
     const evil = await generateSkill({ scope: null, brief: `Customer complaints ${uid()} [evil-generation]` }, owner);
     expect(evil.status).toBe("rejected");

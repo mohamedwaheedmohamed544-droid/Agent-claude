@@ -19,7 +19,7 @@ import { platformAudit } from "../platform/audit";
 import { canonicalJson, sha256 } from "../security/crypto";
 import { getTool } from "../tools/registry";
 import { checkDefinition } from "./store";
-import type { ScreeningReport } from "./factory/screening";
+import { screenSkill, screenText, type ScreeningReport } from "./factory/screening";
 import type { SkillDefinition } from "./schema";
 import {
   MAX_RESOURCE_BYTES, RESOURCE_KINDS, RESOURCE_PATH_RE, SKILL_KEY_RE, DOMAIN_KEY_RE, SkillContentSchema,
@@ -193,9 +193,9 @@ type MetaRow = SkillMeta & { domainId: string | null };
 
 const META_SELECT = `
   SELECT s.id, s.key, s.workspace_id AS "workspaceId", s.name, s.name_ar AS "nameAr", s.summary, s.keywords, d.key AS "domainKey", s.domain_id AS "domainId",
-         s.lifecycle, s.enabled, s.executable, s.active_version AS "activeVersion",
+         s.lifecycle, s.enabled, s.availability, s.executable, s.active_version AS "activeVersion",
          COALESCE((SELECT max(v.version) FROM skill_versions v WHERE v.workspace_id IS NOT DISTINCT FROM s.workspace_id AND v.skill_key=s.key), 0) AS "latestVersion",
-         s.classification, s.required_tools AS "requiredTools", s.depends_on AS "dependsOn", s.source,
+         s.classification, s.required_clearance AS "requiredClearance", s.required_tools AS "requiredTools", s.depends_on AS "dependsOn", s.source,
          (s.workspace_id IS NULL AND s.source->>'kind' IS DISTINCT FROM 'authored' AND s.source->>'kind' IS DISTINCT FROM 'imported'
            AND s.source->>'kind' IS DISTINCT FROM 'generated' AND s.source->>'kind' IS DISTINCT FROM 'external') AS builtin,
          s.created_at AS "createdAt", s.updated_at AS "updatedAt"
@@ -355,15 +355,15 @@ export async function createSkill(p: { scope: Scope; key: string; content: Skill
     const domainId = content.domainKey ? (await queryOne<{ id: string }>("SELECT id FROM skill_domains WHERE key=$1", [content.domainKey], c))!.id : null;
     await query(
       `INSERT INTO skills(workspace_id, key, name, name_ar, description, category, instructions, required_tools, depends_on, created_by,
-                          domain_id, summary, keywords, i18n, lifecycle, classification, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'draft',$15,$16)`,
+                          domain_id, summary, keywords, i18n, lifecycle, classification, source, availability)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'draft',$15,$16,$17)`,
       [p.scope, p.key, content.name, content.nameAr, content.description || content.summary, (content.domainKey ?? "general").slice(0, 40), content.instructions,
         content.requiredTools, content.dependencies.filter((d) => d.required).map((d) => d.key), actor.userId ?? null,
-        domainId, content.summary, content.keywords, content.i18n, content.classification, source], c);
+        domainId, content.summary, content.keywords, content.i18n, content.classification, source, p.scope === null ? "restricted" : "all"], c);
     await query(
       `INSERT INTO skill_versions(workspace_id, skill_key, version, status, stage, definition, content, content_hash, change_note, validation, created_by)
        VALUES ($1,$2,1,'draft','draft',$3,$4,$5,$6,$7,$8)`,
-      [p.scope, p.key, v.contract, content, versionHash(content, v.contract, []), p.changeNote ?? "Created", { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
+      [p.scope, p.key, v.contract, content, versionHash(content, v.contract, []), p.changeNote ?? "Created", { ...v.report, screening: strictest(p.screening, screenSkill({ content: v.content!, procedure: v.contract?.procedure ?? null })) }, actor.userId ?? null], c);
     await record(p.scope, actor, "created", { type: "skill", id: p.key }, { version: 1, source: source.kind }, c);
     return getSkillVersion(p.scope, p.key, 1, c);
   });
@@ -387,13 +387,13 @@ export async function saveVersion(p: { scope: Scope; key: string; content: Skill
       version = latest.version;
       const resources = await resourceList(latest.id, c);
       await query("UPDATE skill_versions SET content=$2, definition=$3, content_hash=$4, change_note=COALESCE($5,change_note), validation=$6, created_by=$7, created_at=now() WHERE id=$1",
-        [latest.id, v.content, v.contract, versionHash(v.content!, v.contract, resources), p.changeNote ?? null, { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
+        [latest.id, v.content, v.contract, versionHash(v.content!, v.contract, resources), p.changeNote ?? null, { ...v.report, screening: strictest(p.screening, screenSkill({ content: v.content!, procedure: v.contract?.procedure ?? null })) }, actor.userId ?? null], c);
     } else {
       version = meta.latestVersion + 1;
       await query(
         `INSERT INTO skill_versions(workspace_id, skill_key, version, status, stage, definition, content, content_hash, change_note, validation, created_by)
          VALUES ($1,$2,$3,'draft','draft',$4,$5,$6,$7,$8,$9)`,
-        [p.scope, p.key, version, v.contract, v.content, versionHash(v.content!, v.contract, []), p.changeNote ?? null, { ...v.report, screening: p.screening ?? null }, actor.userId ?? null], c);
+        [p.scope, p.key, version, v.contract, v.content, versionHash(v.content!, v.contract, []), p.changeNote ?? null, { ...v.report, screening: strictest(p.screening, screenSkill({ content: v.content!, procedure: v.contract?.procedure ?? null })) }, actor.userId ?? null], c);
     }
     await record(p.scope, actor, "version_saved", { type: "skill", id: p.key }, { version }, c);
     return getSkillVersion(p.scope, p.key, version, c);
@@ -422,6 +422,12 @@ export async function putResource(p: { scope: Scope; key: string; version: numbe
          content=EXCLUDED.content, sha256=EXCLUDED.sha256, size_bytes=EXCLUDED.size_bytes, created_at=now()`,
       [p.scope, row.id, p.path, p.kind, p.mediaType, p.text ?? null, p.text !== undefined ? null : bytes, hash, bytes.length], c);
     await query("UPDATE skill_versions SET content_hash=$2 WHERE id=$1", [row.id, versionHash(row.content!, row.definition, await resourceList(row.id, c))], c);
+    const prev = (await queryOne<{ s: ScreeningReport | null }>("SELECT validation->'screening' AS s FROM skill_versions WHERE id=$1", [row.id], c))?.s;
+    const found = p.text !== undefined ? screenText(p.text, `resources.${p.path}`) : [];
+    if (found.length) {
+      const merged = strictest(prev, { verdict: found.some((f) => f.severity === "block") ? "reject" : "review", findings: found, screenedAt: new Date().toISOString() });
+      await query("UPDATE skill_versions SET validation = validation || jsonb_build_object('screening', $2::jsonb) WHERE id=$1", [row.id, JSON.stringify(merged)], c);
+    }
     await record(p.scope, actor, "resource_saved", { type: "skill", id: p.key }, { version: p.version, path: p.path, sha256: hash, bytes: bytes.length }, c);
     return { path: p.path, sha256: hash, sizeBytes: bytes.length };
   });
@@ -447,6 +453,25 @@ const CLEARANCE_RANK = { internal: 1, confidential: 2, restricted: 3 } as const;
 export function requiredClearance(content: SkillContent, contract: SkillDefinition | null): "internal" | "confidential" | "restricted" {
   const a = content.requiredClearance, b = contract?.requiredClearance ?? "internal";
   return CLEARANCE_RANK[a] >= CLEARANCE_RANK[b] ? a : b;
+}
+
+/** The stricter of two screening reports (findings merged); `null` counts as nothing found. */
+export function strictest(a: ScreeningReport | null | undefined, b: ScreeningReport | null | undefined): ScreeningReport {
+  const rank = { pass: 0, review: 1, reject: 2 } as const;
+  const findings = [...(a?.findings ?? []), ...(b?.findings ?? [])].filter((f, i, all) => all.findIndex((x) => x.code === f.code && x.location === f.location && x.message === f.message) === i);
+  const verdict = [a?.verdict ?? "pass", b?.verdict ?? "pass"].sort((x, y) => rank[y] - rank[x])[0];
+  return { verdict, findings, screenedAt: new Date().toISOString() };
+}
+
+/** Owner control (S-1): 'all' = usable by every workspace's equipped agents; 'restricted' = only via assignment or rules. */
+export async function setSkillAvailability(p: { scope: Scope; key: string; availability: "all" | "restricted" }, actor: Actor) {
+  await transaction(async (c) => {
+    const m = await getSkillMeta(p.scope, p.key, c);
+    if (m.workspaceId !== p.scope) throw forbidden("This skill belongs to another scope");
+    await query("UPDATE skills SET availability=$3, updated_at=now() WHERE workspace_id IS NOT DISTINCT FROM $1 AND key=$2", [m.workspaceId, m.key, p.availability], c);
+    await record(p.scope, actor, p.availability === "all" ? "made_available" : "restricted", { type: "skill", id: p.key }, {}, c);
+  });
+  await invalidate(p.scope);
 }
 
 /** Copies a version's content into the `skills` row that agents and discovery read. */

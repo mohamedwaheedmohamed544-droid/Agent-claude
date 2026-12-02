@@ -6,7 +6,9 @@
  * automatically: a recommendation becomes a draft only when the owner asks for it to be generated.
  *
  * Privacy: signals stay in their workspace. Only workspaces whose owner granted the `capability_gaps` learning scope
- * contribute, and a recommendation carries only counts and terms shared by at least two requests — never excerpts.
+ * contribute. A recommendation needs signals from at least two workspaces, and carries only counts and words used in at
+ * least two DIFFERENT workspaces (k-anonymity across tenants, security baseline S-4) — never excerpts. Names of agents,
+ * workspaces and organizations are always removed.
  */
 import { query, queryOne } from "../../db";
 import { AppError, notFound } from "../../errors";
@@ -16,7 +18,7 @@ import { queryTerms, stem } from "../discovery";
 import type { Actor } from "../library";
 import { generateSkill } from "./generate";
 
-export const GAP_ANALYSIS = { windowDays: 30, minSignals: 3, similarity: 0.5, maxTerms: 6, intervalHours: 20 };
+export const GAP_ANALYSIS = { windowDays: 30, minSignals: 3, minWorkspaces: 2, similarity: 0.5, maxTerms: 6, intervalHours: 20 };
 
 type Signal = { id: string; workspace_id: string; terms: string[]; best_score: number; created_at: string; surface?: Map<string, string> };
 
@@ -79,11 +81,23 @@ export async function analyzeGaps(opts: { force?: boolean } = {}): Promise<{ ran
     for (const w of r.query_excerpt.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []) { const st = stem(w.toLowerCase()); if (!surface.has(st)) surface.set(st, w.toLowerCase()); }
     return { id: r.id, workspace_id: r.workspace_id, terms: queryTerms(r.query_excerpt).slice(0, 20), best_score: Number(r.best_score), created_at: r.created_at, surface };
   });
+  // Tenant vocabulary (agent, workspace and organization names) never surfaces.
+  const vocabulary = new Set<string>();
+  if (ws.length) {
+    const names = await query<{ n: string }>(
+      `SELECT name AS n FROM workspaces WHERE id = ANY($1)
+       UNION ALL SELECT o.name FROM organizations o JOIN workspaces w ON w.organization_id = o.id WHERE w.id = ANY($1)
+       UNION ALL SELECT name FROM agents WHERE workspace_id = ANY($1) UNION ALL SELECT name_ar FROM agents WHERE workspace_id = ANY($1)`, [ws]);
+    for (const r of names) for (const t of queryTerms(r.n ?? "")) vocabulary.add(t);
+  }
   let recommendations = 0;
   for (const c of clusterSignals(signals)) {
     if (c.signals.length < GAP_ANALYSIS.minSignals) continue;
-    // Only terms shared by at least two requests (no single request's wording can surface).
-    const stems = [...c.terms.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, GAP_ANALYSIS.maxTerms).map(([t]) => t);
+    if (new Set(c.signals.map((s) => s.workspace_id)).size < GAP_ANALYSIS.minWorkspaces) continue;
+    // A term surfaces only if requests from at least two different workspaces used it (no single tenant's wording).
+    const tenantsPerTerm = new Map<string, Set<string>>();
+    for (const sg of c.signals) for (const t of sg.terms) tenantsPerTerm.set(t, (tenantsPerTerm.get(t) ?? new Set()).add(sg.workspace_id));
+    const stems = [...c.terms.entries()].filter(([t]) => (tenantsPerTerm.get(t)?.size ?? 0) >= GAP_ANALYSIS.minWorkspaces && !vocabulary.has(t)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, GAP_ANALYSIS.maxTerms).map(([t]) => t);
     const terms = stems.map((st) => {
       const forms = new Map<string, number>();
       for (const s of c.signals) { const f = s.surface?.get(st); if (f) forms.set(f, (forms.get(f) ?? 0) + 1); }
