@@ -115,6 +115,8 @@ export interface PlanInput {
   /** Live roster from the database (assignable specialists). */
   roster: RosterEntry[];
   locale?: "en" | "ar";
+  /** Highest classification of the data included in the prompt (memory, attachments); routing and caching honour it. */
+  classification?: string | null;
 }
 
 export async function planRequest(input: PlanInput): Promise<Plan> {
@@ -136,6 +138,7 @@ export async function planRequest(input: PlanInput): Promise<Plan> {
       messages: lastErr ? [...messages, { role: "user", content: `Your previous plan was invalid: ${lastErr.message}. Return a corrected plan.` }] : messages,
       jsonSchema: { name: "task_plan", schema: planSchema(input.roster.map((r) => r.slug)) as unknown as Record<string, unknown> },
       tier: "standard",
+      classification: input.classification ?? null,
       cache: attempt === 0, // identical requests with the same roster reuse the plan; a corrected plan is never cached
       ctx: { workspaceId: input.workspaceId, userId: input.userId, agentSlug: "orchestrator", purpose: "planning" },
     });
