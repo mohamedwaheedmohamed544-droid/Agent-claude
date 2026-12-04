@@ -123,7 +123,7 @@ export interface GenerationReport {
   departmentsCreated: string[];
   departmentsReused: string[];
   departmentsRemoved: string[];
-  agents: Array<{ key: string; slug: string; action: "created" | "reconfigured"; name: string }>;
+  agents: Array<{ key: string; slug: string; action: "created" | "reconfigured" | "kept_customized"; name: string }>;
   deactivated: Array<{ slug: string; name: string }>;
   integrationsToConnect: Array<{ key: string; name: Bi }>;
   settings: { autoApproveLevel3: boolean; autoApproveAgentMemories: boolean };
