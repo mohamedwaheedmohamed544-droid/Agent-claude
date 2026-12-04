@@ -45,6 +45,7 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 21 | **Full regression, third QA review fixes, code of `2688213`** | QA-19 to QA-24 | Self-test 23/23. **Unit 79 files, 1,322 passed. Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
 | 22 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run` (first full run after the fourth-review fixes) | Workforce lock v1 | 80 files passed, **1 failed**: `agent-management` "connection pool safety". The first lock held an application connection while waiting, so 8 parallel creations exhausted the 5-connection pool. **A real regression, caught by the existing suite.** Fixed: in-process queue (waiters hold no connection) plus the advisory lock on a separate 2-connection lock pool. Two pool tests added. | 1 |
 | 23 | **Full regression, fourth QA review fixes** | Items 1, 2, 5, 6 (code) | Self-test 23/23. **Unit 81 files, 1,340 passed. Build OK.** **E2E 84 passed**, 0 failed (all projects). **Scale 5 passed.** Lint 0 errors; typecheck clean. | 0 |
+| 24 | **Full regression, COP PR-1.1, code of `6b9b892`** (branch `personalization/cop-pr-1.1`) | PR-1.1 | Lint 0 errors; typecheck clean. **Unit 87 files, 1,530 passed** (190 new COP tests). `skills-acceptance` 22/22 (§8.13 gate). **Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
 
 Local databases were recreated with provisioning v2 before run #17; the v1 databases had no provenance and are now refused by design.
 
@@ -62,7 +63,7 @@ After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-
 ## Not executed
 
 - The scale suite before run #15. It ran in #15 and passed.
-- COP Appendix A tests (no COP code exists yet; PR-1.1 is prepared, not started).
+- COP Appendix A tests beyond PR-1.1 (PR-1.2 onward is not implemented). Route-level tests (PM8, AZ routes) are PR-1.5.
 - Live provider tests.
 - Anything against Vercel or Neon.
 - The 14-scenario acceptance matrix (handover §11). The resolver and proposal path is covered for every capability, industry and function combination by parameterized tests. Browser scenarios cover HR, "Other", consulting, the cross-workspace switch and the workforce-change refresh. Individual and multi-function browser journeys wait for ONB-2 (approved, not built).
