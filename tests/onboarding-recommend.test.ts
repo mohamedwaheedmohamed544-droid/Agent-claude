@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { HELP_AREAS, HELP_BY_KEY, INDUSTRIES, QuickAnswersSchema, expandQuick, type IndustryKey } from "@/lib/onboarding/schema";
-import { INDUSTRY_SUGGESTIONS, NEUTRAL_SUGGESTIONS, recommendHelpAreas, visibleHelpAreas } from "@/lib/onboarding/recommend";
+import { recommendHelpAreas, visibleHelpAreas } from "@/lib/onboarding/recommend";
+import { CAPABILITY_META } from "@/lib/capabilities/registry";
 import { generateBlueprint } from "@/lib/onboarding/engine";
 import { quickAnswers } from "./onboarding-fixtures";
 
@@ -13,8 +14,8 @@ const keys = (xs: { key: string }[]) => xs.map((x) => x.key);
 const INDUSTRY_KEYS = INDUSTRIES.map((i) => i.key) as IndustryKey[];
 
 describe("help-area catalogue", () => {
-  it("every suggested key exists, and keys are unique", () => {
-    for (const k of [...Object.values(INDUSTRY_SUGGESTIONS).flat(), ...NEUTRAL_SUGGESTIONS]) expect(HELP_BY_KEY.has(k), k).toBe(true);
+  it("every capability has relevance metadata (and nothing else does), and keys are unique", () => {
+    expect(Object.keys(CAPABILITY_META).sort()).toEqual(HELP_AREAS.map((h) => h.key).sort());
     expect(new Set(keys(HELP_AREAS)).size).toBe(HELP_AREAS.length);
   });
 

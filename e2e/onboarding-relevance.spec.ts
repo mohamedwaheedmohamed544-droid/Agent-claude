@@ -24,7 +24,7 @@ test("HR context: HR areas first, sales and tenders behind 'Show all', selection
   test.setTimeout(120_000);
   await toNeedsStep(page, "Recruitment & HR services");
   const areas = page.locator("[data-help-areas]");
-  await expect(page.getByText("Suggested for recruitment and HR work")).toBeVisible();
+  await expect(page.getByText("Suggested for Recruitment & HR services")).toBeVisible();
   const labels = await areas.getByRole("button").allTextContents();
   expect(labels.slice(0, 2)).toEqual(["Hiring & CV screening", "Employee onboarding, HR policies & job descriptions"]);
   await expect(areas.getByRole("button", { name: "Proposals & tenders" })).toHaveCount(0);
@@ -89,7 +89,7 @@ test("Arabic: suggestions, toggle and direction", async ({ page }) => {
   await page.getByRole("radio", { name: "٥٠–١٠٠ موظف" }).click();
   await page.getByRole("radio", { name: "العربية", exact: true }).click();
   await page.getByRole("button", { name: "متابعة" }).click();
-  await expect(page.getByText("مقترحة لأعمال التوظيف والموارد البشرية")).toBeVisible();
+  await expect(page.getByText("مقترحة لقطاع التوظيف والموارد البشرية")).toBeVisible();
   await expect(page.getByRole("button", { name: /عرض كل المجالات/ })).toBeVisible();
   if (process.env.QA_SCREENSHOTS) await page.screenshot({ path: `${process.env.QA_SCREENSHOTS}/onboarding-hr-ar.png`, fullPage: true });
   await expect(page.locator("[data-help-areas]").getByRole("button", { name: "انضمام الموظفين وسياسات الموارد البشرية والأوصاف الوظيفية" })).toBeVisible();

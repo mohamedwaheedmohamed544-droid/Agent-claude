@@ -369,6 +369,8 @@ export function labelOf(list: readonly Option[], key: string, locale: "en" | "ar
  */
 export interface HelpArea extends Option {
   function: FunctionKey;
+  /** The function it staffs in a specific industry, when that differs (data, not a code branch). */
+  functionByIndustry?: Partial<Record<IndustryKey, FunctionKey>>;
   tasks?: TaskKey[];
   research?: string[];
   reporting?: string[];
@@ -386,7 +388,8 @@ export const HELP_AREAS: HelpArea[] = [
   h("projects", "Client projects & delivery tracking", "مشاريع العملاء ومتابعة التنفيذ", "delivery", { tasks: ["project_tracking", "client_reporting"], reporting: ["client"] }),
   h("operations", "Internal tasks & follow-ups", "المهام الداخلية والمتابعات", "operations", { followUps: ["internal"] }),
   h("finance", "Invoices & financial reports", "الفواتير والتقارير المالية", "finance", { tasks: ["invoice_followup"], reporting: ["financial"], followUps: ["payments"] }),
-  h("hiring", "Hiring & CV screening", "التوظيف وفرز السير الذاتية", "hr", { tasks: ["candidate_screening"], followUps: ["candidates"] }),
+  // For a recruitment business, CV screening is client work (Recruitment Services), not internal HR.
+  h("hiring", "Hiring & CV screening", "التوظيف وفرز السير الذاتية", "hr", { tasks: ["candidate_screening"], followUps: ["candidates"], functionByIndustry: { recruitment: "recruitment" } }),
   // Internal people work (not client recruitment): staffed by the existing HR Coordinator role.
   h("people_ops", "Employee onboarding, HR policies & job descriptions", "انضمام الموظفين وسياسات الموارد البشرية والأوصاف الوظيفية", "hr", { followUps: ["employees"] }),
   h("support", "Answering customer inquiries", "الرد على استفسارات العملاء", "customer_support", { tasks: ["customer_inquiries"] }),
@@ -421,8 +424,7 @@ export function expandQuick(q: QuickAnswers): Answers {
   const uniq = <T,>(xs: T[]) => [...new Set(xs)];
   const functions: Record<string, FunctionAnswer> = {};
   for (const a of areas) {
-    // Only CV screening is client recruitment for a recruitment business; internal people work stays HR.
-    const fn = a.key === "hiring" && q.industry === "recruitment" ? "recruitment" : a.function;
+    const fn = a.functionByIndustry?.[q.industry] ?? a.function;
     functions[fn] = { status: "help", teamSize: null, notes: "" };
   }
   const tool = q.email === "google_workspace" || q.email === "microsoft_365" ? [q.email] : [];
