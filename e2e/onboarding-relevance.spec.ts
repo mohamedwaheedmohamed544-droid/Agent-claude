@@ -74,6 +74,34 @@ test("HR context: HR areas first, sales and tenders behind 'Show all', selection
   await expect(prompts.getByRole("button", { name: /Onboard a new employee/ })).toBeVisible({ timeout: 20_000 });
   await expect(prompts.getByRole("button", { name: /Analyze an RFP/ })).toHaveCount(0);
   await expect(prompts.getByRole("button", { name: /Build a lead list/ })).toHaveCount(0);
+
+  // Refresh contract (QA-16): another workspace never shows these prompts, and switching back restores them.
+  const hrWs = ((await (await page.request.get("/api/workspaces")).json()).workspaces as Array<{ workspaceId: string; workspaceName: string }>)
+    .find((w) => w.workspaceName === "Bina Construction")!.workspaceId;
+  const second = (await (await page.request.post("/api/workspaces", { data: { name: "Second Desk" } })).json()).id as string;
+  await page.request.put("/api/workspaces", { data: { workspaceId: second } });
+  // A request still keyed to the old workspace is refused, never answered with the new workspace's data.
+  expect((await page.request.get(`/api/workspace/capabilities?ws=${hrWs}`)).status()).toBe(409);
+  await page.goto("/");
+  await expect(page.locator("[data-suggested-prompts]").first().getByRole("button").first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("[data-suggested-prompts]").first().getByRole("button", { name: /Onboard a new employee/ })).toHaveCount(0);
+  await page.request.put("/api/workspaces", { data: { workspaceId: hrWs } });
+  await page.goto("/");
+  await expect(page.locator("[data-suggested-prompts]").first().getByRole("button", { name: /Onboard a new employee/ })).toBeVisible({ timeout: 20_000 });
+
+  // Workforce changes refresh the prompts without a reload. Deactivate the HR agent through the agents API (as another
+  // tab would), then fire what the app relies on: the workforce-changed event (sent by api() after any change in this
+  // tab) and window focus (changes made elsewhere).
+  const caps = await (await page.request.get(`/api/workspace/capabilities?ws=${hrWs}`)).json() as { agents: Array<{ slug: string; capabilities: string[] }> };
+  const hrAgent = caps.agents.find((a) => a.capabilities.includes("people_ops"))!;
+  const prompts2 = page.locator("[data-suggested-prompts]").first();
+  expect((await page.request.post(`/api/agents/${hrAgent.slug}/lifecycle`, { data: { action: "deactivate", force: true } })).ok()).toBe(true);
+  await expect(prompts2.getByRole("button", { name: /Onboard a new employee/ })).toBeVisible(); // not yet refreshed
+  await page.evaluate(() => window.dispatchEvent(new Event("nexus:workforce-changed")));
+  await expect(prompts2.getByRole("button", { name: /Onboard a new employee/ })).toHaveCount(0, { timeout: 15_000 });
+  expect((await page.request.post(`/api/agents/${hrAgent.slug}/lifecycle`, { data: { action: "activate" } })).ok()).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(prompts2.getByRole("button", { name: /Onboard a new employee/ })).toBeVisible({ timeout: 15_000 });
 });
 
 test("'Other' industry: the suggestion is neutral (no sales, tenders or marketing)", async ({ page }) => {

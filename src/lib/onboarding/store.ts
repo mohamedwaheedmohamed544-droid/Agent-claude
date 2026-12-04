@@ -262,6 +262,8 @@ function agentConfig(bp: WorkforceBlueprint, key: string, base: AgentDefinitionI
       canJoinMeetings: true, canInitiateCollaboration: true,
     },
     office: { ...base.office, departmentKey: ag.departmentKey, workstationId: null },
+    // Recorded on the agent itself, so capability resolution never depends on blueprint history.
+    workforce: { role: ag.roleKey, capabilities: [] },
   };
 }
 

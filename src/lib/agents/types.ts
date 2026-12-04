@@ -76,6 +76,14 @@ export interface AgentSkillAssignment {
 }
 
 /** What the builder submits (create/update/duplicate/import/template). */
+/**
+ * What part of the workforce an agent fills, for RELEVANCE only (suggested prompts, template order, capability
+ * reports). Validated against the role catalogue and the capability registry. It never grants a tool, permission or
+ * data access. Set automatically when an approved blueprint creates or reconfigures an agent; may be declared for
+ * manually created or imported agents.
+ */
+export interface AgentWorkforceMeta { role: string | null; capabilities: string[] }
+
 export interface AgentDefinitionInput {
   nameAr: string;
   nameEn: string;
@@ -93,6 +101,7 @@ export interface AgentDefinitionInput {
   relationships: AgentRelationships;
   office: AgentOfficeConfig;
   skills: AgentSkillAssignment[];
+  workforce?: AgentWorkforceMeta;
 }
 
 export interface AgentRecord extends AgentDefinitionInput {

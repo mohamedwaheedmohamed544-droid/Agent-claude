@@ -423,6 +423,11 @@ export const HELP_AREAS: HelpArea[] = [
   // Internal people work (not client recruitment): staffed by the existing HR Coordinator role.
   h("people_ops", "Employee onboarding, HR policies & job descriptions", "انضمام الموظفين وسياسات الموارد البشرية والأوصاف الوظيفية", "hr", { followUps: ["employees"] }),
   h("support", "Answering customer inquiries", "الرد على استفسارات العملاء", "customer_support", { tasks: ["customer_inquiries"] }),
+  // Need-based coverage (docs/personalization/CAPABILITY_COVERAGE_MODEL.md, C-1 to C-4): existing roles only.
+  h("document_review", "Reviewing contracts & documents", "مراجعة العقود والمستندات", "operations", { tasks: ["document_review"] }),
+  h("market_positioning", "Market positioning & strategy research", "أبحاث التموضع والاستراتيجية التسويقية", "marketing", { research: ["market", "competitors"] }),
+  h("data_upkeep", "Data entry & spreadsheet upkeep", "إدخال البيانات وتحديث الجداول", "operations", { tasks: ["data_entry"] }),
+  h("industry_watch", "Industry news & regulation watch", "متابعة أخبار القطاع والأنظمة", "research", { research: ["industry_news"] }),
 ];
 export const HELP_BY_KEY = new Map(HELP_AREAS.map((x) => [x.key, x]));
 

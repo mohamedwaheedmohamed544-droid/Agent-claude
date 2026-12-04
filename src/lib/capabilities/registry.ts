@@ -24,7 +24,7 @@ import { ROLES, WORKFLOWS, type RoleDef } from "../onboarding/catalog";
 export const WORKSPACE_TYPES = ["individual", "team", "organization"] as const;
 export type WorkspaceType = (typeof WORKSPACE_TYPES)[number];
 
-export const CAPABILITY_DOMAINS = ["coordination", "knowledge", "growth", "delivery", "finance", "people", "customer"] as const;
+export const CAPABILITY_DOMAINS = ["coordination", "knowledge", "growth", "delivery", "finance", "people", "customer", "quality"] as const;
 export type CapabilityDomain = (typeof CAPABILITY_DOMAINS)[number];
 
 export interface CapabilityMeta {
@@ -55,6 +55,10 @@ export const CAPABILITY_META: Record<string, CapabilityMeta> = {
   hiring:     { domain: "people",       baseline: 0.2, industries: { recruitment: 1.0 }, objectives: ["hire_faster"], workspaceTypes: ORG },
   people_ops: { domain: "people",       baseline: 0.2, industries: { recruitment: 0.95 }, objectives: ["hire_faster", "reduce_admin"], workspaceTypes: ORG },
   support:    { domain: "customer",     baseline: 0.3, industries: { technology: 1.0, business_services: 0.4 }, objectives: ["customer_experience"], workspaceTypes: ALL },
+  document_review:    { domain: "quality",   baseline: 0.4, industries: { consulting: 0.4, business_services: 0.4 }, objectives: ["faster_delivery", "reduce_admin"], workspaceTypes: ALL },
+  market_positioning: { domain: "growth",    baseline: 0.2, industries: { agency: 0.7, technology: 0.3 }, objectives: ["brand_awareness", "grow_revenue"], workspaceTypes: ALL },
+  data_upkeep:        { domain: "coordination", baseline: 0.3, industries: { business_services: 0.6 }, objectives: ["reduce_admin", "better_reporting"], workspaceTypes: ALL },
+  industry_watch:     { domain: "knowledge", baseline: 0.4, industries: { consulting: 0.5 }, objectives: ["better_reporting"], workspaceTypes: ALL },
 };
 
 export interface Capability {

@@ -10,7 +10,7 @@ export interface PromptDef { id: string; capabilities: readonly string[] }
 
 export const PROMPTS: readonly PromptDef[] = [
   { id: "research", capabilities: ["research"] },
-  { id: "kpi", capabilities: ["reports", "finance"] },
+  { id: "kpi", capabilities: ["reports", "finance", "data_upkeep"] },
   { id: "rfp", capabilities: ["proposals"] },
   { id: "leads", capabilities: ["sales"] },
   { id: "people", capabilities: ["people_ops", "hiring"] },
@@ -18,6 +18,8 @@ export const PROMPTS: readonly PromptDef[] = [
   { id: "content", capabilities: ["marketing"] },
   { id: "project", capabilities: ["projects"] },
   { id: "meeting", capabilities: ["admin", "operations"] },
+  { id: "review", capabilities: ["document_review"] },
+  { id: "watch", capabilities: ["industry_watch", "market_positioning"] },
   { id: "summary", capabilities: [] },
   { id: "email", capabilities: [] },
   { id: "plan", capabilities: [] },

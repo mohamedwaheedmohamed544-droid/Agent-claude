@@ -3,13 +3,15 @@
 import { BarChart3, CalendarCheck, FileSearch, FileText, FolderKanban, Headphones, Mail, Megaphone, Search, UserPlus, Users, type LucideIcon } from "lucide-react";
 import { useApp, useT } from "@/components/providers";
 import { AgentAvatar, cx } from "@/components/ui";
+import { useEffect } from "react";
 import { useApi } from "@/lib/client/hooks";
+import { WORKFORCE_CHANGED } from "@/lib/client/api";
 import { selectPrompts, type PromptDef } from "@/lib/capabilities/prompts";
 import type { ActiveCapabilities } from "@/lib/capabilities/workspace";
 
 const ICONS: Record<string, LucideIcon> = {
   research: Search, kpi: BarChart3, rfp: FileSearch, leads: Users, people: UserPlus, support: Headphones,
-  content: Megaphone, project: FolderKanban, meeting: CalendarCheck, summary: FileText, email: Mail, plan: CalendarCheck,
+  content: Megaphone, project: FolderKanban, meeting: CalendarCheck, review: FileSearch, watch: Search, summary: FileText, email: Mail, plan: CalendarCheck,
 };
 
 export interface ResolvedPrompt extends PromptDef { icon: LucideIcon; agents: Array<{ slug: string; name: string }> }
@@ -21,8 +23,19 @@ export interface ResolvedPrompt extends PromptDef { icon: LucideIcon; agents: Ar
  */
 export function useSuggestedPrompts(): ResolvedPrompt[] | null {
   const { locale } = useT();
-  const { data, error } = useApi<ActiveCapabilities>("/api/workspace/capabilities");
-  if (!data && !error) return null;
+  const { session } = useApp();
+  const ws = session?.currentWorkspace?.workspaceId ?? null;
+  // Keyed by workspace: switching workspace changes the path, so the previous workspace's data is never reused.
+  const { data: raw, error, reload } = useApi<ActiveCapabilities>(ws ? `/api/workspace/capabilities?ws=${encodeURIComponent(ws)}` : null, { intervalMs: 120_000 });
+  useEffect(() => {
+    // Refresh after agent or onboarding changes made in this tab, and when the tab regains focus (changes elsewhere).
+    const onChange = () => { void reload(); };
+    window.addEventListener(WORKFORCE_CHANGED, onChange);
+    window.addEventListener("focus", onChange);
+    return () => { window.removeEventListener(WORKFORCE_CHANGED, onChange); window.removeEventListener("focus", onChange); };
+  }, [reload]);
+  const data = raw && raw.workspaceId === ws ? raw : null; // never show another workspace's response
+  if (!ws || (!data && !error)) return null;
   const prompts = selectPrompts(data ? data.capabilities : null);
   return prompts.map((p) => ({
     ...p, icon: ICONS[p.id] ?? FileText,

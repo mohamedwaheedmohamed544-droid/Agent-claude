@@ -20,6 +20,8 @@
  *      - nexus_disposable.marker exists, it and its schema are owned by a superuser, and it names this database.
  *        The marker is created by the local superuser (scripts/test-db/provision-local.sh); the runner can only read
  *        it. The ownership check matters: the runner owns its databases and could otherwise forge a marker.
+ *      - nexus_provision.provenance (superuser-owned, written only when the script CREATED this database) says
+ *        "disposable" for this database. Ownership or existence alone is never evidence.
  *
  * A name containing "test" is NOT evidence of anything; that was the previous rule and it is gone.
  */
@@ -94,6 +96,16 @@ export async function assertDisposableConnection(c: Queryable, expectedDatabase:
   if (own?.table_su !== true || own?.schema_su !== true) throw new Error("Refusing reset: the disposable marker is not owned by a superuser");
   const { rows } = await c.query("SELECT database_name FROM nexus_disposable.marker");
   if (rows.length !== 1 || rows[0].database_name !== expectedDatabase) throw new Error("Refusing reset: the disposable marker does not name this database");
+  // Positive evidence of provisioning (review QA-15): superuser-owned provenance written when the script CREATED this
+  // database, with kind 'disposable'. A database that merely exists, or is merely owned by the runner, has none.
+  const { rows: [prov] } = await c.query(
+    `SELECT to_regclass('nexus_provision.provenance') IS NOT NULL AS present,
+            COALESCE((SELECT (SELECT rolsuper FROM pg_roles WHERE oid = cl.relowner) AND (SELECT rolsuper FROM pg_roles WHERE oid = ns.nspowner)
+                        FROM pg_class cl JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+                       WHERE cl.oid = to_regclass('nexus_provision.provenance')), false) AS owned`);
+  if (prov.present !== true || prov.owned !== true) throw new Error("Refusing reset: no provenance from scripts/test-db/provision-local.sh (recreate the test databases with it)");
+  const { rows: kinds } = await c.query("SELECT database_name, kind FROM nexus_provision.provenance");
+  if (kinds.length !== 1 || kinds[0].database_name !== expectedDatabase || kinds[0].kind !== "disposable") throw new Error("Refusing reset: this database was not provisioned as disposable");
 }
 
 /** Environment for child processes after a reset: the validated URL, with every libpq override removed. */

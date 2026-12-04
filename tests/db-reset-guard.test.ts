@@ -121,6 +121,24 @@ describe("assertDisposableConnection (on the live connection)", () => {
     }); // rolled back by withClient
   });
 
+  it("requires superuser-owned provenance of kind 'disposable' (the dev database has provenance of kind 'dev')", async () => {
+    await withClient("nexus_test_runner", "nexus_test", async (c) => {
+      const { rows } = await c.query("SELECT kind FROM nexus_provision.provenance");
+      expect(rows).toEqual([{ kind: "disposable" }]);
+    });
+    await withClient("nexus_test_runner", "nexus_dev", async (c) => {
+      const { rows } = await c.query("SELECT kind FROM nexus_provision.provenance");
+      expect(rows).toEqual([{ kind: "dev" }]);
+      await expect(assertDisposableConnection(c, "nexus_dev")).rejects.toThrow(/Refusing reset/);
+    });
+  });
+
+  it("the runner cannot forge provenance where it is missing, nor change it where it exists", async () => {
+    await withClient("nexus_test_runner", "nexus_test", async (c) => {
+      await expect(c.query("UPDATE nexus_provision.provenance SET kind = 'disposable'")).rejects.toThrow(/permission denied/);
+    });
+  });
+
   it("the runner cannot change the marker", async () => {
     await withClient("nexus_test_runner", "nexus_test", async (c) => {
       await expect(c.query("UPDATE nexus_disposable.marker SET database_name = 'nexus_dev'")).rejects.toThrow(/permission denied/);

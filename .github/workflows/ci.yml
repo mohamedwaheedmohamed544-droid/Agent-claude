@@ -1,17 +1,27 @@
-# Nexus AI — test workflow (draft for review; MANUAL ONLY).
+# Nexus AI — test workflow (draft for review; MANUAL ONLY until the owner authorizes otherwise).
 #
 # Safety:
-# - Trigger: workflow_dispatch only. It never runs on push or pull_request, and a manually dispatched workflow can only
-#   be started from a branch where this file exists in the DEFAULT branch, i.e. not before the owner merges it.
-# - No secrets, no production credentials, no deployment, no network database. PostgreSQL runs on the runner itself.
-# - Test databases are provisioned by scripts/test-db/provision-local.sh and every destructive reset goes through
-#   tests/db-reset-guard.ts (loopback host, allowlisted database, low-privilege role, superuser-owned marker).
-# - The model provider is the deterministic mock (NEXUS_LLM_PROVIDER=mock via tests/setup-env.ts and playwright.config.ts).
-# Before enabling: pin each action to a full commit SHA you have verified (tags are used here; no SHA was invented).
+# - Trigger: workflow_dispatch only. It never runs on push or pull_request, and GitHub lets a workflow be dispatched
+#   only once this file exists on the default branch, i.e. not before the owner merges it.
+# - No secrets, no production credentials, no deployment, no network database: PostgreSQL runs on the runner and is
+#   provisioned by scripts/test-db/provision-local.sh (positive provenance; self-tested below); every destructive
+#   reset goes through tests/db-reset-guard.ts. The model provider is the deterministic mock.
+# - Actions are pinned to full commit SHAs, resolved on 2026-12-04 from each action's own repository with
+#   `git ls-remote --tags` (lightweight tags → commit SHAs) and fetched to confirm they exist:
+#     actions/checkout        v4.4.0  11d5960a326750d5838078e36cf38b85af677262  (2026-07-16)
+#     actions/setup-node      v4.4.0  49933ea5288caeca8642d1e84afbd3f7d6820020  (2025-04-02)
+#     actions/upload-artifact v4.6.2  ea165f8d65b6e75b540449e92b4886f43607fa02  (2025-03-19)
+# - Every run uploads commit-specific artifacts (JUnit reports, Playwright HTML report, failure screenshots, logs),
+#   named with the commit SHA, and writes a failure summary to the job page.
 name: tests
 
 on:
   workflow_dispatch:
+    inputs:
+      scale:
+        description: "Also run the 10,000-skill scale suite (separate job)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,16 +30,16 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  NEXUS_ALLOW_TEST_DB_RESET: "1"
+
 jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      NEXUS_ALLOW_TEST_DB_RESET: "1"
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -39,8 +49,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-16 postgresql-16-pgvector
           sudo systemctl start postgresql.service
+      - name: Provisioning self-test (refuses unsafe databases and roles)
+        run: sudo -u postgres bash scripts/test-db/provision-selftest.sh 2>&1 | tee -a reports.log
+      - name: Provision disposable test databases
+        run: |
           sudo -u postgres bash scripts/test-db/provision-local.sh
-          # The runner's pg_hba requires a password over TCP: give the test role a one-off random password.
+          # The runner's pg_hba requires a password over TCP: a one-off random password for the test role.
           PW=$(openssl rand -hex 24)
           echo "::add-mask::$PW"
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE nexus_test_runner PASSWORD '$PW'"
@@ -51,10 +65,72 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - name: Unit and integration tests
-        run: npx vitest run
+        run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/unit-junit.xml
       - name: Build (plain next build; never vercel-build, which runs migrations)
         run: npm run build
       - name: Browsers for Playwright
         run: npx playwright install --with-deps chromium
       - name: End-to-end tests
-        run: npx playwright test --trace off
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_NAME: reports/e2e-junit.xml
+          PLAYWRIGHT_HTML_OUTPUT_DIR: reports/playwright-html
+          PLAYWRIGHT_HTML_OPEN: never
+        run: npx playwright test --trace retain-on-failure --reporter=list,junit,html
+
+      - name: Failure summary
+        if: failure()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os, xml.etree.ElementTree as ET
+          print(f"## Test failures for {os.environ['GITHUB_SHA']}")
+          for f in ("reports/unit-junit.xml", "reports/e2e-junit.xml"):
+              if not os.path.exists(f):
+                  print(f"- {f}: not produced (the suite did not reach its report)"); continue
+              failed = [tc for tc in ET.parse(f).iter("testcase") if tc.find("failure") is not None or tc.find("error") is not None]
+              print(f"### {f}: {len(failed)} failed")
+              for tc in failed[:50]:
+                  print(f"- {tc.get('classname', '')} › {tc.get('name', '')}")
+          PY
+      - name: Upload reports, screenshots and traces (commit-specific)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-reports-${{ github.sha }}
+          path: |
+            reports/
+            test-results/
+            reports.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  scale:
+    if: ${{ inputs.scale }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Local PostgreSQL 16 with pgvector and the disposable scale database
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16 postgresql-16-pgvector
+          sudo systemctl start postgresql.service
+          sudo -u postgres bash scripts/test-db/provision-local.sh
+          PW=$(openssl rand -hex 24)
+          echo "::add-mask::$PW"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE nexus_test_runner PASSWORD '$PW'"
+          echo "TEST_DATABASE_URL=postgres://nexus_test_runner:$PW@127.0.0.1:5432/nexus_scale_test" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Scale suite (10,000 skills)
+        run: npx vitest run --config vitest.scale.config.mts --reporter=default --reporter=junit --outputFile.junit=reports/scale-junit.xml
+      - name: Upload scale report (commit-specific)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scale-report-${{ github.sha }}
+          path: reports/
+          retention-days: 14
+          if-no-files-found: warn

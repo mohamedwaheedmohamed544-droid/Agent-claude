@@ -1,4 +1,6 @@
 import { integrationAllowed } from "../tools/policy";
+import { ROLE_BY_KEY } from "../onboarding/catalog";
+import { CAPABILITY_BY_KEY } from "../capabilities/registry";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { query, queryOne, transaction, type Queryable } from "../db";
@@ -76,6 +78,10 @@ export const AgentConfigSchema = z.object({
     visible: z.boolean(),
   }),
   skills: z.array(z.object({ key: z.string().max(80), mandatory: z.boolean() })).max(40),
+  workforce: z.object({
+    role: z.string().max(60).refine((r) => ROLE_BY_KEY.has(r), "Unknown workforce role").nullable(),
+    capabilities: z.array(z.string().max(40).refine((k) => CAPABILITY_BY_KEY.has(k), "Unknown capability")).max(20).default([]),
+  }).optional(),
 });
 
 /** Deep-merges a partial update into a full configuration (arrays replace). */

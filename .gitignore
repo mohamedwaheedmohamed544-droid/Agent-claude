@@ -45,3 +45,6 @@ next-env.d.ts
 /test-results
 /playwright-report
 .claude/worktrees/
+
+# CI and local test reports
+/reports/
