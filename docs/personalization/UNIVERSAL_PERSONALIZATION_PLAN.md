@@ -17,6 +17,23 @@
 
 ---
 
+## 0. Independent QA review of UP-1 (commit `ce013eb`): findings and disposition
+
+| # | Finding | Disposition | Where |
+|---|---|---|---|
+| 1 | The onboarding UI passes only industry and size to the resolver | **Accepted; pending D-P2.** The resolver and `recommendHelpAreas` already accept workspace type, functions and objectives; the sign-up questions that collect them need D-P2. The full questionnaire's functions and objectives can be connected without a decision (package UP-8). | §6 |
+| 2 | 12 capabilities from the existing catalogue; no systematic coverage model | **Done (model) / proposed (extension).** Need-based axes, coverage rules, a measurement from code and a gap backlog. C-1 to C-5 use existing roles (UP-7). The two unreachable roles are pinned by a test. | `CAPABILITY_COVERAGE_MODEL.md` |
+| 3 | `hasContext` ignored selections; the neutral path could drop a low-baseline selection | **Fixed.** Selections count as context and are always suggested first. Duplicate inputs count once. New tests: unknown industry, selections, multiple objectives, duplicates, conflicting context. | §5 |
+| 4 | Aggregated `functionByIndustry` could mislead | **Fixed.** Relevance now uses `placementFor(capability, industry)`, the same rule the proposal uses. The union of placements is available only as `allPlacements` for coverage reports. A test checks, on the whole grid, that every function signal names the function the proposal will staff. | §4, §5 |
+| 5 | Runtime cache key insufficient | **Corrected.** | §9.2 |
+| 6 | No runtime authorization contracts | **Added** for user requests, agent execution, scheduled and background tasks. | §9.3 |
+| 7 | Criterion 9 claimed without a full regression on the latest commit | **Corrected.** Pending until the entire suite passes on the commit under review; then the result is recorded with commit, commands and counts. | §17 |
+| 8 | Remaining approved packages | **Done:** UX-1 contextual prompts, UX-2 template ranking, UP-2 questionnaire metadata, CI draft (manual-only). | §16 |
+| 9 | COP decisions remain authoritative | Unchanged: only the owner's overlay decisions are treated as approved. | §10 |
+| 10 | Preserve functionality and configurations | Starter workspaces keep the same four prompts and the same template order (tested); no data is changed. | §14 |
+| 11 | No merge or deploy; no migration-bearing branch | No branch contains a migration. Branches are pushed for review only. | §19 |
+| 12 | Update the plan and traceability | This section, plus `UNIVERSAL_MODULE_TRACEABILITY.md` | — |
+
 ## 1. Direction correction
 
 - The HR defect was one symptom. The problem is that personalization was driven by **one dimension (industry)** plus **fixed defaults**:
@@ -181,9 +198,34 @@ Each attribute has **one authoritative source** and a **provenance class**.
   2. **Runtime:** the same block for the executing agent, only when the step's skill domain uses it.
   3. **NSIP:** a ranking boost for skills in the active capability domains, inside the existing confidence thresholds and governance. It never adds a skill the agent's tools don't allow.
   4. **Meetings:** participants limited to active, relevant agents (existing eligibility check).
-- **Caching:**
-  - key = workspace + COP version + caller class + context-contract version;
-  - prompt caching is preserved by putting the block after the stable prefix.
+### 9.2 Caching (corrected after review finding 5)
+
+- **Only workspace-level, non-request data may be cached:**
+  - confirmed COP facts;
+  - C-OPS (functions, objectives, capabilities).
+- **Cache key** = workspace id + caller **identity** (user id) + caller authorization snapshot (effective kind and the class set R) + COP profile version and revision + C-OPS source revision (blueprint version and answers revision) + context-contract version + projection version.
+  - Any change to membership, role, organization link or source revision produces a different key.
+  - The value is the **projected** block for that caller, never the unprojected profile.
+- **Never cached** across requests:
+  - C-USER preferences, beyond the user's own cache entry keyed by user id and preference revision;
+  - task context (request text, attachments, step inputs);
+  - anything derived from them.
+  - These are resolved per request and per step.
+- **Provider prompt caching** keeps only the stable, non-personal prefix (system prompt, tools). The context block goes after the cache breakpoint, so personal data never enters a shared cache prefix.
+- **Invalidation:** on a COP refresh, blueprint apply, answers save, membership change or preference change. Bumping the source revision is sufficient because it is part of the key. Entries are per process with a short TTL, as for the readiness cache, and never shared across instances.
+
+### 9.3 Runtime authorization contracts (review finding 6)
+
+The principle: **personalization may narrow or reorder; it never broadens.** Context is read with the *least* authority of the principals involved.
+
+| Execution path | Principal | Context it may read | Re-check | Never |
+|---|---|---|---|---|
+| **User request** (chat, dashboard, workflow run started by a person) | The signed-in member, with their effective kind (viewer, member, ws_admin, ws_owner, org_admin) | COP classes in R(kind) (`CLASS_POLICY`); C-OPS fields their role can see in the UI; their own C-USER | At request start (session, as today) and again inside any write transaction (COP L3 semantics) | Another user's preferences; classes outside R(kind) |
+| **Agent execution** (a step run by an agent for a request) | The **intersection** of the requesting member's authorization and the agent's clearance (data classification, tools, risk level) | The block resolved for the requester, minus fields above the agent's clearance; skills limited by NSIP governance and the agent's tools | Per step, before resolving context | Raising the agent's tools, risk or data clearance; context from another workspace |
+| **Scheduled or background task** (schedules, workflow triggers, webhooks, cron) | The **owner of the schedule or trigger** as a principal, re-validated at run time (still a member, current role); webhooks run as the workflow's publisher | As for a user request with that principal. If the principal is no longer authorized, the run uses **no personal context** and runs only what the workflow's approvals allow (existing behaviour) | At every run start | Running with the authorization the creator had when they created it |
+| **System jobs** (COP refresh, drift sweep, reconcile) | System | Only what COP §4 needs to build the profile; nothing goes to a model | — | Sending COP data to prompts (Phase 1 rule) |
+
+Tests to add with RT-1: one per row × kind (allowed and denied), plus revocation between schedule creation and run, plus an agent clearance lower than the requester's.
 - **Never** the full profile; never across tenants (workspace id in every key and query); a missing context gives neutral behaviour.
 
 ## 10. COP integration
@@ -254,10 +296,13 @@ Each attribute has **one authoritative source** and a **provenance class**.
 
 | # | Package | Depends on | Approval | Migration? |
 |---|---|---|---|---|
-| UP-1 | Registry + resolver + universal tests | — | Directive (this message) | No — **[Done]** |
-| UX-1 | Suggested prompts from the approved workforce | UP-1 | Directive (uses approved configuration only) | No |
-| UX-2 | Workflow template ranking | UP-1 | Directive | No |
-| UP-2 | Full questionnaire on metadata | UP-1 | Directive | No |
+| UP-1 | Registry + resolver + universal tests (+ review fixes F3, F4) | — | Directive (this message) | No — **[Done]** |
+| UX-1 | Suggested prompts from the workspace's active capabilities (`/api/workspace/capabilities`, read-only) | UP-1 | Directive (uses approved configuration only) | No — **[Done]** |
+| UX-2 | Workflow template ranking (relevant first; the rest by general usefulness; none hidden) | UP-1 | Directive | No — **[Done]** |
+| UP-2 | Full questionnaire on metadata (`FUNCTION_APPLICABILITY`; equivalence over 2,240 combinations) | UP-1 | Directive | No — **[Done]** |
+| CI-1 | Test workflow draft, `workflow_dispatch` only, runner-local PostgreSQL, mock provider, no secrets | 0.0b | Handover §8.1 | No — **[Done, not run remotely]** |
+| UP-7 | Coverage extension C-1 to C-5 (existing roles only) | UP-1 | Proposed (changes proposals for customers who pick them) | No |
+| UP-8 | Full questionnaire: pass its functions and objectives to the resolver | UP-1 | Directive | No |
 | ONB-2 | Sign-up context questions | UP-1 | **D-P2** | No |
 | WF-1 | Seeding and department pruning | — | **D-P1** | No schema change; data change on approval (audited) |
 | UP-3 | Proposal explanations from signals | UP-1 | Directive | No |
@@ -277,7 +322,7 @@ Each attribute has **one authoritative source** and a **provenance class**.
 6. Planner, runtime and NSIP use minimal authorized context, with tests for isolation, injection and cache keys. **[not met: COP + D-C1 + D-R1]**
 7. Context changes produce approved change proposals; customizations are preserved. **[not met: UP-4]**
 8. The 14-scenario journey test, registration → output, passes for each scenario with mock providers, plus a separate authorized live check. **[not met]**
-9. No regressions: full unit and E2E suites, tenancy, NSIP and billing. **[met for the current scope; see test report]**
+9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `145a62c`: unit 929/929, every E2E project 80/80, scale 5/5, build OK (test report run #15). Pending again for any later code commit until it is re-run.]**
 
 ## 18. Test strategy
 

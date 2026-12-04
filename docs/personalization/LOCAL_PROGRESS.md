@@ -40,6 +40,7 @@
   - `personalization/up-1-capability-registry`
   - The repository is **public**, and Vercel may build previews (BLK-16 is unverified).
 - **Direction update (2026-12-04): universal personalization.** UP-1 (capability registry, generic resolver, parameterized tests) is done. The consolidated plan is in `UNIVERSAL_PERSONALIZATION_PLAN.md`, and the module matrix in `UNIVERSAL_MODULE_TRACEABILITY.md`. Latest results: unit **74 files, 887 passed**; affected E2E **22 passed**.
+- **QA review of UP-1 (2026-12-04):** all 12 findings addressed; see §0 of `UNIVERSAL_PERSONALIZATION_PLAN.md`. Code commit `145a62c`: **full regression passed** (unit 75 files, 929 tests; E2E 80 of 80, all projects; scale 5 of 5; build OK). CI draft (`.github/workflows/ci.yml`) is manual-only and has not been run remotely. Coverage model: `CAPABILITY_COVERAGE_MODEL.md`.
 
 ## Reproduce
 

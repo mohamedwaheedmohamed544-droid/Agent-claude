@@ -33,6 +33,8 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 13 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run` (full suite), 13:1x UTC | UP-1 | **74 files, 887 tests passed**, 0 failed, 0 skipped | 0 |
 | 14 | `npm run build`, then `npx playwright test --project=onboarding-relevance --project=onboarding --project=mobile --project=responsive --project=desktop --project=agents`, 13:15–13:20 UTC | UP-1 | **22 passed**, 0 failed | 0 |
 
+| 15 | **Full regression, code of commit `145a62c`** (run on the working tree before the commit; only `docs/` and `.github/` changed afterwards), 13:30–13:41 UTC: <ul><li>`NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run`</li><li>`npm run build`</li><li>`npx playwright test --trace off` (**all projects**)</li><li>`npx vitest run --config vitest.scale.config.mts` on `nexus_scale_test`</li></ul> | UP-1 review fixes, UX-1, UX-2, UP-2 | **Unit: 75 files, 929 passed.** **Build: OK.** **E2E: 80 passed**, 0 failed, 0 skipped, all projects. **Scale: 1 file, 5 passed.** | 0 / 0 / 0 / 0 |
+
 After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.
 
 ## New and changed tests
@@ -46,7 +48,7 @@ After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-
 
 ## Not executed
 
-- The scale suite (`vitest.scale.config.mts`, 10k skills). It is now routed through the guard, but was not run in this session.
+- The scale suite before run #15. It ran in #15 and passed.
 - COP Appendix A tests (no COP code exists yet).
 - Live provider tests.
 - Anything against Vercel or Neon.
