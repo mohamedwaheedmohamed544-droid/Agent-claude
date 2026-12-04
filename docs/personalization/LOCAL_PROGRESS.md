@@ -33,7 +33,13 @@
   - 0.11: mechanism scope and the production fingerprint.
   - Release: BLK-8, 9, 10, 13, 14, 15, 16.
 - **Next independent approved task:** a CI-ready local workflow draft (handover §8.1). Then 0.11, P-1 or P-2, as soon as the owner decides.
-- **Remote publication:** NONE.
+- **Remote publication (authorized by the owner on 2026-12-04: "make it to branches ... not merged til I approved"):** these branches were pushed. No pull request was opened, nothing was merged, and nothing was deployed by Claude.
+  - `personalization/pr-0.0b-safe-test-infrastructure`
+  - `personalization/onb-1-onboarding-relevance`
+  - `personalization/hosted-integration`
+  - `personalization/up-1-capability-registry`
+  - The repository is **public**, and Vercel may build previews (BLK-16 is unverified).
+- **Direction update (2026-12-04): universal personalization.** UP-1 (capability registry, generic resolver, parameterized tests) is done. The consolidated plan is in `UNIVERSAL_PERSONALIZATION_PLAN.md`, and the module matrix in `UNIVERSAL_MODULE_TRACEABILITY.md`. Latest results: unit **74 files, 887 passed**; affected E2E **22 passed**.
 
 ## Reproduce
 

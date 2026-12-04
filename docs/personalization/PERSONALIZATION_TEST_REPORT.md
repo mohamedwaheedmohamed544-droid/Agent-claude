@@ -28,6 +28,11 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 9 | Diagnosis (Playwright probe against the app on port 3000) | as #6 | The overflow is **pre-existing**: the `auth-form.tsx` footer, unchanged from main. It happens even with the new chip hidden. | — |
 | 10 | `npx playwright test --project=onboarding-relevance --project=onboarding --project=mobile --project=responsive --project=desktop` | + footer fix (`b33b6b9`) | **17 passed**, 0 failed | 0 |
 
+| 11 | `npx vitest run tests/capabilities-universal.test.ts tests/onboarding-recommend.test.ts tests/onboarding-engine.test.ts` | UP-1 registry and resolver (first run) | 235 passed, **6 failed**. Two were real resolver bugs: for an individual, the organization-only penalty overrode an explicit function or selection. Four were test expectations that were too narrow. All fixed. | 1 |
+| 12 | Same as #11 | UP-1, fixed | **241 passed** | 0 |
+| 13 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run` (full suite), 13:1x UTC | UP-1 | **74 files, 887 tests passed**, 0 failed, 0 skipped | 0 |
+| 14 | `npm run build`, then `npx playwright test --project=onboarding-relevance --project=onboarding --project=mobile --project=responsive --project=desktop --project=agents`, 13:15–13:20 UTC | UP-1 | **22 passed**, 0 failed | 0 |
+
 After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.
 
 ## New and changed tests
