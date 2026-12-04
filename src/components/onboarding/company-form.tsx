@@ -1,9 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import { useT } from "@/components/providers";
 import { Field, Input } from "@/components/ui";
-import { EMAIL_PROVIDERS, HELP_AREAS, INDUSTRIES, LANGUAGES, SIZES, type QuickAnswers } from "@/lib/onboarding/schema";
-import { Chips, Question, RadioCards } from "./controls";
+import { EMAIL_PROVIDERS, INDUSTRIES, LANGUAGES, SIZES, type QuickAnswers } from "@/lib/onboarding/schema";
+import { recommendHelpAreas, visibleHelpAreas } from "@/lib/onboarding/recommend";
+import { Chips, Question, RadioCards, useBi } from "./controls";
 
 export type QuickDraft = Partial<Omit<QuickAnswers, "help">> & { help: string[] };
 export const EMPTY_QUICK: QuickDraft = { companyName: "", country: "SA", help: [] };
@@ -43,13 +45,29 @@ export function CompanyFields({ value, onChange }: { value: QuickDraft; onChange
   );
 }
 
-/** What the digital team should handle + email provider: 2 questions. */
+/**
+ * What the digital team should handle + email provider: 2 questions.
+ * Areas suggested for the industry come first (src/lib/onboarding/recommend.ts); every other area is one click away,
+ * and anything already selected stays visible, so going back and changing the industry never drops a choice.
+ */
 export function NeedsFields({ value, onChange }: { value: QuickDraft; onChange: (v: QuickDraft) => void }) {
   const { t } = useT();
+  const bi = useBi();
+  const [showAll, setShowAll] = useState(false);
+  const rec = recommendHelpAreas({ industry: value.industry, size: value.size });
+  const { shown, hiddenCount } = visibleHelpAreas(rec, value.help, showAll);
   return (
     <div className="space-y-5">
-      <Question label={t("onb.su.help")} hint={t("onb.chooseAny")} required>
-        <Chips options={HELP_AREAS} value={value.help} onChange={(x) => onChange({ ...value, help: x })} />
+      <Question label={t("onb.su.help")} hint={`${bi(rec.reason)}. ${t("onb.chooseAny")}`} required>
+        <div data-help-areas data-neutral={rec.neutral ? "1" : "0"}>
+          <Chips options={shown} value={value.help} onChange={(x) => onChange({ ...value, help: x })} />
+        </div>
+        {(hiddenCount > 0 || showAll) && (
+          <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}
+            className="text-[13px] font-medium text-accent underline-offset-2 hover:underline focus-visible:underline">
+            {showAll ? t("onb.su.showSuggested") : t("onb.su.showAll", { n: hiddenCount })}
+          </button>
+        )}
       </Question>
       <Question label={t("onb.su.email")} hint={t("onb.su.emailHint")} required>
         <RadioCards name={t("onb.su.email")} options={EMAIL_PROVIDERS} value={value.email} onChange={(x) => onChange({ ...value, email: x })} columns={2} />

@@ -138,7 +138,7 @@ export const REPORTING_NEEDS = [
 export const FOLLOWUPS = [
   o("leads", "Prospects & leads", "العملاء المحتملون"), o("clients", "Existing clients", "العملاء الحاليون"),
   o("internal", "Internal tasks & owners", "المهام الداخلية والمسؤولون"), o("payments", "Payments & invoices", "المدفوعات والفواتير"),
-  o("candidates", "Candidates", "المرشحون"),
+  o("candidates", "Candidates", "المرشحون"), o("employees", "Employees & internal HR requests", "الموظفون وطلبات الموارد البشرية الداخلية"),
 ] as const;
 
 /** Actions the customer wants a human to approve before they happen. */
@@ -387,6 +387,8 @@ export const HELP_AREAS: HelpArea[] = [
   h("operations", "Internal tasks & follow-ups", "المهام الداخلية والمتابعات", "operations", { followUps: ["internal"] }),
   h("finance", "Invoices & financial reports", "الفواتير والتقارير المالية", "finance", { tasks: ["invoice_followup"], reporting: ["financial"], followUps: ["payments"] }),
   h("hiring", "Hiring & CV screening", "التوظيف وفرز السير الذاتية", "hr", { tasks: ["candidate_screening"], followUps: ["candidates"] }),
+  // Internal people work (not client recruitment): staffed by the existing HR Coordinator role.
+  h("people_ops", "Employee onboarding, HR policies & job descriptions", "انضمام الموظفين وسياسات الموارد البشرية والأوصاف الوظيفية", "hr", { followUps: ["employees"] }),
   h("support", "Answering customer inquiries", "الرد على استفسارات العملاء", "customer_support", { tasks: ["customer_inquiries"] }),
 ];
 export const HELP_BY_KEY = new Map(HELP_AREAS.map((x) => [x.key, x]));
@@ -419,7 +421,8 @@ export function expandQuick(q: QuickAnswers): Answers {
   const uniq = <T,>(xs: T[]) => [...new Set(xs)];
   const functions: Record<string, FunctionAnswer> = {};
   for (const a of areas) {
-    const fn = a.function === "hr" && q.industry === "recruitment" ? "recruitment" : a.function;
+    // Only CV screening is client recruitment for a recruitment business; internal people work stays HR.
+    const fn = a.key === "hiring" && q.industry === "recruitment" ? "recruitment" : a.function;
     functions[fn] = { status: "help", teamSize: null, notes: "" };
   }
   const tool = q.email === "google_workspace" || q.email === "microsoft_365" ? [q.email] : [];

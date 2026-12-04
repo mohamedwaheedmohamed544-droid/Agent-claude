@@ -29,6 +29,7 @@ export default defineConfig({
     { name: "data", testMatch: /data\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "learning", testMatch: /learning\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "workflows", testMatch: /workflows\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "onboarding-relevance", testMatch: /onboarding-relevance\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "onboarding", testMatch: /onboarding\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "desktop", testMatch: /ui\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "mobile", testMatch: /mobile\.spec\.ts/, use: { ...devices["Pixel 7"] } },
