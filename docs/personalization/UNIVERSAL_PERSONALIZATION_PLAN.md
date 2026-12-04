@@ -78,7 +78,10 @@
 | **Capability Intelligence Registry + resolver (UP-1)** | **[Done], local commit** | `src/lib/capabilities/*`; `tests/capabilities-universal.test.ts` (3,136-context grid, 12 capabilities × 6 industries, 66 capability pairs) |
 | COP V7.5 | Design only, not implemented | Appendix A; gates in §10 |
 | Blueprint engine (`generateBlueprint`) | Existing; already role-by-trigger | Verified for every capability × industry by the universal test |
-| Starter workforce seeding | **Generic for every workspace** (gap G-2). Change approved (D-P1); implementation package WF-1 is next. | `agents/registry.ts` `seedWorkspace` |
+| Starter workforce seeding | **[Done] WF-1:** orchestrator + Executive only; the general-purpose team is an explicit, audited choice; existing workspaces unchanged | `agents/registry.ts` `seedWorkspace`, `applyStarterWorkforce`; `/api/workforce/starter` |
+| Sign-up context | **[Done] ONB-2:** workspace type, industry or field (+ custom), profession (+ custom), optional teams, objectives, custom needs and email; individuals without a company or departments | `onboarding/schema.ts`, `company-form.tsx`, `engine.ts` |
+| One context from any questionnaire | **[Done] UP-8:** `contextFromQuick` / `contextFromAnswers` | `capabilities/context.ts` |
+| Workforce evolution | **[Done] UP-4:** a context change produces a new proposal; customized agents are kept (never overwritten or deactivated) and listed as kept | `onboarding/store.ts` `customizedSlugs`, `previewImpact` |
 | Unused departments after approval | **Stay, empty** (G-3, verified on the E2E database) | `onboarding/store.ts` |
 | Planner, runtime, NSIP | No customer context beyond memory | `planner.ts:126`, `runner.ts:139`, `discovery.ts` |
 | Suggested prompts (chat and dashboard) | **[Done] UX-1:** from the workspace's active capabilities; refresh contract §8.1 | `capabilities/prompts.ts`, `suggested-prompts.tsx`, `/api/workspace/capabilities` |
@@ -342,8 +345,9 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 | QA-13/14/16 | Agent capability resolution; validated `workforce` metadata; refresh contract | UX-1 | QA review | No — **[Done]** |
 | QA-15 | Provenance-based provisioning + self-test; guard requires provenance | 0.0b | QA review | No — **[Done]** |
 | UP-8 | Full questionnaire: pass its functions and objectives to the resolver | UP-1 | Directive | No |
-| ONB-2 | Sign-up context: workspace type (individual / team / organization), optional "teams", optional email; individuals need no company | UP-1 | **D-P2 approved** (industry list extension: D-I1 open) | No |
-| WF-1 | No generic specialist seeding for new workspaces; proposals add departments; empty seeded departments removed only through an approved proposal that shows it | — | **D-P1 approved** | No schema change; data changes only on approval (audited) |
+| ONB-2 + UP-8 | Universal adaptive onboarding; one context builder | UP-1 | D-P2, D-I1 approved | No — **[Done]** (`b16092c`) |
+| WF-1 | No generic specialist seeding; explicit starter choice; departments from proposals | — | D-P1 approved | No — **[Done]** (`d70ceb2`) |
+| UP-4 | Controlled workforce evolution; customized agents kept | WF-1 | Directive §9, §10 | No — **[Done]** (`ca55d9e`) |
 | UP-3 | Proposal explanations from signals | UP-1 | Directive | No |
 | UP-4 | Change proposals on context change | WF-1 | D-P1 | No |
 | COP 0.11 → 1.5 | Appendix A | Gates in §10 | COP decisions | 045–047 |
@@ -364,13 +368,13 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 
 1. Every capability, workspace type, industry and function combination in the grid passes the resolver invariants. **[met for UP-1]**
 2. Every capability in every industry produces a proposal containing only justified roles. **[met]**
-3. Individuals can onboard without a company. **[not met: ONB-2, approved, not built]**
-4. No agent or department exists that the customer didn't approve, apart from the orchestrator. **[not met: WF-1, approved, not built]**
+3. Individuals can onboard without a company. **[met: ONB-2; browser scenario "individual professional"]**
+4. No agent or department exists that the customer didn't approve, apart from the orchestrator. **[met for new workspaces: WF-1; existing workspaces keep their configuration by design and change only through approved proposals (UP-4)]**
 5. Dashboard prompts, workflows and office reflect the approved configuration. **[partly met: prompts and templates (UX-1, UX-2) done; office (UX-3) after WF-1]**
 6. Planner, runtime and NSIP use minimal authorized context, with tests for isolation, injection and cache keys. **[not met: COP + D-C1 + D-R1]**
-7. Context changes produce approved change proposals; customizations are preserved. **[not met: UP-4]**
+7. Context changes produce approved change proposals; customizations are preserved. **[met: UP-4]**
 8. The 14-scenario journey test, registration → output, passes for each scenario with mock providers, plus a separate authorized live check. **[not met]**
-9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `6ddffd7`: provisioning self-test 23/23, unit 1,036/1,036, every E2E project 80/80, scale 5/5, build OK (test report run #17). Pending again for any later code commit until it is re-run.]**
+9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `ca55d9e`: provisioning self-test 23/23, unit 1,313/1,313, every E2E project 84/84, scale 5/5, build OK (test report run #20). Pending again for any later code commit until it is re-run.]**
 
 ## 18. Test strategy
 

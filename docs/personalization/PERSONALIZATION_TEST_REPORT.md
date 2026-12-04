@@ -38,6 +38,10 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 16 | `bash scripts/test-db/provision-selftest.sh` (as postgres) | QA-15 provisioning | **23 passed**, 0 failed (first run: 22 passed, 1 refused through a SQL error instead of its message; fixed) | 0 |
 | 17 | **Full regression, code of commit `6ddffd7`** (only `docs/` and `README.md` changed afterwards), 13:55–14:06 UTC: <ul><li>provisioning self-test</li><li>re-provision</li><li>`npx vitest run`</li><li>`npm run build`</li><li>`npx playwright test --trace off` (**all projects**)</li><li>scale suite</li></ul> | QA-13 to QA-18 | **Self-test 23/23. Unit: 75 files, 1,036 passed. Build OK. E2E: 80 passed**, 0 failed, 0 skipped. **Scale: 5 passed.** | 0 / 0 / 0 / 0 / 0 |
 
+| 18 | **Full regression, WF-1, code of `d70ceb2`**: provisioning self-test, unit, build, **all** E2E projects, scale | WF-1 | Self-test 23/23. **Unit 76 files, 1,060 passed. Build OK. E2E 81 passed. Scale 5 passed.** (The first WF-1 run had 2 E2E failures: a dashboard field that never existed, `active`, and the mock planner's hard-coded starter slugs; both fixed.) | 0 |
+| 19 | **Full regression, ONB-2 + UP-8, code of `b16092c`** | ONB-2, UP-8 | Self-test 23/23. **Unit 77 files, 1,309 passed. Build OK. E2E 84 passed. Scale 5 passed.** (The new combination tests found that 13 industries without affinities produced empty suggestions; fixed with a neutral fallback.) | 0 |
+| 20 | **Full regression, UP-4, code of `ca55d9e`** | UP-4 | Self-test 23/23. **Unit 78 files, 1,313 passed. Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
+
 Local databases were recreated with provisioning v2 before run #17; the v1 databases had no provenance and are now refused by design.
 
 After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.

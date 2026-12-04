@@ -1,7 +1,7 @@
 # Consolidated decision register (review QA-8)
 
 - **Single source** for every decision affecting personalization and the COP foundation. Other documents refer here.
-- **Last reconciled:** 2026-12-04, against the handover V2 §7.1 overlay, the owner's messages in this session, and Appendix A (COP V7.5) §11.
+- **Last reconciled:** 2026-12-04 (updated after the owner's explicit approvals), against the handover V2 §7.1 overlay, the owner's messages in this session, and Appendix A (COP V7.5) §11.
 - **Rule:** a decision the owner has explicitly approved is **not asked again**. An open decision is never assumed.
 
 ## A. Approved by the owner
@@ -21,19 +21,22 @@
 | **D-P1** | **No irrelevant specialist agents or departments before approval; individuals don't need departments; no automatic destructive change to existing workspaces; changes go through controlled proposals that preserve customizations** | Owner directive §6 ("Do not automatically create irrelevant specialist agents or departments before approval"), §9 ("Do not assume that every individual requires departments"; "No automatic destructive changes to existing workspaces"; "generate a controlled change proposal") | **Approved in substance.** Implementation package WF-1 (next). Existing workspaces are changed only through an approved proposal that shows the change. |
 | **D-P2** | **Sign-up supports individual and organizational workspaces, several business functions, optional integrations, and unknown or custom needs, without a fictitious organization** | Owner directive §3 ("An individual must be able to use the platform without creating a fictitious organization"), §6 | **Approved in substance.** Implementation package ONB-2. The exact wording of the questions is an implementation choice, reviewed in QA. |
 | **D-C1 (principle)** | New attributes go into separate context contracts with one authoritative source each, **not** into the six-key COP Facts schema | Owner directive §7 | Plan §3 and §10. The detailed C-OPS, C-USER and C-RT specifications are reviewed by QA before implementation. |
+| **D-P1 / D-P2 (explicit)** | Approved explicitly as recorded in this register | Owner, 2026-12-04 ("Approve D-P1 and D-P2 as recorded in the decision register") | WF-1 (in progress), ONB-2 |
+| **D-C1 (explicit)** | Architectural principle approved; the detailed data and authorization contracts are subject to review | Owner, 2026-12-04 | CTX-1 specifications go to QA before implementation |
+| **D-R1** | Runtime context order: **planner first, agent runtime second, NSIP third**, subject to the existing security and implementation prerequisites | Owner, 2026-12-04 | RT-1 → RT-2 → RT-3, each with the plan §9.2 cache contract and §9.3 authorization contracts |
+| **D-A1** | Optional, bounded AI interpretation of custom requirements is supported; **live interpretation stays disabled by default** until its cost controls and security are validated | Owner, 2026-12-04 | UP-6: deterministic capture of custom needs now; the interpreter ships behind an off-by-default flag, mock-only in tests |
+| **D-I1** | An **extensible taxonomy** of industries, professions, business functions and operational capabilities, including custom and unknown categories; no per-category application logic; personalization not limited to a predefined list | Owner, 2026-12-04 | ONB-2 taxonomy with custom entries; COP D8 alignment stays a COP decision |
 | UP-7 | Extend capabilities systematically by work pattern, function and role | Owner directive §4 ("Extend and reconcile … additional capabilities") and QA-18 | C-1 to C-4 done (existing roles only) |
 
 ## B. Open: needs an owner decision
 
-These are asked once, here.
+D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 
 | ID | Question | Options (recommended first) | Blocks |
 |---|---|---|---|
-| **D-R1** | May minimal, authorized customer context (plan §9: at most 150 tokens, per-path authorization §9.3, cache contract §9.2) be **added to AI prompts**, and which consumer goes first? Handover §7.2 says approving the audit doesn't approve prompt injection. | (a) planner first, then runtime, then NSIP ranking; (b) NSIP ranking only (no prompt change); (c) not yet | RT-1 to RT-3 |
-| **D-A1** | Bounded AI interpretation of custom requirements at sign-up or in settings: allowed, and with what **cost cap**? | (a) off at sign-up, on in settings, at most 2,000 tokens per workspace per day, mock in tests; (b) off | UP-6 |
-| **D-I1** | Additional industries in the sign-up list (construction, e-commerce and retail, financial services, healthcare administration, education). They become COP `industry` Fact values, so they must match COP D8. | (a) add now and align D8; (b) keep 6 until D8 | Part of ONB-2 |
+| **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
-| **CI-ON** | Allow the manual test workflow to run on GitHub (it needs to be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
+| **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
 
