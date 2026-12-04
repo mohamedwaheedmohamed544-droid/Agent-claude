@@ -264,16 +264,46 @@ export const StepSchemas: Record<StepKey, z.ZodTypeAny> = {
 // ───────────────────────── Conditional questions ─────────────────────────
 
 /** Which business functions this company is asked about (§5.2: conditional, not every question for everyone). */
-export function relevantFunctions(a: PartialAnswers): FunctionKey[] {
+/**
+ * When the full questionnaire asks about a business function. Data, not code branches: a function applies when it is
+ * `always` relevant, or when ANY listed condition matches. `exceptIndustries` means "every industry except these
+ * (including an industry not chosen yet)". Order = the order the questionnaire shows them.
+ */
+export interface FunctionApplicability {
+  always?: true;
+  industries?: readonly IndustryKey[];
+  exceptIndustries?: readonly IndustryKey[];
+  businessTypes?: readonly BusinessTypeKey[];
+  channels?: readonly (typeof REVENUE_CHANNELS)[number]["key"][];
+}
+export const FUNCTION_APPLICABILITY: ReadonlyArray<readonly [FunctionKey, FunctionApplicability]> = [
+  ["sales", { always: true }],
+  ["marketing", { always: true }],
+  ["delivery", { exceptIndustries: ["other"], channels: ["retainers"] }],
+  ["operations", { always: true }],
+  ["finance", { always: true }],
+  ["hr", { always: true }],
+  ["research", { always: true }],
+  ["recruitment", { industries: ["recruitment"] }],
+  ["customer_support", { businessTypes: ["b2c", "mixed"], industries: ["technology", "business_services"] }],
+  ["proposals", { businessTypes: ["b2g"], channels: ["tenders"], industries: ["consulting"] }],
+];
+
+export function functionApplies(rule: FunctionApplicability, a: PartialAnswers): boolean {
   const industry = a.identity?.industry;
   const type = a.identity?.businessType;
-  const channels = a.business?.revenueChannels ?? [];
-  const out: FunctionKey[] = ["sales", "marketing", "operations", "finance", "hr", "research"];
-  if (industry !== "other" || channels.includes("retainers")) out.splice(2, 0, "delivery");
-  if (industry === "recruitment") out.push("recruitment");
-  if (type === "b2c" || type === "mixed" || industry === "technology" || industry === "business_services") out.push("customer_support");
-  if (type === "b2g" || channels.includes("tenders") || industry === "consulting") out.push("proposals");
-  return out;
+  const channels: readonly string[] = a.business?.revenueChannels ?? [];
+  return Boolean(
+    rule.always ||
+    (rule.industries && industry && rule.industries.includes(industry)) ||
+    (rule.exceptIndustries && !(industry && rule.exceptIndustries.includes(industry))) ||
+    (rule.businessTypes && type && rule.businessTypes.includes(type)) ||
+    (rule.channels && rule.channels.some((c) => channels.includes(c))),
+  );
+}
+
+export function relevantFunctions(a: PartialAnswers): FunctionKey[] {
+  return FUNCTION_APPLICABILITY.filter(([, rule]) => functionApplies(rule, a)).map(([k]) => k);
 }
 
 /** Tasks offered in the "work" step, filtered by what applies to the company. */

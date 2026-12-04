@@ -7,10 +7,10 @@
  * invariants, not separate code paths. Pure: no database, no model.
  */
 import { describe, expect, it } from "vitest";
-import { FUNCTIONS, INDUSTRIES, OBJECTIVES, expandQuick, type FunctionKey, type IndustryKey, type ObjectiveKey } from "@/lib/onboarding/schema";
+import { BUSINESS_TYPES, FUNCTIONS, INDUSTRIES, OBJECTIVES, REVENUE_CHANNELS, expandQuick, relevantFunctions, type FunctionKey, type IndustryKey, type ObjectiveKey, type PartialAnswers } from "@/lib/onboarding/schema";
 import { FUNCTION_DEPARTMENTS, ROLE_BY_KEY, WORKFLOWS } from "@/lib/onboarding/catalog";
 import { generateBlueprint } from "@/lib/onboarding/engine";
-import { CAPABILITIES, CAPABILITY_BY_KEY, CAPABILITY_DOMAINS, WORKSPACE_TYPES, functionFor, rolesFor, type WorkspaceType } from "@/lib/capabilities/registry";
+import { CAPABILITIES, CAPABILITY_BY_KEY, CAPABILITY_DOMAINS, WORKSPACE_TYPES, allPlacements, functionFor, placementFor, rolesFor, type WorkspaceType } from "@/lib/capabilities/registry";
 import { MAX_SUGGESTED, WEIGHTS, hasContext, resolveCapabilities, type CapabilityContext } from "@/lib/capabilities/resolve";
 import { quickAnswers } from "./onboarding-fixtures";
 
@@ -38,7 +38,7 @@ describe.each(CAPABILITIES.map((c) => [c.key, c] as const))("capability %s", (_k
     expect(c.roles.length, "no role can staff this capability").toBeGreaterThan(0);
     for (const r of c.roles) expect(ROLE_BY_KEY.has(r)).toBe(true);
     for (const w of c.workflows) expect(WORKFLOWS.some((x) => x.key === w)).toBe(true);
-    for (const f of c.functions) expect(FUNCTION_DEPARTMENTS[f]).toBeDefined();
+    for (const f of allPlacements(c)) expect(FUNCTION_DEPARTMENTS[f]).toBeDefined();
     expect(c.triggers.length).toBeGreaterThan(0);
     expect(c.maxRisk).toBeGreaterThan(0);
   });
@@ -107,7 +107,7 @@ describe(`resolver invariants (${GRID.length} context combinations)`, () => {
     for (const ctx of GRID.filter((c) => c.workspaceType === "individual")) {
       const r = resolveCapabilities(ctx);
       for (const s of r.suggested) {
-        if (!s.capability.meta.workspaceTypes.includes("individual")) expect(ctx.functions?.some((f) => s.capability.functions.includes(f))).toBe(true);
+        if (!s.capability.meta.workspaceTypes.includes("individual")) expect(ctx.functions?.includes(placementFor(s.capability, ctx.industry))).toBe(true);
       }
     }
   });
@@ -170,11 +170,15 @@ describe("dimension combinations", () => {
     expect(del[0]).toBe("projects");
   });
 
-  it("same business function, different industries → the function's capabilities lead in each", () => {
+  it("same business function, different industries → the capabilities PLACED in that function lead in each", () => {
     for (const industry of IND) {
       const s = top({ industry, functions: ["hr"] });
-      expect(s.slice(0, 2).sort(), industry).toEqual(["hiring", "people_ops"]);
+      // In a recruitment business, CV screening is client work (Recruitment Services), so an internal HR team
+      // gets internal people work only; everywhere else both HR capabilities lead.
+      const expected = CAPABILITIES.filter((c) => placementFor(c, industry) === "hr").map((c) => c.key).sort();
+      expect(s.slice(0, expected.length).sort(), industry).toEqual(expected);
     }
+    expect(top({ industry: "recruitment", functions: ["recruitment"] })[0]).toBe("hiring");
   });
 
   it("several functions in one workspace are all served", () => {
@@ -204,5 +208,85 @@ describe("dimension combinations", () => {
     expect(resolveCapabilities({}).neutral).toBe(true);
     expect(resolveCapabilities({ industry: "other" }).neutral).toBe(true);
     expect(resolveCapabilities({ workspaceType: "organization" }).neutral).toBe(true);
+  });
+
+  it("a function signal always names the function the proposal will staff (placement, not a union of placements)", () => {
+    for (const ctx of GRID) for (const s of resolveCapabilities(ctx).ranked)
+      for (const sig of s.signals) if (sig.kind === "function") expect(sig.key).toBe(placementFor(s.capability, ctx.industry));
+    // A client-recruitment team in a consulting firm does not pull CV screening: there it would be staffed in HR.
+    expect(resolveCapabilities({ industry: "consulting", functions: ["recruitment"] }).ranked.find((s) => s.capability.key === "hiring")!.signals.some((x) => x.kind === "function")).toBe(false);
+  });
+});
+
+describe("precedence edge cases (review finding 3)", () => {
+  it("explicit selections count as context and are always suggested, even with a low baseline and no other context", () => {
+    for (const k of CAPABILITIES.map((c) => c.key)) {
+      for (const ctx of [{ selected: [k] }, { industry: "other" as IndustryKey, selected: [k] }, { workspaceType: "individual" as WorkspaceType, selected: [k] }]) {
+        const r = resolveCapabilities(ctx);
+        expect(hasContext(ctx)).toBe(true);
+        expect(r.neutral).toBe(false);
+        expect(keys(r.suggested), `${k} ${JSON.stringify(ctx)}`).toContain(k);
+        expect(keys(r.suggested)[0]).toBe(k);
+      }
+    }
+  });
+
+  it("unknown industry + explicit selections: selections first, the rest neutral (no growth assumptions)", () => {
+    const r = resolveCapabilities({ industry: "other", selected: ["finance"] });
+    expect(keys(r.suggested)[0]).toBe("finance");
+    for (const k of keys(r.suggested).slice(1)) expect(GROWTH.has(k)).toBe(false);
+  });
+
+  it("multiple objectives are all served, and a capability serving two gets both signals", () => {
+    const r = resolveCapabilities({ objectives: ["grow_revenue", "hire_faster"] });
+    for (const k of ["sales", "proposals", "hiring", "people_ops"]) expect(keys(r.suggested)).toContain(k);
+    const po = resolveCapabilities({ objectives: ["hire_faster", "reduce_admin"] }).ranked.find((s) => s.capability.key === "people_ops")!;
+    expect(po.signals.filter((x) => x.kind === "objective")).toHaveLength(2);
+  });
+
+  it("duplicate signals count once", () => {
+    const once = resolveCapabilities({ industry: "agency", functions: ["finance"], objectives: ["better_reporting"], selected: ["support"] });
+    const dup = resolveCapabilities({ industry: "agency", functions: ["finance", "finance"], objectives: ["better_reporting", "better_reporting"], selected: ["support", "support"] });
+    expect(dup).toEqual(once);
+  });
+
+  it("conflicting context: explicit function beats industry affinity and workspace type", () => {
+    const s = keys(resolveCapabilities({ workspaceType: "individual", industry: "recruitment", functions: ["finance"] }).suggested);
+    expect(s[0]).toBe("finance");
+    expect(s).not.toContain("hiring");      // organization-only, not asked for
+    expect(s).not.toContain("people_ops");
+    // An explicit objective outside the industry's affinities still counts.
+    expect(keys(resolveCapabilities({ industry: "agency", objectives: ["hire_faster"] }).suggested)).toContain("hiring");
+  });
+});
+
+
+// ───────────────────────── UP-2: questionnaire rules as metadata (behaviour unchanged) ─────────────────────────
+
+
+/** The pre-UP-2 implementation, kept verbatim as the oracle. */
+function legacyRelevantFunctions(a: PartialAnswers): FunctionKey[] {
+  const industry = a.identity?.industry;
+  const type = a.identity?.businessType;
+  const channels = a.business?.revenueChannels ?? [];
+  const out: FunctionKey[] = ["sales", "marketing", "operations", "finance", "hr", "research"];
+  if (industry !== "other" || channels.includes("retainers")) out.splice(2, 0, "delivery");
+  if (industry === "recruitment") out.push("recruitment");
+  if (type === "b2c" || type === "mixed" || industry === "technology" || industry === "business_services") out.push("customer_support");
+  if (type === "b2g" || channels.includes("tenders") || industry === "consulting") out.push("proposals");
+  return out;
+}
+
+describe("UP-2: relevantFunctions from metadata equals the previous code for every combination", () => {
+  const CH = REVENUE_CHANNELS.map((c) => c.key);
+  const subsets = (xs: string[]) => xs.reduce<string[][]>((acc, x) => acc.concat(acc.map((s) => [...s, x])), [[]]);
+  it("industry × business type × every subset of revenue channels", () => {
+    let n = 0;
+    for (const industry of [undefined, ...IND]) for (const businessType of [undefined, ...BUSINESS_TYPES.map((b) => b.key)]) for (const revenueChannels of subsets(CH)) {
+      const a = { identity: { industry, businessType }, business: { revenueChannels } } as PartialAnswers;
+      expect(relevantFunctions(a), JSON.stringify(a)).toEqual(legacyRelevantFunctions(a));
+      n++;
+    }
+    expect(n).toBe(7 * 5 * 64);
   });
 });

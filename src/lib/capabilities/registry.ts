@@ -61,8 +61,13 @@ export interface Capability {
   key: string;
   label: Bi;
   domain: CapabilityDomain;
-  /** Business functions it staffs (the default first; industry-specific alternatives after it). */
-  functions: FunctionKey[];
+  /** The business function it is staffed in by default. */
+  defaultFunction: FunctionKey;
+  /**
+   * Industry-specific PLACEMENT (e.g. CV screening is client work, Recruitment Services, for a recruitment business).
+   * Placement is not general relevance: use placementFor(capability, industry), never the union of placements.
+   */
+  placements: Partial<Record<IndustryKey, FunctionKey>>;
   meta: CapabilityMeta;
   /** Engine triggers its demand signals produce (e.g. "task:candidate_screening"). */
   triggers: string[];
@@ -88,6 +93,14 @@ export function capabilityTriggers(a: HelpArea): string[] {
 export function functionFor(a: HelpArea, industry?: IndustryKey): FunctionKey {
   return (industry && a.functionByIndustry?.[industry]) || a.function;
 }
+/** Same as functionFor, for a registry entry. The single rule shared by relevance and the workforce proposal. */
+export function placementFor(c: Pick<Capability, "area">, industry?: IndustryKey): FunctionKey {
+  return functionFor(c.area, industry);
+}
+/** Every function a capability can be staffed in, across industries (for coverage reports, never for relevance). */
+export function allPlacements(c: Pick<Capability, "defaultFunction" | "placements">): FunctionKey[] {
+  return [...new Set([c.defaultFunction, ...Object.values(c.placements)])] as FunctionKey[];
+}
 
 /** Roles the engine would place for this capability: triggered by its signals and working in one of its functions. */
 export function rolesFor(a: HelpArea, functions: readonly FunctionKey[]): RoleDef[] {
@@ -98,12 +111,14 @@ export function rolesFor(a: HelpArea, functions: readonly FunctionKey[]): RoleDe
 function build(a: HelpArea): Capability {
   const meta = CAPABILITY_META[a.key];
   if (!meta) throw new Error(`Capability ${a.key} has no CAPABILITY_META entry`);
-  const functions = [...new Set([a.function, ...Object.values(a.functionByIndustry ?? {})])] as FunctionKey[];
-  const roles = rolesFor(a, functions);
+  const placements = { ...(a.functionByIndustry ?? {}) };
+  // Roles over every possible placement: the capability's full potential workforce. A proposal for a given industry
+  // uses only rolesFor(area, [functionFor(area, industry)]) (verified by tests).
+  const roles = rolesFor(a, [...new Set([a.function, ...Object.values(placements)])] as FunctionKey[]);
   const roleKeys = new Set(roles.map((r) => r.key));
   const t = new Set(capabilityTriggers(a));
   return {
-    key: a.key, label: a.label, domain: meta.domain, functions, meta, triggers: [...t],
+    key: a.key, label: a.label, domain: meta.domain, defaultFunction: a.function, placements, meta, triggers: [...t],
     roles: [...roleKeys],
     workflows: WORKFLOWS.filter((w) => w.triggers.some((x) => t.has(x)) && w.roles.some((r) => roleKeys.has(r))).map((w) => w.key),
     skills: [...new Set(roles.flatMap((r) => r.skills))].sort(),

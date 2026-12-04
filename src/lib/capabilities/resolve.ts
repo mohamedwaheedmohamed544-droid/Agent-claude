@@ -14,7 +14,7 @@
  * and proposals. It never grants a permission, a tool, data access or an approval exemption.
  */
 import type { FunctionKey, IndustryKey, ObjectiveKey } from "../onboarding/schema";
-import { CAPABILITIES, type Capability, type WorkspaceType } from "./registry";
+import { CAPABILITIES, placementFor, type Capability, type WorkspaceType } from "./registry";
 
 export interface CapabilityContext {
   workspaceType?: WorkspaceType;
@@ -39,16 +39,22 @@ export const NEUTRAL_BASELINE = 0.5;
 
 /** True when the context says something specific about the customer ("other" industry alone says nothing). */
 export function hasContext(ctx: CapabilityContext): boolean {
-  return Boolean((ctx.industry && ctx.industry !== "other") || ctx.functions?.length || ctx.objectives?.length);
+  return Boolean((ctx.industry && ctx.industry !== "other") || ctx.functions?.length || ctx.objectives?.length || ctx.selected?.length);
 }
+
+const uniq = <T,>(xs: readonly T[] | undefined): T[] => [...new Set(xs ?? [])];
 
 export function scoreCapability(c: Capability, ctx: CapabilityContext): ScoredCapability {
   const signals: Signal[] = [];
   let score = 0;
   let contextual = false;
-  if (ctx.selected?.includes(c.key)) { score += WEIGHTS.selected; signals.push({ kind: "selected" }); contextual = true; }
-  for (const f of ctx.functions ?? []) if (c.functions.includes(f)) { score += WEIGHTS.function; signals.push({ kind: "function", key: f }); contextual = true; }
-  for (const o of ctx.objectives ?? []) if (c.meta.objectives.includes(o)) { score += WEIGHTS.objective; signals.push({ kind: "objective", key: o }); contextual = true; }
+  // Duplicated inputs count once.
+  if (uniq(ctx.selected).includes(c.key)) { score += WEIGHTS.selected; signals.push({ kind: "selected" }); contextual = true; }
+  // A function matches where the capability is actually placed for THIS industry, so a suggestion always matches
+  // what the workforce proposal can staff (e.g. CV screening in a recruitment business = Recruitment Services, not HR).
+  const placed = placementFor(c, ctx.industry);
+  for (const f of uniq(ctx.functions)) if (f === placed) { score += WEIGHTS.function; signals.push({ kind: "function", key: f }); contextual = true; }
+  for (const o of uniq(ctx.objectives)) if (c.meta.objectives.includes(o)) { score += WEIGHTS.objective; signals.push({ kind: "objective", key: o }); contextual = true; }
   const aff = ctx.industry ? c.meta.industries[ctx.industry] ?? 0 : 0;
   if (ctx.industry && aff > 0) { score += WEIGHTS.industry * aff; signals.push({ kind: "industry", key: ctx.industry, affinity: aff }); contextual = true; }
   score += WEIGHTS.baseline * c.meta.baseline;
@@ -78,6 +84,11 @@ export function resolveCapabilities(ctx: CapabilityContext, catalogue: readonly 
   let suggested: ScoredCapability[];
   if (neutral) {
     suggested = ranked.filter((s) => s.capability.meta.baseline >= NEUTRAL_BASELINE && fitsType(s)).slice(0, MAX_SUGGESTED);
+  } else if (!(ctx.industry && ctx.industry !== "other") && !ctx.functions?.length && !ctx.objectives?.length) {
+    // Only explicit selections are known: keep every selection, fill with neutral suggestions.
+    const sel = ranked.filter(strong);
+    const fill = ranked.filter((s) => !strong(s) && s.capability.meta.baseline >= NEUTRAL_BASELINE && fitsType(s));
+    suggested = [...sel, ...fill.slice(0, Math.max(0, MAX_SUGGESTED - sel.length))];
   } else {
     const contextual = ranked.filter((s) => s.contextual && (fitsType(s) || strong(s)));
     const must = contextual.filter(strong);

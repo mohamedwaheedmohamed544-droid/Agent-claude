@@ -64,6 +64,16 @@ test("HR context: HR areas first, sales and tenders behind 'Show all', selection
   await expect(page.locator('[data-agent="hr_coordinator"]')).toContainText("Employee onboarding, HR policies & job descriptions");
   await expect(page.locator('[data-agent="bd_specialist"]')).toHaveCount(0);
   await expect(page.locator('[data-agent="proposal_specialist"]')).toHaveCount(0);
+
+  // Approve: the dashboard's suggested prompts now follow the approved workforce, not a business-development default.
+  await page.getByRole("button", { name: "Approve as is" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Approve & create workforce" }).click();
+  await expect(page.getByRole("heading", { name: "Your digital workforce is ready" })).toBeVisible({ timeout: 60_000 });
+  await page.goto("/");
+  const prompts = page.locator("[data-suggested-prompts]").first();
+  await expect(prompts.getByRole("button", { name: /Onboard a new employee/ })).toBeVisible({ timeout: 20_000 });
+  await expect(prompts.getByRole("button", { name: /Analyze an RFP/ })).toHaveCount(0);
+  await expect(prompts.getByRole("button", { name: /Build a lead list/ })).toHaveCount(0);
 });
 
 test("'Other' industry: the suggestion is neutral (no sales, tenders or marketing)", async ({ page }) => {

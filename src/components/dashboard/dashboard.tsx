@@ -10,7 +10,7 @@ import { useApp } from "@/components/providers";
 import { AgentAvatar, Card, CardHeader, EmptyState, ErrorState, RiskBadge, Skeleton, Stat, StatusBadge, cx } from "@/components/ui";
 import { Composer, type ComposerHandle } from "@/components/chat/composer";
 import { SendErrorAlert } from "@/components/chat/chat-workspace";
-import { SUGGESTED_PROMPTS } from "@/components/chat/suggested-prompts";
+import { useSuggestedPrompts } from "@/components/chat/suggested-prompts";
 import type { ChatResponse } from "@/components/chat/types";
 import { DeliverableChip } from "@/components/tasks/deliverables";
 import { ProgressBar } from "@/components/tasks/execution";
@@ -50,6 +50,7 @@ function Greeting() {
 
 function AskNexus() {
   const { t, can } = useApp();
+  const prompts = useSuggestedPrompts();
   const router = useRouter();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -84,8 +85,8 @@ function AskNexus() {
             <Composer ref={ref} value={draft} onChange={setDraft} onSend={(text) => send(text)} sending={sending} attachments={false} placeholder={t("dashboard.askPlaceholder")} />
             {sending && <p className="mt-2 flex items-center gap-1.5 text-[12.5px] text-fg-3" role="status"><Loader className="size-3.5 animate-spin" />{t("chat.planning")}</p>}
             {error && <div className="mt-3"><SendErrorAlert error={error} onDismiss={() => setError(null)} /></div>}
-            <div className="mt-3 flex flex-wrap gap-2">
-              {SUGGESTED_PROMPTS.map((p) => {
+            <div className="mt-3 flex flex-wrap gap-2" data-suggested-prompts>
+              {(prompts ?? []).map((p) => {
                 const Icon = p.icon;
                 return (
                   <button key={p.id} type="button" onClick={() => { setDraft(t(`chat.prompt.${p.id}.text`)); ref.current?.focus(); }}
