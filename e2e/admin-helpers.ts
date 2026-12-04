@@ -8,7 +8,7 @@ export const ADMIN = `http://localhost:${PORT}`;
 export const ADMIN_USER = "e2e-owner";
 export const ADMIN_PASS = "e2e-admin-password-2026";
 export const SETUP_CODE = "e2e-owner-setup-code-2026";
-export const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
+export const DB = process.env.E2E_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_e2e";
 
 export async function sql(text: string, params: unknown[] = []) {
   const c = new Client({ connectionString: DB });

@@ -5,7 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
  * Postgres database and the deterministic mock LLM. Build first: `npm run build`.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
+const DB = process.env.E2E_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_e2e";
 
 export default defineConfig({
   testDir: "e2e",

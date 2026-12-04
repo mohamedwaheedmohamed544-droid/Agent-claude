@@ -11,7 +11,7 @@ import { PASSWORD } from "./helpers";
 const SECTIONS = ["/", "/activity", "/agents", "/agents/new", "/analytics", "/approvals", "/chat", "/files", "/integrations", "/knowledge",
   "/memory", "/organizations", "/schedules", "/settings", "/tasks", "/workflows"];
 const ADMIN_PAGES = ["/admin-panel", "/admin-panel/customers", "/admin-panel/usage", "/admin-panel/health", "/admin-panel/registry", "/admin-panel/audit", "/admin-panel/security"];
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
+const DB = process.env.E2E_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_e2e";
 const VIEWPORTS = [{ name: "phone", width: 390, height: 844 }, { name: "tablet", width: 820, height: 1180 }];
 
 async function sql(text: string, params: unknown[] = []) {
