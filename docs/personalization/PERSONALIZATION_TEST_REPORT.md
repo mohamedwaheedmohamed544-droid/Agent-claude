@@ -45,6 +45,7 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 21 | **Full regression, third QA review fixes, code of `2688213`** | QA-19 to QA-24 | Self-test 23/23. **Unit 79 files, 1,322 passed. Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
 | 22 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run` (first full run after the fourth-review fixes) | Workforce lock v1 | 80 files passed, **1 failed**: `agent-management` "connection pool safety". The first lock held an application connection while waiting, so 8 parallel creations exhausted the 5-connection pool. **A real regression, caught by the existing suite.** Fixed: in-process queue (waiters hold no connection) plus the advisory lock on a separate 2-connection lock pool. Two pool tests added. | 1 |
 | 23 | **Full regression, fourth QA review fixes** | Items 1, 2, 5, 6 (code) | Self-test 23/23. **Unit 81 files, 1,340 passed. Build OK.** **E2E 84 passed**, 0 failed (all projects). **Scale 5 passed.** Lint 0 errors; typecheck clean. | 0 |
+| 25 | **Workforce lock validation and full regression, code of `2bdd051`** (branch `personalization/workforce-lock-pooler`) | Transaction-scoped lock | Lock validation 12/12 (direct + local PgBouncer transaction mode); the reviewed session lock fails 6/12. **Unit 82 files, 1,352 passed** (pooler cases enabled). **Build OK. E2E 84 passed. Scale 5 passed.** See `WORKFORCE_LOCK_VALIDATION.md`. | 0 |
 
 Local databases were recreated with provisioning v2 before run #17; the v1 databases had no provenance and are now refused by design.
 
