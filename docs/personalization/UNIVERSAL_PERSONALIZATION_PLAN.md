@@ -49,6 +49,18 @@
 | QA-9 | Priorities | §16a |
 | QA-10 | Continue independent work | Done above. Next: §16a. |
 
+## 0c. Third QA review (integration commit `48f8759`): findings and disposition
+
+| # | Finding | Disposition |
+|---|---|---|
+| QA-19 | The second generation pass rewrote a customized agent's relationships | **Fixed:** customized agents are skipped in the relationship pass |
+| QA-20 | Department reuse overwrote customer renames | **Fixed:** departments with a non-blueprint `department.updated` audit entry are never renamed |
+| QA-21 | Approval not bound to the reviewed change set | **Fixed:** `impactHash` covers the change set, every agent's version and lifecycle, and every department's name and colour. The API requires it; a stale hash is refused (409 `workforce_changed`). Concurrency: exactly one of several simultaneous approvals applies; a retry applies nothing twice. Residual: a change between the hash check and the claim is caught by the apply step's own customization re-check. |
+| QA-22 | Change notes are editable | **Fixed:** a server-written `provenance.source` on every agent version (user, blueprint, seed, starter) that clients cannot set or forge. Versions without provenance are conservatively treated as customized. Notes are no longer used. |
+| QA-23 | Cleanup of unused system departments | **Done:** listed in the change set only when system-created (seed or blueprint), not customized, not Executive, and without any agent row (including tombstones) or occupied desk. Removed on approval only if listed in the verified change set and still removable inside the deleting transaction. Audited. |
+| QA-24 | Needs not covered by any capability | **Done:** custom-only requirements are valid, invent no capability or agent, appear in the proposal as a review item, and are flagged (not copied) in the audit log for follow-up |
+| QA-9/10 | COP authority; one decision package | `COP_DECISION_PACKAGE.md` (verbatim definitions, PR-0.11 mechanism). `CTX1_CONTEXT_CONTRACTS.md` defines the contracts as COP registry extensions: no competing context path, and RT-1 to RT-3 wait for COP PR-1.1 |
+
 ## 1. Direction correction
 
 - The HR defect was one symptom. The problem is that personalization was driven by **one dimension (industry)** plus **fixed defaults**:
@@ -374,7 +386,7 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 6. Planner, runtime and NSIP use minimal authorized context, with tests for isolation, injection and cache keys. **[not met: COP + D-C1 + D-R1]**
 7. Context changes produce approved change proposals; customizations are preserved. **[met: UP-4]**
 8. The 14-scenario journey test, registration → output, passes for each scenario with mock providers, plus a separate authorized live check. **[not met]**
-9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `ca55d9e`: provisioning self-test 23/23, unit 1,313/1,313, every E2E project 84/84, scale 5/5, build OK (test report run #20). Pending again for any later code commit until it is re-run.]**
+9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `2688213`: provisioning self-test 23/23, unit 1,322/1,322, every E2E project 84/84, scale 5/5, build OK (test report run #21). Pending again for any later code commit until it is re-run.]**
 
 ## 18. Test strategy
 

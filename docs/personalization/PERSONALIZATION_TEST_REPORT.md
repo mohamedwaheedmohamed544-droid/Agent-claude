@@ -42,6 +42,8 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 | 19 | **Full regression, ONB-2 + UP-8, code of `b16092c`** | ONB-2, UP-8 | Self-test 23/23. **Unit 77 files, 1,309 passed. Build OK. E2E 84 passed. Scale 5 passed.** (The new combination tests found that 13 industries without affinities produced empty suggestions; fixed with a neutral fallback.) | 0 |
 | 20 | **Full regression, UP-4, code of `ca55d9e`** | UP-4 | Self-test 23/23. **Unit 78 files, 1,313 passed. Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
 
+| 21 | **Full regression, third QA review fixes, code of `2688213`** | QA-19 to QA-24 | Self-test 23/23. **Unit 79 files, 1,322 passed. Build OK. E2E 84 passed. Scale 5 passed.** | 0 |
+
 Local databases were recreated with provisioning v2 before run #17; the v1 databases had no provenance and are now refused by design.
 
 After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.

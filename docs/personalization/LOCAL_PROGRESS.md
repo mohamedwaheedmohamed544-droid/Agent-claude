@@ -11,13 +11,14 @@
 | WF-1 dynamic workforce | `personalization/wf-1-dynamic-workforce` | `d70ceb2` | unit 1,060 · E2E 81 · scale 5 · self-test 23 |
 | ONB-2 + UP-8 universal onboarding, one context | `personalization/onb-2-universal-onboarding` | `b16092c` | unit 1,309 · E2E 84 · scale 5 · self-test 23 |
 | UP-4 controlled workforce evolution | `personalization/up-4-workforce-evolution` | `ca55d9e` | unit 1,313 · E2E 84 · scale 5 · self-test 23 |
+| Third QA review fixes (QA-19 to QA-24) | `personalization/qa3-workforce-safety` | `2688213` | unit 1,322 · E2E 84 · scale 5 · self-test 23 |
 
 - **Decisions:** `DECISION_REGISTER.md`. Approved: D-P1, D-P2, D-C1 (principle; contracts subject to review), D-R1 (planner → runtime → NSIP), D-A1 (live interpretation off by default), D-I1.
 - **Blocked:**
   - the COP foundation (D2, D2a, D10, D21, D22, D26, D28 for PR-1.1; PR-0.11 mechanism scope). Not treated as approved.
 - **Next, in order:**
-  1. CTX-1: C-OPS and C-USER contract specifications for review, plus the C-OPS resolver (read-only, no migration);
-  2. RT-1: planner context behind an off-by-default flag until the contract review;
+  1. CTX-1 specification is ready for review (`CTX1_CONTEXT_CONTRACTS.md`). Its implementation and RT-1 wait for COP PR-1.1 (decision package `COP_DECISION_PACKAGE.md`). No flag stands in for that.
+  2. RT-1 after PR-1.1;
   3. RT-2, RT-3;
   4. UX and 3D office;
   5. continuous adaptation;

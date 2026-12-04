@@ -40,6 +40,8 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
 
+The full package, with the **verbatim** definitions, recommendations, implications, dependencies and the PR-0.11 mechanism text, is in `COP_DECISION_PACKAGE.md`.
+
 | Status | IDs |
 |---|---|
 | Open or awaiting approval | D2, D2a, D3, D5, D8, D9, D10, D14, D15, D17, D18, D19, D20, D21, D22, D23, D25, D26, D27, D28, D29, D30, D31 |
