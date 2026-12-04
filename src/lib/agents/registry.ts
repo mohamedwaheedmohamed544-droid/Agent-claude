@@ -1,5 +1,6 @@
 import { integrationAllowed } from "../tools/policy";
 import { ROLES, ROLE_BY_KEY } from "../onboarding/catalog";
+import { withWorkforceLock } from "./workforce-lock";
 import { CAPABILITY_BY_KEY } from "../capabilities/registry";
 import { z } from "zod";
 import type { PoolClient } from "pg";
@@ -209,7 +210,7 @@ async function writeStarter(c: PoolClient, workspaceId: string, a: StarterAgent)
  * agents a workspace does not already have. Never changes, reactivates or replaces an existing agent or department
  * (a slug that exists, even archived or deleted, is skipped), so manual customisations are preserved. Idempotent.
  */
-export async function applyStarterWorkforce(workspaceId: string, userId: string | null, opts: { ip?: string } = {}): Promise<{ added: string[]; skipped: string[] }> {
+async function applyStarterWorkforceUnlocked(workspaceId: string, userId: string | null, opts: { ip?: string } = {}): Promise<{ added: string[]; skipped: string[] }> {
   await ensureWorkspaceSeeded(workspaceId);
   const added: string[] = [];
   const skipped: string[] = [];
@@ -467,7 +468,7 @@ async function emitWorkforce(workspaceId: string, slug: string, type: "agent_cre
   await refreshPresence(workspaceId).catch(() => {});
 }
 
-export async function createAgent(workspaceId: string, userId: string, raw: unknown, opts: { lifecycle?: "draft" | "active"; templateKey?: string | null; ip?: string; source?: VersionSource } = {}): Promise<AgentRecord> {
+async function createAgentUnlocked(workspaceId: string, userId: string, raw: unknown, opts: { lifecycle?: "draft" | "active"; templateKey?: string | null; ip?: string; source?: VersionSource } = {}): Promise<AgentRecord> {
   const { config, validation } = await validateAgentConfig(workspaceId, raw, null);
   throwIfInvalid(validation);
   const slug = await uniqueSlug(workspaceId, config!.nameEn);
@@ -477,7 +478,7 @@ export async function createAgent(workspaceId: string, userId: string, raw: unkn
   return (await getAgentRecord(workspaceId, slug))!;
 }
 
-export async function updateAgent(workspaceId: string, userId: string, slug: string, patch: Partial<AgentDefinitionInput>, note?: string | null, ip?: string, source: VersionSource = "user"): Promise<AgentRecord> {
+async function updateAgentUnlocked(workspaceId: string, userId: string, slug: string, patch: Partial<AgentDefinitionInput>, note?: string | null, ip?: string, source: VersionSource = "user"): Promise<AgentRecord> {
   const current = await getAgentRecord(workspaceId, slug);
   if (!current) throw notFound("Agent not found");
   const base: AgentDefinitionInput = stripRecord(current);
@@ -506,7 +507,7 @@ export async function activeTasksFor(workspaceId: string, slug: string) {
   );
 }
 
-export async function setLifecycle(
+async function setLifecycleUnlocked(
   workspaceId: string, userId: string, slug: string, action: "activate" | "deactivate" | "archive" | "restore", opts: { force?: boolean; ip?: string } = {},
 ): Promise<{ agent: AgentRecord; affectedTasks: Array<{ id: string; title: string; status: string }> }> {
   const a = await getAgentRecord(workspaceId, slug);
@@ -550,7 +551,7 @@ export async function setLifecycle(
 }
 
 /** Soft delete: the row stays as a tombstone so task/message history and the slug remain valid. */
-export async function deleteAgent(workspaceId: string, userId: string, slug: string, confirm: string, ip?: string): Promise<void> {
+async function deleteAgentUnlocked(workspaceId: string, userId: string, slug: string, confirm: string, ip?: string): Promise<void> {
   const a = await getAgentRecord(workspaceId, slug);
   if (!a) throw notFound("Agent not found");
   if (a.isOrchestrator) throw forbidden("The main orchestrator cannot be deleted");
@@ -569,7 +570,7 @@ export async function deleteAgent(workspaceId: string, userId: string, slug: str
   await emitWorkforce(workspaceId, slug, "agent_deleted", a.nameAr);
 }
 
-export async function duplicateAgent(workspaceId: string, userId: string, slug: string, names: { nameAr?: string; nameEn?: string } = {}, ip?: string): Promise<AgentRecord> {
+async function duplicateAgentUnlocked(workspaceId: string, userId: string, slug: string, names: { nameAr?: string; nameEn?: string } = {}, ip?: string): Promise<AgentRecord> {
   const a = await getAgentRecord(workspaceId, slug);
   if (!a) throw notFound("Agent not found");
   const cfg = stripRecord(a);
@@ -687,7 +688,7 @@ async function checkDeptRefs(workspaceId: string, d: { managerSlug?: string | nu
   if (d.meetingRoomKey && !(await queryOne("SELECT 1 FROM office_zones WHERE workspace_id=$1 AND key=$2 AND kind='meeting_room'", [workspaceId, d.meetingRoomKey]))) throw badRequest("Unknown meeting room");
 }
 
-export async function createDepartment(workspaceId: string, userId: string, raw: unknown): Promise<DepartmentRecord> {
+async function createDepartmentUnlocked(workspaceId: string, userId: string, raw: unknown): Promise<DepartmentRecord> {
   await ensureWorkspaceSeeded(workspaceId);
   const d = DepartmentSchema.parse(raw);
   await checkDeptRefs(workspaceId, d);
@@ -703,7 +704,7 @@ export async function createDepartment(workspaceId: string, userId: string, raw:
   return (await listDepartments(workspaceId)).find((x) => x.key === key)!;
 }
 
-export async function updateDepartment(workspaceId: string, userId: string, key: string, raw: unknown, opts: { source?: "user" | "blueprint" } = {}): Promise<DepartmentRecord> {
+async function updateDepartmentUnlocked(workspaceId: string, userId: string, key: string, raw: unknown, opts: { source?: "user" | "blueprint" } = {}): Promise<DepartmentRecord> {
   const d = DepartmentSchema.partial().parse(raw);
   await checkDeptRefs(workspaceId, d);
   const r = await queryOne(
@@ -718,7 +719,7 @@ export async function updateDepartment(workspaceId: string, userId: string, key:
   return (await listDepartments(workspaceId)).find((x) => x.key === key)!;
 }
 
-export async function deleteDepartment(workspaceId: string, userId: string, key: string): Promise<void> {
+async function deleteDepartmentUnlocked(workspaceId: string, userId: string, key: string): Promise<void> {
   const d = (await listDepartments(workspaceId)).find((x) => x.key === key);
   if (!d) throw notFound("Department not found");
   if (d.kind === "executive") throw forbidden("The executive department cannot be deleted");
@@ -728,3 +729,15 @@ export async function deleteDepartment(workspaceId: string, userId: string, key:
   await audit({ workspaceId, userId, actorType: "user", action: "department.deleted", targetType: "department", targetId: key });
   await emitEvent({ workspaceId, agent: "orchestrator", type: "office_layout_changed", summary: `Department deleted: ${key}`, payload: { department: key } });
 }
+
+// ───────────────────────── Workforce mutations: serialized with approval ─────────────────────────
+// Every exported change to agents and departments runs under the workspace workforce lock (workforce-lock.ts).
+export const applyStarterWorkforce = (...a: Parameters<typeof applyStarterWorkforceUnlocked>): ReturnType<typeof applyStarterWorkforceUnlocked> => withWorkforceLock(a[0], () => applyStarterWorkforceUnlocked(...a));
+export const createAgent = (...a: Parameters<typeof createAgentUnlocked>): ReturnType<typeof createAgentUnlocked> => withWorkforceLock(a[0], () => createAgentUnlocked(...a));
+export const updateAgent = (...a: Parameters<typeof updateAgentUnlocked>): ReturnType<typeof updateAgentUnlocked> => withWorkforceLock(a[0], () => updateAgentUnlocked(...a));
+export const setLifecycle = (...a: Parameters<typeof setLifecycleUnlocked>): ReturnType<typeof setLifecycleUnlocked> => withWorkforceLock(a[0], () => setLifecycleUnlocked(...a));
+export const deleteAgent = (...a: Parameters<typeof deleteAgentUnlocked>): ReturnType<typeof deleteAgentUnlocked> => withWorkforceLock(a[0], () => deleteAgentUnlocked(...a));
+export const duplicateAgent = (...a: Parameters<typeof duplicateAgentUnlocked>): ReturnType<typeof duplicateAgentUnlocked> => withWorkforceLock(a[0], () => duplicateAgentUnlocked(...a));
+export const createDepartment = (...a: Parameters<typeof createDepartmentUnlocked>): ReturnType<typeof createDepartmentUnlocked> => withWorkforceLock(a[0], () => createDepartmentUnlocked(...a));
+export const updateDepartment = (...a: Parameters<typeof updateDepartmentUnlocked>): ReturnType<typeof updateDepartmentUnlocked> => withWorkforceLock(a[0], () => updateDepartmentUnlocked(...a));
+export const deleteDepartment = (...a: Parameters<typeof deleteDepartmentUnlocked>): ReturnType<typeof deleteDepartmentUnlocked> => withWorkforceLock(a[0], () => deleteDepartmentUnlocked(...a));

@@ -13,6 +13,7 @@ import { emitEvent, refreshPresence } from "../office/events";
 import { AVATAR_BY_KEY } from "../office/avatars";
 import { BUILTIN_TEMPLATES, SEED_DEPARTMENTS, defaultConfig } from "../agents/catalog";
 import { createHash } from "node:crypto";
+import { withWorkforceLock } from "../agents/workforce-lock";
 import { createAgent, ensureWorkspaceSeeded, getAgentRecord, listAgentRecords, listDepartments, setLifecycle, stripRecord, updateAgent, updateDepartment, validateAgentConfig } from "../agents/registry";
 import type { AgentDefinitionInput } from "../agents/types";
 import { getWorkspaceSettings } from "../settings";
@@ -171,9 +172,17 @@ export async function rejectBlueprint(p: { workspaceId: string; userId: string; 
  * Approves the exact proposal the customer reviewed (bound by hash) and generates the workforce.
  * Safe to retry: a failed generation can be approved again and continues where it stopped.
  */
+/**
+ * Approval runs entirely under the workspace workforce lock (workforce-lock.ts): re-validating the reviewed change set,
+ * claiming the proposal and applying it are serialized with every customer edit to agents and departments.
+ */
 export async function approveAndGenerate(p: { workspaceId: string; userId: string; role: Role; id: string; hash: string; impactHash?: string; ip?: string }): Promise<BlueprintRecord> {
+  return withWorkforceLock(p.workspaceId, () => approveAndGenerateLocked(p));
+}
+
+async function approveAndGenerateLocked(p: { workspaceId: string; userId: string; role: Role; id: string; hash: string; impactHash?: string; ip?: string }): Promise<BlueprintRecord> {
   requireManager(p.role);
-  let approvedRemovals: Array<{ key: string; name: string }> = [];
+  let approvedRemovals: Array<{ id: string; key: string; name: string }> = [];
   if (p.impactHash !== undefined) {
     // QA-21: the workforce or its departments changed since the change set was reviewed → review again.
     const r = await getProposed(p.workspaceId, p.id);
@@ -248,19 +257,38 @@ export async function customizedDepartments(workspaceId: string): Promise<Set<st
 /**
  * QA-23: system-created departments the new blueprint does not use and that nothing depends on: no agent rows at all
  * (including inactive, archived or deleted tombstones) and no occupied desks; never Executive, never customized.
+ * The same predicate is evaluated again, atomically, inside the deleting transaction (removeDepartmentIfStillSafe).
  */
-async function removableDepartments(workspaceId: string, keepKeys: Set<string>): Promise<Array<{ key: string; name: string }>> {
-  const customized = await customizedDepartments(workspaceId);
-  const blueprintCreated = new Set((await query<{ key: string }>(
-    `SELECT DISTINCT target_id AS key FROM audit_logs WHERE workspace_id=$1 AND action='department.created' AND metadata->>'source'='blueprint'`, [workspaceId])).map((r) => r.key));
-  const systemKeys = new Set([...SEED_DEPARTMENTS.map((d) => d.key), ...blueprintCreated]);
-  const rows = await query<{ key: string; name: string }>(
-    `SELECT d.key, d.name FROM departments d
-      WHERE d.workspace_id=$1 AND d.key <> 'executive'
-        AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.department_id = d.id)
-        AND NOT EXISTS (SELECT 1 FROM office_workstations w WHERE w.department_id = d.id AND w.agent_id IS NOT NULL)
-      ORDER BY d.sort, d.key`, [workspaceId]);
-  return rows.filter((d) => systemKeys.has(d.key) && !keepKeys.has(d.key) && !customized.has(d.key));
+const REMOVABLE_SQL = `
+  d.key <> 'executive'
+  AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.department_id = d.id)
+  AND NOT EXISTS (SELECT 1 FROM office_workstations w WHERE w.department_id = d.id AND w.agent_id IS NOT NULL)
+  -- customer-created or customer-changed departments are never removable (uncertain provenance is preserved)
+  AND NOT EXISTS (SELECT 1 FROM audit_logs l WHERE l.workspace_id = d.workspace_id AND l.target_id = d.key
+                    AND ((l.action = 'department.updated' AND COALESCE(l.metadata->>'source', 'user') <> 'blueprint')
+                      OR (l.action = 'department.created' AND COALESCE(l.metadata->>'source', 'user') <> 'blueprint')))
+  -- system-created: a seed department, or one an approved blueprint created
+  AND (d.key = ANY($2::text[]) OR EXISTS (SELECT 1 FROM audit_logs l WHERE l.workspace_id = d.workspace_id AND l.target_id = d.key
+                    AND l.action = 'department.created' AND l.metadata->>'source' = 'blueprint'))`;
+
+async function removableDepartments(workspaceId: string, keepKeys: Set<string>): Promise<Array<{ id: string; key: string; name: string }>> {
+  const rows = await query<{ id: string; key: string; name: string }>(
+    `SELECT d.id, d.key, d.name FROM departments d WHERE d.workspace_id=$1 AND ${REMOVABLE_SQL} ORDER BY d.sort, d.key`,
+    [workspaceId, SEED_DEPARTMENTS.map((d) => d.key)]);
+  return rows.filter((d) => !keepKeys.has(d.key));
+}
+
+/** Deletes the exact reviewed department (same id and key) only if it is still removable; true only if deleted. */
+export async function removeDepartmentIfStillSafe(workspaceId: string, d: { id: string; key: string }): Promise<boolean> {
+  return transaction(async (c) => {
+    const locked = await queryOne<{ id: string }>(
+      `SELECT d.id FROM departments d WHERE d.workspace_id=$1 AND d.id=$3 AND d.key=$4 AND ${REMOVABLE_SQL} FOR UPDATE`,
+      [workspaceId, SEED_DEPARTMENTS.map((x) => x.key), d.id, d.key], c);
+    if (!locked) return false; // identity, provenance or dependencies changed: keep it
+    await query("DELETE FROM office_workstations WHERE department_id=$1 AND agent_id IS NULL", [d.id], c);
+    const del = await c.query("DELETE FROM departments WHERE id=$1 AND workspace_id=$2", [d.id, workspaceId]);
+    return del.rowCount === 1;
+  });
 }
 
 /** Active agents a new blueprint may deactivate: starter agents and agents generated by earlier blueprints. */
@@ -420,17 +448,12 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   }
   await save();
 
-  // QA-23: remove only departments that were in the approved change set AND are still removable now.
-  const approvedRemovals = new Set((report.approvedRemovals ?? []).map((d) => d.key));
-  for (const d of await removableDepartments(workspaceId, new Set(bp.departments.map((x) => x.key)))) {
-    if (!approvedRemovals.has(d.key)) continue;
-    await transaction(async (c) => {
-      const dep = await queryOne<{ id: string }>("SELECT id FROM departments WHERE workspace_id=$1 AND key=$2 FOR UPDATE", [workspaceId, d.key], c);
-      if (!dep || await queryOne("SELECT 1 FROM agents WHERE department_id=$1", [dep.id], c)) return; // a dependency appeared: keep it
-      await query("DELETE FROM office_workstations WHERE department_id=$1 AND agent_id IS NULL", [dep.id], c);
-      await query("DELETE FROM departments WHERE id=$1", [dep.id], c);
-    });
-    await audit({ workspaceId, userId, actorType: "user", action: "department.removed", targetType: "department", targetId: d.key, metadata: { source: "blueprint" } });
+  // QA-23: remove only departments that were in the approved change set (same id and key) AND are still removable
+  // inside the deleting transaction. Report and audit only what was actually deleted.
+  for (const d of report.approvedRemovals ?? []) {
+    if (bp.departments.some((x) => x.key === d.key)) continue;
+    if (!d.id || !(await removeDepartmentIfStillSafe(workspaceId, { id: d.id, key: d.key }))) continue;
+    await audit({ workspaceId, userId, actorType: "user", action: "department.removed", targetType: "department", targetId: d.key, metadata: { source: "blueprint", id: d.id } });
     if (!report.departmentsRemoved.includes(d.key)) report.departmentsRemoved.push(d.key);
   }
   await save();
