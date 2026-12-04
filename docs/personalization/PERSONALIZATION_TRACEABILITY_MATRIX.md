@@ -18,7 +18,7 @@
 | §6.3 Individual users without a company | — | — | — | **Blocked:** D-P2 (D4 deferred in COP) |
 | §6.3 Optional email | — | — | — | **Blocked:** D-P2 |
 | §6.3 Only relevant agents and departments; reasons shown | `generateBlueprint` (existing) | unit test + E2E | Runs #6, #10 | **Partial:** the proposal is relevant (verified), but **seeded generic departments and agents remain** (G-2, G-3; D-P1) |
-| §7 COP Phase 1 (1.1–1.5) | — | Appendix A tests | — | **Blocked:** D2, D2a, D10, D21, D22, D26, D28 for 1.1; environment blockers for release |
+| §7 COP Phase 1 (1.1–1.5) | — | Appendix A tests | — | **Blocked:** D2, D2a, D10, D17, D21, D22, D26, D28 for 1.1; environment blockers for release |
 | §9 Downstream audit | `PERSONALIZATION_FULL_AUDIT.md` | — | read-only inspection | **Verified complete** (audit); consumers **missing** |
 | §9 BD and tender assumptions | Audit §3 | — | — | Onboarding fixed; seeding and templates **open** (G-2, G-5) |
 | §11 14-scenario acceptance matrix | — | — | — | **Partial:** HR, Other and consulting only; the rest need D-P2 |

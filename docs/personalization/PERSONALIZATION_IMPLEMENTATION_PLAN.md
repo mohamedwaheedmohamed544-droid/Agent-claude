@@ -11,7 +11,7 @@ All work is in the hosted checkout. Branches are pushed for review with the owne
 | 0.0b | Safe test infrastructure | Reset guard, provisioning, entry points | Authorized (handover §7.3) | **Done** (`d72dd2e`). Guard tests and the full suite pass. |
 | ONB-1 | Onboarding relevance + internal-HR capability | `recommend.ts`, `company-form.tsx`, `schema.ts`, `catalog.ts`, i18n, tests | Authorized (handover §6, §10.3) | **Done.** See the test report. |
 | 0.11 | Migration guard, both entry points | Appendix A §6.5 | D32 (C) approved; **exact mechanism scope** needs approval; production fingerprint DP13 unavailable here | Waiting for approval |
-| 1.1 | COP pure model | Appendix A §1–§5 | D2, D2a, D10, D21, D22, D26, D28 | **Blocked** (owner decisions) |
+| 1.1 | COP pure model | Appendix A §1–§5 | D2, D2a, D10, D17, D21, D22, D26, D28 | **Blocked** (owner decisions) |
 | 1.2 → 1.5 | COP storage, refresh, queue, hooks, Facts | Appendix A | 1.1, plus BLK-8, 9, 13, 15, 16 for release | Blocked |
 | P-1 | Starter workforce and department cleanup | `agents/registry.ts`, `onboarding/store.ts` | **D-P1** | Waiting for decision |
 | P-2 | Context questions (workspace type, teams, industries, optional email) | `schema.ts`, the forms, i18n, tests | **D-P2**; align with COP D8 | Waiting for decision |

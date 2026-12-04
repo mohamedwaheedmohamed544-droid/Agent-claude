@@ -19,7 +19,7 @@
 | G-7 | A company email choice is required at sign-up ("No company email" is offered) | S3 | Step 3 | Optional or progressive | `QuickAnswersSchema.email` | **Fixed (ONB-2):** email optional |
 | G-8 | Individuals must enter a company name | S2 | Step 2 | A personal workspace path | `QuickAnswersSchema.companyName` | **Fixed (ONB-2):** individuals onboard without a company and get no departments (COP D4 stays deferred) |
 | G-9 | Test resets trusted a "test" substring in the database name | Safety | — | Guarded resets | `tests/db-reset-guard.ts` | **Fixed** (PR-0.0b) |
-| G-10 | COP Phase 1 is not implemented | Foundation | — | V7.5 work packages in order | — | **Blocked:** PR-1.1 needs D2, D2a, D10, D21, D22, D26, D28; PR-0.11 needs scope approval (handover §7.3) |
+| G-10 | COP Phase 1 is not implemented | Foundation | — | V7.5 work packages in order | — | **Blocked:** PR-1.1 needs D2, D2a, D10, D17, D21, D22, D26, D28; PR-0.11 needs scope approval (handover §7.3) |
 
 ## Owner decisions (superseded)
 

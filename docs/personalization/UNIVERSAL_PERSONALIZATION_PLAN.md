@@ -55,11 +55,23 @@
 |---|---|---|
 | QA-19 | The second generation pass rewrote a customized agent's relationships | **Fixed:** customized agents are skipped in the relationship pass |
 | QA-20 | Department reuse overwrote customer renames | **Fixed:** departments with a non-blueprint `department.updated` audit entry are never renamed |
-| QA-21 | Approval not bound to the reviewed change set | **Fixed:** `impactHash` covers the change set, every agent's version and lifecycle, and every department's name and colour. The API requires it; a stale hash is refused (409 `workforce_changed`). Concurrency: exactly one of several simultaneous approvals applies; a retry applies nothing twice. Residual: a change between the hash check and the claim is caught by the apply step's own customization re-check. |
+| QA-21 | Approval not bound to the reviewed change set | **Fixed:** `impactHash` covers the change set, every agent's version and lifecycle, and every department's name and colour. The API requires it; a stale hash is refused (409 `workforce_changed`). Concurrency: exactly one of several simultaneous approvals applies; a retry applies nothing twice. The residual window between the hash check and the mutation is closed in §0d (workforce lock). |
 | QA-22 | Change notes are editable | **Fixed:** a server-written `provenance.source` on every agent version (user, blueprint, seed, starter) that clients cannot set or forge. Versions without provenance are conservatively treated as customized. Notes are no longer used. |
 | QA-23 | Cleanup of unused system departments | **Done:** listed in the change set only when system-created (seed or blueprint), not customized, not Executive, and without any agent row (including tombstones) or occupied desk. Removed on approval only if listed in the verified change set and still removable inside the deleting transaction. Audited. |
 | QA-24 | Needs not covered by any capability | **Done:** custom-only requirements are valid, invent no capability or agent, appear in the proposal as a review item, and are flagged (not copied) in the audit log for follow-up |
-| QA-9/10 | COP authority; one decision package | `COP_DECISION_PACKAGE.md` (verbatim definitions, PR-0.11 mechanism). `CTX1_CONTEXT_CONTRACTS.md` defines the contracts as COP registry extensions: no competing context path, and RT-1 to RT-3 wait for COP PR-1.1 |
+| QA-9/10 | COP authority; one decision package | `COP_DECISION_PACKAGE.md` (verbatim definitions, PR-0.11 mechanism). Superseded by §0d: CTX-1 adds no COP field, and runtime waits for the full prerequisite chain, not PR-1.1 alone |
+
+## 0d. Fourth QA review (commit `7b15fe8`): findings and disposition
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | Gap between `impactHash` validation and workforce mutation | **Fixed:** every workforce mutation (agent create, update, lifecycle, delete, duplicate; department create, update, delete; starter team; blueprint approval) runs under one per-workspace lock (`src/lib/agents/workforce-lock.ts`, a PostgreSQL advisory lock, re-entrant within one approval). Approval holds it from the hash check to the last write, so a customer edit either lands before (hash refused, 409) or after (applied on top). Tested with concurrent edits during approval (`tests/qa4-concurrency.test.ts`). |
+| 2 | Department deletion reported and audited even when skipped | **Fixed:** removal is bound to the reviewed department's id **and** key, re-validated with the full predicate under `FOR UPDATE` (system origin, no customer edits, no agents or tombstones, no occupied desk). `department.removed` is audited and reported only when the row was actually deleted. Customer-created or uncertain departments are never removable. |
+| 3 | Scheduled and background runs inherited owner privileges | **Revised (spec):** explicit `created_by` principal, re-validated each run, capped to `member`, no owner fallback (§9.3, `CTX1_CONTEXT_CONTRACTS.md` §4.2) |
+| 4 | C-OPS, C-USER, C-RT not reconciled with COP V7.5 | **Revised (spec):** every proposed field mapped to its exact COP path and class; non-COP fields (`activeCapabilities`, custom requirements, profession) **not** added to the public contract (`CTX1_CONTEXT_CONTRACTS.md` §2). New decisions CTX-D1 to CTX-D3. |
+| 5, 6 | P1-D17 missing; package not reconciled with the source | **Fixed:** `COP_DECISION_PACKAGE.md` is generated from verbatim source copies (`sources/`) by `scripts/cop-decisions.ts`; `tests/cop-decision-package.test.ts` checks it. PR-1.1 set: D2, D2a, D10, **D17**, D21, D22, D26, D28. |
+| 7 | Runtime dependency order unclear | **Clarified:** `CTX1_CONTEXT_CONTRACTS.md` §5: PR-1.1, PR-0.11, PR-1.2 → 1.5 with their decisions, BLK evidence, CTX-D1 and the spec approval, then RT-1 → RT-3 |
+| 9 | Prepare PR-1.1 and PR-0.11 | **Prepared, not started:** `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md` |
 
 ## 1. Direction correction
 
@@ -265,8 +277,8 @@ The principle: **personalization may narrow or reorder; it never broadens.** Con
 |---|---|---|---|---|
 | **User request** (chat, dashboard, workflow run started by a person) | The signed-in member, with their effective kind (viewer, member, ws_admin, ws_owner, org_admin) | COP classes in R(kind) (`CLASS_POLICY`); C-OPS fields their role can see in the UI; their own C-USER | At request start (session, as today) and again inside any write transaction (COP L3 semantics) | Another user's preferences; classes outside R(kind) |
 | **Agent execution** (a step run by an agent for a request) | The **intersection** of the requesting member's authorization and the agent's clearance (data classification, tools, risk level) | The block resolved for the requester, minus fields above the agent's clearance; skills limited by NSIP governance and the agent's tools | Per step, before resolving context | Raising the agent's tools, risk or data clearance; context from another workspace |
-| **Scheduled or background task** (schedules, workflow triggers, webhooks, cron) | The **owner of the schedule or trigger** as a principal, re-validated at run time (still a member, current role); webhooks run as the workflow's publisher | As for a user request with that principal. If the principal is no longer authorized, the run uses **no personal context** and runs only what the workflow's approvals allow (existing behaviour) | At every run start | Running with the authorization the creator had when they created it |
-| **System jobs** (COP refresh, drift sweep, reconcile) | System | Only what COP §4 needs to build the profile; nothing goes to a model | — | Sending COP data to prompts (Phase 1 rule) |
+| **Scheduled or background task** (schedules, workflow triggers, webhooks) | The person who **explicitly authorized** the run (its `created_by`), re-validated with `getMembership()` at every run. **Never the workspace owner by default, never inherited** (revised after the fourth QA review; `CTX1_CONTEXT_CONTRACTS.md` §4.2) | `min(current kind, member)`, capped by the agent's clearance: classes A and B at most. Principal no longer a member → no context; the schedule is paused (existing `startRun` behaviour). No fallback to an owner or admin | At every run start | Owner privileges; widening after the creator is promoted; changing principal without that person's explicit re-authorization |
+| **System jobs** (cron housekeeping, COP refresh, drift sweep, reconcile) | System | Only what COP §4 needs to build the profile; nothing goes to a model | — | Sending COP data to prompts (Phase 1 rule) |
 
 Tests to add with RT-1: one per row × kind (allowed and denied), plus revocation between schedule creation and run, plus an agent clearance lower than the requester's.
 - **Never** the full profile; never across tenants (workspace id in every key and query); a missing context gives neutral behaviour.
@@ -287,7 +299,7 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
   - tests.
 - **Owner overlay applied:** D6 Deny, D16, D24 (C), D32 (C), D33, D34, D35 approved.
 - **Gates still open:**
-  - PR-1.1: D2, D2a, D10, D21, D22, D26, D28;
+  - PR-1.1: D2, D2a, D10, D17, D21, D22, D26, D28;
   - PR-0.11: the mechanism scope and the production fingerprint;
   - release: BLK-8, 9, 10, 13, 14, 15, 16.
 
@@ -372,9 +384,9 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 1. **WF-1:** workforce configuration (D-P1 approved). Removes the generic starter team. This is the largest remaining source of irrelevant agents and departments. The E2E suites that assume eight starter agents (office, agents, ui) are updated in the same package.
 2. **ONB-2:** onboarding context (D-P2 approved). Workspace type, teams and objectives reach the resolver from sign-up and the full questionnaire (UP-8), with individuals onboarding without a company.
 3. **UP-4:** change proposals when context changes, preserving customizations.
-4. **COP foundation:** as soon as D2, D2a, D10, D21, D22, D26 and D28 are approved: PR-0.11 (mechanism scope), then PR-1.1 → 1.5. No migration-bearing branch is pushed before BLK-16 / BLK-13 evidence.
-5. **CTX-1 contracts:** C-OPS, C-USER, C-RT (D-C1 principle approved; specification reviewed by QA).
-6. **RT-1 to RT-3:** runtime consumers, after **D-R1**.
+4. **COP foundation:** as soon as D2, D2a, D10, D17, D21, D22, D26 and D28 are approved: PR-0.11 (mechanism scope), then PR-1.1 → 1.5. No migration-bearing branch is pushed before BLK-16 / BLK-13 evidence.
+5. **CTX-1 contracts:** C-OPS, C-USER, C-RT (D-C1 principle approved; revision 2 reconciled with COP V7.5, submitted for review).
+6. **RT-1 to RT-3:** runtime consumers (D-R1), only after the full prerequisite chain in `CTX1_CONTEXT_CONTRACTS.md` §5, including CTX-D1. PR-1.1 alone is not enough.
 
 ## 17. Acceptance criteria (complete personalization)
 

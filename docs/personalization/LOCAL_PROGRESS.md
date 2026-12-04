@@ -12,12 +12,14 @@
 | ONB-2 + UP-8 universal onboarding, one context | `personalization/onb-2-universal-onboarding` | `b16092c` | unit 1,309 · E2E 84 · scale 5 · self-test 23 |
 | UP-4 controlled workforce evolution | `personalization/up-4-workforce-evolution` | `ca55d9e` | unit 1,313 · E2E 84 · scale 5 · self-test 23 |
 | Third QA review fixes (QA-19 to QA-24) | `personalization/qa3-workforce-safety` | `2688213` | unit 1,322 · E2E 84 · scale 5 · self-test 23 |
+| Fourth QA review: workforce lock, atomic department removal, COP reconciliation | `personalization/qa4-cop-transition` | `b8bd3a1` | unit 1,340 · E2E 84 · scale 5 · self-test 23 |
 
 - **Decisions:** `DECISION_REGISTER.md`. Approved: D-P1, D-P2, D-C1 (principle; contracts subject to review), D-R1 (planner → runtime → NSIP), D-A1 (live interpretation off by default), D-I1.
 - **Blocked:**
-  - the COP foundation (D2, D2a, D10, D21, D22, D26, D28 for PR-1.1; PR-0.11 mechanism scope). Not treated as approved.
+  - the COP foundation (D2, D2a, D10, D17, D21, D22, D26, D28 for PR-1.1; PR-0.11 mechanism scope). Not treated as approved. Execution plans are ready: `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md`.
+  - runtime personalization: the full chain in `CTX1_CONTEXT_CONTRACTS.md` §5, including the new CTX-D1 (COP data in prompts, Phase 2).
 - **Next, in order:**
-  1. CTX-1 specification is ready for review (`CTX1_CONTEXT_CONTRACTS.md`). Its implementation and RT-1 wait for COP PR-1.1 (decision package `COP_DECISION_PACKAGE.md`). No flag stands in for that.
+  1. Owner decisions on the PR-1.1 set and the PR-0.11 mechanism; then PR-1.1 (pure code, no migration). CTX-1 revision 2 is ready for review. RT-1 waits for the whole prerequisite chain, not PR-1.1 alone. No flag stands in for that.
   2. RT-1 after PR-1.1;
   3. RT-2, RT-3;
   4. UX and 3D office;

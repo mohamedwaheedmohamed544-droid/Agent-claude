@@ -36,6 +36,9 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 |---|---|---|---|
 | **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
+| **CTX-D1** | May COP data (classes A and B only) enter AI prompts in Phase 2? (handover §7.2: auditing consumers is not approval to inject) | (a) yes, after the prerequisites in `CTX1_CONTEXT_CONTRACTS.md` §5; (b) not yet | RT-1 to RT-3 |
+| **CTX-D2** | Make `activeCapabilities`, custom requirements or profession COP fields? | (a) no, keep outside COP; (b) versioned COP extension with a schema bump | Nothing now |
+| **CTX-D3** | Principal for unattended runs | (a) explicit creator, capped to `member`, re-validated, no fallback; (b) amend | RT-1 to RT-3 |
 | **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
@@ -49,7 +52,7 @@ The full package, with the **verbatim** definitions, recommendations, implicatio
 | Deferred | D4 |
 | Scope approval | PR-0.11: the exact runner and build-wrapper mechanism (D32 C is approved; the mechanism is not) |
 
-The first COP package (PR-1.1) needs D2, D2a, D10, D21, D22, D26 and D28.
+The first COP package (PR-1.1) needs D2, D2a, D10, D17, D21, D22, D26 and D28. This set is derived from the source and checked by `tests/cop-decision-package.test.ts`. Execution plans: `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md` (neither started).
 
 ## D. Environment evidence (not decisions; needs production-side evidence)
 

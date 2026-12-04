@@ -38,7 +38,7 @@ Sign-up inputs (industry, size, language, help areas, email)
 The handover §7.1 overlay approves D6 (Deny), D16, D24 (C), D32 (C), D33 (conditional), D34 and D35. Other decisions remain open (§7.1).
 
 - **No COP data reaches prompts in Phase 1.** `workspaceContext` stays `unspecified` until confirmed through Facts.
-- **Gates for the first work package (PR-1.1):** D2, D2a and D10, plus the 1.1 rules D21, D22, D26 and D28.
+- **Gates for the first work package (PR-1.1):** D2, D2a and D10, plus the 1.1 rules D17, D21, D22, D26 and D28.
 - **Gate for PR-0.11:** scope approval of the exact runner and provenance mechanism (Appendix A §12).
 
 ## 5. Context consumers (proposed; not implemented, not approved)
