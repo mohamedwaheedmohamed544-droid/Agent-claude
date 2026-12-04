@@ -9,6 +9,7 @@ test.describe("Security hardening", () => {
     const ctx = await pwRequest.newContext({ baseURL });
     const email = `e2e-${randomUUID().slice(0, 8)}@example.com`;
     const res = await ctx.post("/api/auth/signup", { data: { name: "Escalation Attempt", email, password: PASSWORD, is_platform_admin: true, isPlatformAdmin: true, role: "owner" } });
+    await ctx.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     if (res.status() === 200) {
       const me = await (await ctx.get("/api/auth/me")).json();
       expect(me.user.isPlatformAdmin).toBeUndefined();

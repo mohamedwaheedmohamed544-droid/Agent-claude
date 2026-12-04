@@ -9,6 +9,7 @@ import { PASSWORD, waitForTask } from "./helpers";
 
 async function signup(page: Page, name: string) {
   const r = await page.request.post("/api/auth/signup", { data: { name, email: `wf-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status()).toBe(200);
 }
 

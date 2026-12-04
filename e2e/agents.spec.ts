@@ -37,6 +37,7 @@ test.describe("Agent Management → live office (admin flow)", () => {
     await ctx.addInitScript(() => { try { localStorage.setItem("nexus-office-quality", "low"); } catch { /* ignore */ } });
     page = await ctx.newPage();
     const r = await page.request.post("/api/auth/signup", { data: { name: "Workforce Admin", email: `wf-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+    await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     expect(r.status()).toBe(200);
     office = await ctx.newPage();
     await office.goto("/office");

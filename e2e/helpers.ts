@@ -3,11 +3,17 @@ import { randomUUID } from "node:crypto";
 
 export const PASSWORD = "Nexus-e2e-pass-2026";
 
-export async function signup(request: APIRequestContext, name = "E2E User") {
+/**
+ * Signs up through the API. Since WF-1 a new workspace starts with the orchestrator only; most specs exercise the
+ * general-purpose starter team, so the fixture makes that explicit choice unless `starter: false`.
+ */
+export async function signup(request: APIRequestContext, name = "E2E User", opts: { starter?: boolean } = {}) {
   const email = `e2e-${randomUUID().slice(0, 8)}@example.com`;
   const res = await request.post("/api/auth/signup", { data: { name, email, password: PASSWORD } });
   expect(res.status(), await res.text()).toBe(200);
-  return { email, ...(await res.json()) as { user: { id: string }; workspaceId: string } };
+  const body = await res.json() as { user: { id: string }; workspaceId: string };
+  if (opts.starter !== false) expect((await request.post("/api/workforce/starter")).status()).toBe(200);
+  return { email, ...body };
 }
 
 export async function waitForTask(request: APIRequestContext, taskId: string, until: string[], timeoutMs = 45_000) {

@@ -74,11 +74,15 @@ export function capabilitiesForRoles(roles: Iterable<string>): string[] {
 }
 
 export async function activeCapabilities(workspaceId: string): Promise<ActiveCapabilities> {
-  const agents = await query<{ slug: string; name: string; name_ar: string; seeded: boolean; template_key: string | null; workforce: AgentFacts["declared"]; v: string }>(
+  // Every non-deleted agent counts towards the revision (so deactivating back to an earlier state still changes it);
+  // only active, non-orchestrator agents count towards capabilities.
+  const all = await query<{ slug: string; name: string; name_ar: string; seeded: boolean; template_key: string | null; workforce: AgentFacts["declared"]; active: boolean; v: string }>(
     `SELECT a.slug, a.name, a.name_ar, (a.created_by IS NULL) AS seeded, a.template_key, v.config->'workforce' AS workforce,
-            a.slug || ':' || COALESCE(a.current_version_id::text, '') || ':' || a.updated_at::text AS v
+            (a.lifecycle='active' AND NOT a.is_orchestrator) AS active,
+            a.slug || ':' || a.lifecycle || ':' || COALESCE(a.current_version_id::text, '') || ':' || a.updated_at::text AS v
        FROM agents a LEFT JOIN agent_versions v ON v.id = a.current_version_id
-      WHERE a.workspace_id=$1 AND a.deleted_at IS NULL AND a.lifecycle='active' AND NOT a.is_orchestrator ORDER BY a.slug`, [workspaceId]);
+      WHERE a.workspace_id=$1 AND a.deleted_at IS NULL ORDER BY a.slug`, [workspaceId]);
+  const agents = all.filter((a) => a.active);
   const bps = await query<{ id: string; version: number; status: string; updated_at: string; mapping: Array<{ slug: string; roleKey: string }> | null }>(
     `SELECT b.id, b.version, b.status, b.updated_at::text AS updated_at,
             (SELECT jsonb_agg(jsonb_build_object('slug', r->>'slug', 'roleKey', a->>'roleKey'))
@@ -93,7 +97,7 @@ export async function activeCapabilities(workspaceId: string): Promise<ActiveCap
     return { slug: a.slug, name: a.name, nameAr: a.name_ar, ...r };
   });
   const revision = createHash("sha256")
-    .update([workspaceId, ...agents.map((a) => a.v), ...bps.map((b) => `${b.id}:${b.status}:${b.updated_at}`)].join("|"))
+    .update([workspaceId, ...all.map((a) => a.v), ...bps.map((b) => `${b.id}:${b.status}:${b.updated_at}`)].join("|"))
     .digest("hex").slice(0, 16);
   return { workspaceId, revision, capabilities: order(out.flatMap((a) => a.capabilities)), agents: out };
 }

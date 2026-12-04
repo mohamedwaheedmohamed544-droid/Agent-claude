@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { PASSWORD } from "./helpers";
+import { PASSWORD, inviteAndAccept } from "./helpers";
 
 /**
  * Handover §6 defect: after choosing HR, the capability step showed the whole generic list, sales and tenders first.
@@ -140,4 +140,32 @@ test("mobile width: the step fits without horizontal scrolling and the toggle wo
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   if (process.env.QA_SCREENSHOTS) await page.screenshot({ path: `${process.env.QA_SCREENSHOTS}/onboarding-hr-mobile.png`, fullPage: true });
+});
+
+test("WF-1: a new workspace has only the orchestrator; the admin explicitly chooses how the team is built", async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  const email = `wf1-${randomUUID().slice(0, 8)}@example.com`;
+  const signed = await page.request.post("/api/auth/signup", { data: { name: "Team Owner", email, password: PASSWORD } });
+  expect(signed.status()).toBe(200);
+  const ownerWs = (await signed.json()).workspaceId as string;
+  const agents = async () => ((await (await page.request.get("/api/agents?lifecycle=active")).json()).agents as Array<{ slug: string }>).map((a) => a.slug);
+  expect(await agents()).toEqual(["orchestrator"]);
+  await page.goto("/");
+  const choice = page.locator("[data-team-choice]");
+  await expect(choice).toBeVisible({ timeout: 20_000 });
+  await expect(choice.getByRole("link", { name: "Set up from my company profile" })).toHaveAttribute("href", "/onboarding");
+
+  // Members cannot make this choice for the workspace (explicitly targeting the owner's workspace).
+  const memberCtx = await browser.newContext({ baseURL: `http://localhost:${process.env.E2E_PORT ?? 3100}` });
+  const member = memberCtx.request;
+  const memberEmail = `m-${randomUUID().slice(0, 8)}@example.com`;
+  expect((await member.post("/api/auth/signup", { data: { name: "Member", email: memberEmail, password: PASSWORD } })).status()).toBe(200);
+  await inviteAndAccept(page.request, member, memberEmail, "member");
+  expect((await member.post("/api/workforce/starter", { headers: { "x-nexus-workspace": ownerWs } })).status()).toBe(403);
+  await memberCtx.close();
+  expect(await agents()).toEqual(["orchestrator"]); // unchanged
+
+  await choice.getByRole("button", { name: "Start with a general-purpose team" }).click();
+  await expect(choice).toHaveCount(0, { timeout: 20_000 });
+  expect((await agents()).length).toBeGreaterThan(1);
 });

@@ -21,6 +21,8 @@ async function signupViaUi(page: Page) {
   await page.getByRole("button", { name: "Create account & propose my team" }).click();
   // New accounts land on their workforce proposal; these tests exercise the rest of the app.
   await page.waitForURL((u) => u.pathname === "/onboarding");
+  // WF-1: these tests exercise the general-purpose team, chosen explicitly instead of approving the proposal.
+  expect((await page.request.post("/api/workforce/starter")).status()).toBe(200);
   await page.goto("/");
   return email;
 }

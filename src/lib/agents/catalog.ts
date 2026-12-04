@@ -111,7 +111,8 @@ export function defaultConfig(partial: Partial<AgentDefinitionInput> & Pick<Agen
       ...(partial.relationships ?? {}),
     },
     office: {
-      departmentKey: "research", workstationId: null, avatarPreset: preset.key, appearance: preset.appearance,
+      // "executive" is the one department every workspace has (WF-1: no specialist departments before approval).
+      departmentKey: "executive", workstationId: null, avatarPreset: preset.key, appearance: preset.appearance,
       defaultAnimation: "idle", preferredMeetingRoom: null, visible: true,
       ...(partial.office ?? {}),
     },

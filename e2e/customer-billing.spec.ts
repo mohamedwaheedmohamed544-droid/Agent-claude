@@ -20,6 +20,7 @@ async function customer(browser: Browser, opts: { mobile?: boolean } = {}) {
   page.on("pageerror", (e) => { throw e; });
   const email = `cb-${randomUUID().slice(0, 8)}@example.com`;
   const r = await page.request.post("/api/auth/signup", { data: { name: `Rania ${suffix}`, email, password: PASSWORD } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status(), await r.text()).toBe(200);
   const body = await r.json();
   return { ctx, page, email, userId: body.user.id as string, workspaceId: body.workspaceId as string };

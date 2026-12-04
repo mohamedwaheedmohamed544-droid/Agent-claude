@@ -14,6 +14,7 @@ async function customer(browser: Browser) {
   const page = await ctx.newPage();
   const email = `e2e-${randomUUID().slice(0, 8)}@example.com`;
   const r = await page.request.post("/api/auth/signup", { data: { name: `Customer ${randomUUID().slice(0, 6)}`, email, password: PASSWORD } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status(), await r.text()).toBe(200);
   const body = await r.json();
   const c = { ctx, page, email, userId: body.user.id as string, workspaceId: body.workspaceId as string };
@@ -38,6 +39,7 @@ test("a customer account gives no access to the panel, and the two sign-ins are 
   await resetPanel();
   const email = `e2e-${randomUUID().slice(0, 8)}@example.com`;
   expect((await page.request.post("/api/auth/signup", { data: { name: "Curious customer", email, password: PASSWORD } })).status()).toBe(200);
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect((await page.goto("/admin"))!.status()).toBe(404); // the old address is gone
   await page.goto("/admin-panel/customers");
   await expect(page).toHaveURL(`${ADMIN}/admin-panel/login`); // a customer session is not a panel session

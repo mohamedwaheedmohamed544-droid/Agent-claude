@@ -115,7 +115,7 @@ describe("workflow template order", () => {
 
 describe("end to end in the database: answers → approved workforce → capabilities → prompts", () => {
   it("an HR-only workforce yields HR capabilities, HR and neutral prompts, and no tender-first templates; workspaces stay isolated", async () => {
-    const hr = await makeUser("Caps HR");
+    const hr = await makeUser("Caps HR", { starter: false });
     await saveQuickAnswers({ workspaceId: hr.workspaceId, userId: hr.userId, role: "owner", data: quickAnswers({ industry: "agency", help: ["people_ops"], email: "none" }) });
     const v1 = await createProposal({ workspaceId: hr.workspaceId, userId: hr.userId, role: "owner" });
     await approveAndGenerate({ workspaceId: hr.workspaceId, userId: hr.userId, role: "owner", id: v1.id, hash: v1.hash });
@@ -128,7 +128,7 @@ describe("end to end in the database: answers → approved workforce → capabil
     expect(listTemplates(caps.capabilities)[0].key).not.toBe("tender_response");
 
     // A second workspace's workforce never leaks into the first.
-    const other = await makeUser("Caps Other");
+    const other = await makeUser("Caps Other", { starter: false });
     await saveQuickAnswers({ workspaceId: other.workspaceId, userId: other.userId, role: "owner", data: quickAnswers({ industry: "consulting", help: ["proposals"], email: "none" }) });
     const v2 = await createProposal({ workspaceId: other.workspaceId, userId: other.userId, role: "owner" });
     await approveAndGenerate({ workspaceId: other.workspaceId, userId: other.userId, role: "owner", id: v2.id, hash: v2.hash });
@@ -137,7 +137,7 @@ describe("end to end in the database: answers → approved workforce → capabil
   });
 
   it("reading capabilities does not seed or change a workspace", async () => {
-    const u = await makeUser("Caps Fresh");
+    const u = await makeUser("Caps Fresh", { starter: false });
     const a = await activeCapabilities(u.workspaceId);
     expect(a).toMatchObject({ workspaceId: u.workspaceId, capabilities: [], agents: [] });
     expect(await activeCapabilities(u.workspaceId)).toEqual(a);
@@ -146,7 +146,7 @@ describe("end to end in the database: answers → approved workforce → capabil
 
 describe("regressions for review QA-13 / QA-14 / QA-16 (database)", () => {
   async function approved(name: string, help: string[]) {
-    const u = await makeUser(name);
+    const u = await makeUser(name, { starter: false });
     await saveQuickAnswers({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", data: quickAnswers({ industry: "agency", help, email: "none" }) });
     const v = await createProposal({ workspaceId: u.workspaceId, userId: u.userId, role: "owner" });
     await approveAndGenerate({ workspaceId: u.workspaceId, userId: u.userId, role: "owner", id: v.id, hash: v.hash });
@@ -182,7 +182,7 @@ describe("regressions for review QA-13 / QA-14 / QA-16 (database)", () => {
   });
 
   it("manual and imported agents take part through validated metadata; invalid metadata is rejected", async () => {
-    const u = await makeUser("Caps Manual");
+    const u = await makeUser("Caps Manual", { starter: false });
     const manual = await createAgent(u.workspaceId, u.userId, { ...defaultConfig({ nameAr: "مالي", nameEn: "Ledger Helper" }), workforce: { role: null, capabilities: ["finance"] } });
     const imported = await createAgent(u.workspaceId, u.userId, defaultConfig({ nameAr: "دعم", nameEn: "Help Desk" }), { templateKey: "customer_support_specialist" });
     const plain = await createAgent(u.workspaceId, u.userId, defaultConfig({ nameAr: "عام", nameEn: "General Helper" }));
@@ -207,7 +207,7 @@ describe("regressions for review QA-13 / QA-14 / QA-16 (database)", () => {
   });
 
   it("refresh contract: the revision changes on create, edit, deactivation and approval, and differs per workspace", async () => {
-    const u = await makeUser("Caps Revision");
+    const u = await makeUser("Caps Revision", { starter: false });
     const r0 = (await activeCapabilities(u.workspaceId)).revision;
     const ag = await createAgent(u.workspaceId, u.userId, { ...defaultConfig({ nameAr: "م", nameEn: "Rev Agent" }), workforce: { role: null, capabilities: ["finance"] } });
     const r1 = (await activeCapabilities(u.workspaceId)).revision;
@@ -217,7 +217,7 @@ describe("regressions for review QA-13 / QA-14 / QA-16 (database)", () => {
     const r3 = (await activeCapabilities(u.workspaceId)).revision;
     expect(new Set([r0, r1, r2, r3]).size).toBe(4);
     expect((await activeCapabilities(u.workspaceId)).revision).toBe(r3); // stable when nothing changes
-    const other = await makeUser("Caps Revision Other");
+    const other = await makeUser("Caps Revision Other", { starter: false });
     expect((await activeCapabilities(other.workspaceId)).revision).not.toBe(r0); // same (empty) workforce, different workspace
   });
 });
