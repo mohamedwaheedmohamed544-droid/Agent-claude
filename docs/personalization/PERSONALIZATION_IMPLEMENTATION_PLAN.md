@@ -1,6 +1,8 @@
 # Personalization — implementation plan (hosted workspace)
 
-All work is local to the hosted checkout. **Nothing is pushed or deployed** without explicit approval.
+> **Superseded** by `UNIVERSAL_PERSONALIZATION_PLAN.md` §16 and §16a (packages and priorities) and `DECISION_REGISTER.md` (decisions). Kept for history.
+
+All work is in the hosted checkout. Branches are pushed for review with the owner's approval (OWN-2); **nothing is merged or deployed**.
 
 | # | Work package | Scope | Gate | Status |
 |---|---|---|---|---|

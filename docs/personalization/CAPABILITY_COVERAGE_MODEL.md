@@ -1,5 +1,7 @@
 # Capability coverage model (review finding 2)
 
+**Update (second QA review, QA-18):** C-1 to C-4 are implemented. The registry has 16 capabilities; no role is unreachable and every demand signal is expressible (§3 is re-measured below).
+
 The registry is extended along **needs**, not industries. Industries remain one relevance hint among several (§5 of the plan). This document defines what "covered" means, measures the current registry against it (computed from code on 2026-12-04, commit after `ce013eb`), and lists the gaps to fill.
 
 ## 1. Coverage axes
@@ -26,29 +28,29 @@ The registry is extended along **needs**, not industries. Industries remain one 
 
 ## 3. Current measurement
 
-| Check | Result |
-|---|---|
-| Capabilities | 12 |
-| Functions with a default capability | 9 of 10. `recruitment` only by industry placement (`hiring` in a recruitment business). |
-| Applicable capabilities per workspace type | individual 10, team 12, organization 12 |
-| Objectives served | 7 of 7. Thin: `faster_delivery` (projects), `customer_experience` (support), `brand_awareness` (marketing) each have 1. |
-| Unreachable roles | `marketing_strategist`, `quality_reviewer` (reachable only through the full questionnaire) |
-| Demand signals no capability expresses | `task:document_review`, `task:data_entry`, `research:industry_news` |
+| Check | Before (UP-1) | Now (after C-1 to C-4) |
+|---|---|---|
+| Capabilities | 12 | **16** |
+| Functions with a default capability | 9 of 10 (`recruitment` only by placement) | 9 of 10 (unchanged; client recruitment is placed by industry) |
+| Applicable capabilities per workspace type | individual 10, team 12, organization 12 | individual 14, team 16, organization 16 |
+| Objectives served | 7 of 7; three had a single capability | 7 of 7; only `customer_experience` still has one (support) |
+| Unreachable roles | `marketing_strategist`, `quality_reviewer` | **none** (the test pins an empty list) |
+| Demand signals no capability expresses | `task:document_review`, `task:data_entry`, `research:industry_news` | **none** |
 
 ## 4. Gap backlog (need-based, in priority order)
 
-| # | Need (work pattern × function) | Proposed capability | Existing roles that can staff it | New role needed? |
+| # | Need (work pattern × function) | Capability | Existing roles that can staff it | New role needed? |
 |---|---|---|---|---|
-| C-1 | Review contracts and documents (review × any) | `document_review` | `quality_reviewer` | No (also closes the unreachable-role gap) |
-| C-2 | Strategy and positioning research (research × marketing) | `market_positioning` | `marketing_strategist` | No (closes the other unreachable role) |
-| C-3 | Data entry and spreadsheet upkeep (data × operations) | `data_upkeep` | `data_analyst` (`task:data_entry`) | No |
-| C-4 | Industry and regulatory watch (research × any) | `industry_watch` | `research_analyst` | No |
-| C-5 | Personal productivity for individuals (coordination × individual) | `personal_assistant` | `executive_assistant` | No |
+| C-1 | Review contracts and documents (review × any) | `document_review` | `quality_reviewer` | No — **Done**: `document_review` |
+| C-2 | Strategy and positioning research (research × marketing) | `market_positioning` | `marketing_strategist` | No — **Done**: `market_positioning` |
+| C-3 | Data entry and spreadsheet upkeep (data × operations) | `data_upkeep` | `data_analyst` (`task:data_entry`) | No — **Done**: `data_upkeep` |
+| C-4 | Industry and regulatory watch (research × any) | `industry_watch` | `research_analyst` | No — **Done**: `industry_watch` |
+| C-5 | Personal productivity for individuals (coordination × individual) | — | `executive_assistant` | **Dropped:** duplicates the existing `admin` capability, which already applies to individuals |
 | C-6 | Learning and training content (drafting × learning & development) | `training_content` | `content_writer` / `hr_coordinator` (partial) | Possibly a learning designer role |
 | C-7 | Procurement and supplier follow-up (follow-up × procurement) | `supplier_followup` | — | Yes |
 | C-8 | IT and engineering support (communication × IT) | `it_helpdesk` | `support_specialist` (partial) | Possibly |
 | C-9 | Compliance tracking (review × legal & compliance) | `compliance_tracking` | `quality_reviewer` (partial) | Possibly |
 
-- **C-1 to C-5 use only existing roles.** They are additive data, with no schema change. They change what proposals contain for customers who pick them, so they are proposed as package **UP-7**, a direct continuation of the approved registry work.
+- **C-1 to C-4 are done** (package UP-7, under the owner's directive §4 and QA-18). They use only existing roles, are additive data with no schema change, and pass the parameterized tests unchanged.
 - **C-6 to C-9 need new roles and therefore NSIP skill review.** They are proposed for owner prioritization.
 - Each new capability must pass the existing parameterized tests unchanged.

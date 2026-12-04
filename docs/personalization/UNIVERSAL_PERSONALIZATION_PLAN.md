@@ -34,6 +34,21 @@
 | 11 | No merge or deploy; no migration-bearing branch | No branch contains a migration. Branches are pushed for review only. | §19 |
 | 12 | Update the plan and traceability | This section, plus `UNIVERSAL_MODULE_TRACEABILITY.md` | — |
 
+## 0b. Second QA review (commit `e3780e1`): findings and disposition
+
+| # | Finding | Disposition |
+|---|---|---|
+| QA-13 | `activeCapabilities` mixed applied and superseded mappings | **Fixed.** Each agent resolves from exactly one source; the newest blueprint mapping per slug wins (never a union of history). Regression tests: repeated applications, role change, slug reuse. |
+| QA-14 | Manual, imported and customized agents | **Fixed.** New validated `workforce` metadata (`role` ∈ role catalogue, `capabilities` ∈ registry) on the agent version, set at blueprint approval and declarable for manual or imported agents. Order: declared > template > newest blueprint > seed > none. No migration (it lives in the version JSON). |
+| QA-15 | Provisioning could adopt existing databases | **Fixed.** Every database the script creates gets superuser-owned provenance; existing databases without it are refused and left untouched; unsafe roles and memberships are refused. The reset guard requires provenance of kind `disposable`. Self-test: 23 cases. |
+| QA-16 | Refresh after workforce changes and workspace switches | **Fixed.** Contract in §8.1, tested in the browser. |
+| QA-17 | CI completeness | **Done.** Actions pinned to verified commit SHAs, separate scale job, commit-named artifacts (JUnit, HTML report, screenshots, traces), failure summary, provisioning self-test. Still manual-only. |
+| QA-18 | Coverage expansion | **Done (C-1 to C-4)** with existing roles; no unreachable roles remain. See `CAPABILITY_COVERAGE_MODEL.md`. |
+| QA-7 | Outdated statements | Corrected in this plan, the test report, the gap analysis, the audit, the implementation plan and the progress file. |
+| QA-8 | One decision register | `DECISION_REGISTER.md`. D-P1, D-P2 and the D-C1 principle are recorded as **approved by the owner's directive** and are no longer asked. |
+| QA-9 | Priorities | §16a |
+| QA-10 | Continue independent work | Done above. Next: §16a. |
+
 ## 1. Direction correction
 
 - The HR defect was one symptom. The problem is that personalization was driven by **one dimension (industry)** plus **fixed defaults**:
@@ -63,11 +78,13 @@
 | **Capability Intelligence Registry + resolver (UP-1)** | **[Done], local commit** | `src/lib/capabilities/*`; `tests/capabilities-universal.test.ts` (3,136-context grid, 12 capabilities × 6 industries, 66 capability pairs) |
 | COP V7.5 | Design only, not implemented | Appendix A; gates in §10 |
 | Blueprint engine (`generateBlueprint`) | Existing; already role-by-trigger | Verified for every capability × industry by the universal test |
-| Starter workforce seeding | **Generic for every workspace** (gap G-2) | `agents/registry.ts` `seedWorkspace` |
+| Starter workforce seeding | **Generic for every workspace** (gap G-2). Change approved (D-P1); implementation package WF-1 is next. | `agents/registry.ts` `seedWorkspace` |
 | Unused departments after approval | **Stay, empty** (G-3, verified on the E2E database) | `onboarding/store.ts` |
 | Planner, runtime, NSIP | No customer context beyond memory | `planner.ts:126`, `runner.ts:139`, `discovery.ts` |
-| Suggested prompts (chat and dashboard) | **Fixed for everyone; 2 of 4 are business development** (G-11) | `components/chat/suggested-prompts.tsx:8-13` |
-| Workflow template library | Fixed order, tender first (G-5) | `workflows/templates.ts` |
+| Suggested prompts (chat and dashboard) | **[Done] UX-1:** from the workspace's active capabilities; refresh contract §8.1 | `capabilities/prompts.ts`, `suggested-prompts.tsx`, `/api/workspace/capabilities` |
+| Workflow template library | **[Done] UX-2:** relevant first, then general usefulness; none hidden | `workflows/store.ts` `listTemplates` |
+| Capability resolution of agents | **[Done]** one source per agent (declared > template > newest blueprint > seed) | `capabilities/workspace.ts` |
+| Test-database provisioning | **[Done]** positive provenance; self-test | `scripts/test-db/*` |
 
 ## 3. Universal customer context model
 
@@ -177,12 +194,23 @@ Each attribute has **one authoritative source** and a **provenance class**.
 
 | Surface | Plan |
 |---|---|
-| Suggested prompts (dashboard, chat) | **[Proposed] UX-1:** show only prompts whose agents are active in the workspace; add prompts per capability from the registry; neutral prompts when no workforce is approved. **No decision needed** for the filtering part (it uses the approved workforce). |
-| Workflow templates | **[Proposed] UX-2:** rank by the approved workforce's capabilities (registry `workflows`); never remove templates; tender only first when the proposals capability is active |
+| Suggested prompts (dashboard, chat) | **[Done] UX-1:** prompts whose capabilities the workspace's active agents provide, filled with neutral prompts; starter workspaces keep their previous four |
+| Workflow templates | **[Done] UX-2:** relevant templates first, then by general usefulness; none hidden |
 | Dashboard empty states, examples | UX-1/UX-2 data |
 | 3D office | Reflects departments and agents (existing). After D-P1 it shows only the approved structure; for individuals, an open-desk layout without department zones ([Proposed] UX-3) |
 | Notifications, reports, analytics | Unchanged content; filters default to the user's active agents and functions ([Proposed] UX-4) |
 | Language, RTL | Existing; all new strings bilingual (tested) |
+
+### 8.1 Refresh contract for capability-dependent UI (QA-16, [Done])
+
+| Event | How the UI learns about it | Evidence |
+|---|---|---|
+| Agent created, edited, (de)activated, archived, deleted; proposal approved; onboarding saved; workspace or organization changed (in this tab) | `api()` sends `nexus:workforce-changed` after every successful non-GET request to `/api/agents*`, `/api/onboarding*`, `/api/workspaces*`, `/api/organizations*` or `/api/agent-templates*`; the prompt hook reloads | E2E: deactivating the HR agent removes the HR prompt without a page reload |
+| The same changes made in another tab or by another person | Reload on window focus, plus every 2 minutes | E2E: reactivation restored on focus |
+| Workspace switch | The request is keyed by workspace (`?ws=`); the server refuses with 409 if the session resolves to another workspace; the client drops responses for another workspace | E2E: 409 for the old workspace; the second workspace never shows the first's prompts; switching back restores them |
+| Change detection | `revision` (hash of active agents, their current versions and blueprint states) | DB test: the revision changes on create, edit, deactivation and approval, is stable otherwise, and differs per workspace |
+
+**Known limit:** a never-seeded workspace may show neutral prompts on its very first dashboard load, while starter seeding runs in parallel, until the next refresh. WF-1 (D-P1) removes generic seeding, which removes this case.
 
 ## 9. Runtime context consumption ([Proposed]; needs COP and contract C-RT)
 
@@ -281,16 +309,25 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 - Customized agents and departments are preserved (UP-4).
 - Missing new context → neutral behaviour; no forced re-onboarding.
 
-## 15. Decisions requiring approval
+## 15. Decisions
 
-| ID | Decision | Options (recommended first) | Blocks |
-|---|---|---|---|
-| **D-P1** | Starter workforce and empty departments | (a) seed only the orchestrator and Executive; prune empty seeded departments on approval; individuals have no departments; (b) hide empty departments; (c) keep | UP-4, UX-3 |
-| **D-P2** | Sign-up context questions | (a) workspace type + optional "teams" + more industries + optional email; (b) industries only; (c) none | Individuals, functions in onboarding |
-| **D-C1** | Context contracts C-OPS, C-USER, C-RT (separate from COP Facts) | approve the structure in §10 / amend | Runtime consumers |
-| **D-R1** | First runtime consumer | planner first / NSIP first / none yet | §9 |
-| **D-A1** | Bounded AI interpretation of custom requirements | off / on with a token cap | UP-6 |
-| COP | D2, D2a, D10, D21, D22, D26, D28; 0.11 scope | per Appendix A | COP PR-1.1, PR-0.11 |
+**The single, consolidated register is `DECISION_REGISTER.md`** (QA-8).
+
+- **Approved by the owner, not asked again:**
+  - the COP overlay (D6, D16, D24 C, D32 C, D33, D34, D35);
+  - branches without merge;
+  - the universal architecture;
+  - **D-P1** and **D-P2** in substance (directive §3, §6, §9);
+  - the **D-C1 principle** (directive §7);
+  - capability extension.
+- **Still open:**
+  - D-R1 (context in AI prompts, and which consumer first);
+  - D-A1 (cost cap for AI interpretation);
+  - D-I1 (more industries, tied to COP D8);
+  - merges;
+  - remote CI;
+  - the open COP decisions;
+  - PR-0.11 mechanism scope.
 
 ## 16. Dependency-ordered packages
 
@@ -301,10 +338,12 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 | UX-2 | Workflow template ranking (relevant first; the rest by general usefulness; none hidden) | UP-1 | Directive | No — **[Done]** |
 | UP-2 | Full questionnaire on metadata (`FUNCTION_APPLICABILITY`; equivalence over 2,240 combinations) | UP-1 | Directive | No — **[Done]** |
 | CI-1 | Test workflow draft, `workflow_dispatch` only, runner-local PostgreSQL, mock provider, no secrets | 0.0b | Handover §8.1 | No — **[Done, not run remotely]** |
-| UP-7 | Coverage extension C-1 to C-5 (existing roles only) | UP-1 | Proposed (changes proposals for customers who pick them) | No |
+| UP-7 | Coverage extension C-1 to C-4 (existing roles only; the planned C-5 duplicated the existing admin capability and was dropped) | UP-1 | Owner directive §4 + QA-18 | No — **[Done]** |
+| QA-13/14/16 | Agent capability resolution; validated `workforce` metadata; refresh contract | UX-1 | QA review | No — **[Done]** |
+| QA-15 | Provenance-based provisioning + self-test; guard requires provenance | 0.0b | QA review | No — **[Done]** |
 | UP-8 | Full questionnaire: pass its functions and objectives to the resolver | UP-1 | Directive | No |
-| ONB-2 | Sign-up context questions | UP-1 | **D-P2** | No |
-| WF-1 | Seeding and department pruning | — | **D-P1** | No schema change; data change on approval (audited) |
+| ONB-2 | Sign-up context: workspace type (individual / team / organization), optional "teams", optional email; individuals need no company | UP-1 | **D-P2 approved** (industry list extension: D-I1 open) | No |
+| WF-1 | No generic specialist seeding for new workspaces; proposals add departments; empty seeded departments removed only through an approved proposal that shows it | — | **D-P1 approved** | No schema change; data changes only on approval (audited) |
 | UP-3 | Proposal explanations from signals | UP-1 | Directive | No |
 | UP-4 | Change proposals on context change | WF-1 | D-P1 | No |
 | COP 0.11 → 1.5 | Appendix A | Gates in §10 | COP decisions | 045–047 |
@@ -312,17 +351,26 @@ Tests to add with RT-1: one per row × kind (allowed and denied), plus revocatio
 | RT-1..3 | Planner, runtime, NSIP consumers | CTX-1, COP 1.5 | **D-R1** | No |
 | UP-5, UP-6 | Adaptation suggestions; AI interpretation | RT-1 | D-A1 | No |
 
+### 16a. Priority order toward onboarding-to-runtime personalization (QA-9)
+
+1. **WF-1:** workforce configuration (D-P1 approved). Removes the generic starter team. This is the largest remaining source of irrelevant agents and departments. The E2E suites that assume eight starter agents (office, agents, ui) are updated in the same package.
+2. **ONB-2:** onboarding context (D-P2 approved). Workspace type, teams and objectives reach the resolver from sign-up and the full questionnaire (UP-8), with individuals onboarding without a company.
+3. **UP-4:** change proposals when context changes, preserving customizations.
+4. **COP foundation:** as soon as D2, D2a, D10, D21, D22, D26 and D28 are approved: PR-0.11 (mechanism scope), then PR-1.1 → 1.5. No migration-bearing branch is pushed before BLK-16 / BLK-13 evidence.
+5. **CTX-1 contracts:** C-OPS, C-USER, C-RT (D-C1 principle approved; specification reviewed by QA).
+6. **RT-1 to RT-3:** runtime consumers, after **D-R1**.
+
 ## 17. Acceptance criteria (complete personalization)
 
 1. Every capability, workspace type, industry and function combination in the grid passes the resolver invariants. **[met for UP-1]**
 2. Every capability in every industry produces a proposal containing only justified roles. **[met]**
-3. Individuals can onboard without a company. **[not met: D-P2]**
-4. No agent or department exists that the customer didn't approve, apart from the orchestrator. **[not met: D-P1]**
-5. Dashboard prompts, workflows and office reflect the approved configuration. **[not met: UX-1, UX-2, UX-3]**
+3. Individuals can onboard without a company. **[not met: ONB-2, approved, not built]**
+4. No agent or department exists that the customer didn't approve, apart from the orchestrator. **[not met: WF-1, approved, not built]**
+5. Dashboard prompts, workflows and office reflect the approved configuration. **[partly met: prompts and templates (UX-1, UX-2) done; office (UX-3) after WF-1]**
 6. Planner, runtime and NSIP use minimal authorized context, with tests for isolation, injection and cache keys. **[not met: COP + D-C1 + D-R1]**
 7. Context changes produce approved change proposals; customizations are preserved. **[not met: UP-4]**
 8. The 14-scenario journey test, registration → output, passes for each scenario with mock providers, plus a separate authorized live check. **[not met]**
-9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `145a62c`: unit 929/929, every E2E project 80/80, scale 5/5, build OK (test report run #15). Pending again for any later code commit until it is re-run.]**
+9. No regressions: full unit and E2E suites (all projects), the scale suite, tenancy, NSIP and billing, **executed on the commit under review**. **[met for commit `6ddffd7`: provisioning self-test 23/23, unit 1,036/1,036, every E2E project 80/80, scale 5/5, build OK (test report run #17). Pending again for any later code commit until it is re-run.]**
 
 ## 18. Test strategy
 

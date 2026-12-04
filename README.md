@@ -96,7 +96,11 @@ npm run build && npm run test:e2e   # 34 Playwright tests: API, tenant isolation
 
 Tests need a local PostgreSQL 15+ with pgvector. Provision the disposable databases once with
 `sudo -u postgres bash scripts/test-db/provision-local.sh` (role `nexus_test_runner`; databases `nexus_test`, `nexus_e2e`,
-`nexus_scale_test`, `nexus_signup_race_test`, each carrying a superuser-owned disposable marker). Test setup **drops the
+`nexus_scale_test`, `nexus_signup_race_test`, each carrying superuser-owned provenance and a disposable marker; plus the
+dev database `nexus_dev`). The script only accepts databases it created itself: an existing database without its
+provenance is refused and left untouched, as is a role with unsafe attributes. Databases created by the first version
+of the script (no provenance) must be dropped and re-provisioned. `scripts/test-db/provision-selftest.sh` checks
+these refusals. Test setup **drops the
 `public` schema**, so it runs only with `NEXUS_ALLOW_TEST_DB_RESET=1` and only when `tests/db-reset-guard.ts` accepts the
 target: loopback host, allowlisted database, role `nexus_test_runner`, no URL parameters, no `PG*` overrides, no Vercel
 environment, and the marker on the live connection. `TEST_DATABASE_URL` and `E2E_DATABASE_URL` default to those

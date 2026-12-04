@@ -35,6 +35,11 @@ All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
 
 | 15 | **Full regression, code of commit `145a62c`** (run on the working tree before the commit; only `docs/` and `.github/` changed afterwards), 13:30–13:41 UTC: <ul><li>`NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run`</li><li>`npm run build`</li><li>`npx playwright test --trace off` (**all projects**)</li><li>`npx vitest run --config vitest.scale.config.mts` on `nexus_scale_test`</li></ul> | UP-1 review fixes, UX-1, UX-2, UP-2 | **Unit: 75 files, 929 passed.** **Build: OK.** **E2E: 80 passed**, 0 failed, 0 skipped, all projects. **Scale: 1 file, 5 passed.** | 0 / 0 / 0 / 0 |
 
+| 16 | `bash scripts/test-db/provision-selftest.sh` (as postgres) | QA-15 provisioning | **23 passed**, 0 failed (first run: 22 passed, 1 refused through a SQL error instead of its message; fixed) | 0 |
+| 17 | **Full regression, code of commit `6ddffd7`** (only `docs/` and `README.md` changed afterwards), 13:55–14:06 UTC: <ul><li>provisioning self-test</li><li>re-provision</li><li>`npx vitest run`</li><li>`npm run build`</li><li>`npx playwright test --trace off` (**all projects**)</li><li>scale suite</li></ul> | QA-13 to QA-18 | **Self-test 23/23. Unit: 75 files, 1,036 passed. Build OK. E2E: 80 passed**, 0 failed, 0 skipped. **Scale: 5 passed.** | 0 / 0 / 0 / 0 / 0 |
+
+Local databases were recreated with provisioning v2 before run #17; the v1 databases had no provenance and are now refused by design.
+
 After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.
 
 ## New and changed tests
@@ -52,7 +57,8 @@ After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-
 - COP Appendix A tests (no COP code exists yet).
 - Live provider tests.
 - Anything against Vercel or Neon.
-- The 14-scenario acceptance matrix (handover §11). Only the HR, "Other" and consulting (existing spec) scenarios are covered; the other contexts cannot be selected until D-P2.
+- The 14-scenario acceptance matrix (handover §11). The resolver and proposal path is covered for every capability, industry and function combination by parameterized tests. Browser scenarios cover HR, "Other", consulting, the cross-workspace switch and the workforce-change refresh. Individual and multi-function browser journeys wait for ONB-2 (approved, not built).
+- GitHub Actions: the workflow is manual-only and has never been run remotely. Its reporter flags and failure-summary parser were verified locally.
 
 ## Screenshots
 
