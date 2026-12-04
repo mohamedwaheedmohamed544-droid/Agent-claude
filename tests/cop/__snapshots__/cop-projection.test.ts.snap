@@ -1,0 +1,1322 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`PM7 exact projections (§5.4) > member 1`] = `
+{
+  "facts": [
+    {
+      "key": "workspaceContext",
+      "workspaceContext": "team",
+    },
+    {
+      "industry": {
+        "key": "consulting",
+      },
+      "key": "industry",
+    },
+    {
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+    },
+    {
+      "key": "country",
+    },
+  ],
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "value": 0.67,
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "value": "SA",
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": {
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "both",
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [],
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [
+        "revenue",
+      ],
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > org_admin under P1-D24 option (a) 1`] = `
+{
+  "facts": [
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "workspaceContext",
+      "revision": 2,
+      "state": "confirmed",
+      "workspaceContext": "team",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "industry": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+      "key": "industry",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "deleted_user",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "key": "country",
+      "revision": 2,
+      "state": "withdrawn",
+    },
+  ],
+  "meta": {
+    "computedAt": "2026-12-02T10:00:00.000Z",
+    "conditions": [],
+    "engine": "cop-1",
+    "persisted": true,
+    "refreshStatus": "ok",
+    "schemaVersion": 1,
+    "stale": false,
+    "version": 3,
+  },
+  "needsConfirmation": [
+    "country",
+    "functions",
+    "tasks",
+  ],
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "derived",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 0.67,
+    },
+    "connectedIntegrations": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "google_drive",
+      ],
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "SA",
+    },
+    "departments": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "executive",
+        "research",
+      ],
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "both",
+    },
+    "memberCount": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 4,
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [],
+    },
+    "offerings": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "Feasibility studies",
+      ],
+    },
+    "organizationLinked": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": true,
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "revenue",
+      ],
+    },
+    "sensitiveData": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "contracts",
+      ],
+    },
+    "systems": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "category": "email",
+          "origin": "provided",
+          "tool": "microsoft_365",
+        },
+        {
+          "category": "calendar",
+          "origin": "inferred",
+          "tool": "microsoft_365",
+        },
+      ],
+    },
+    "targetCustomers": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": "Ministries",
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "settings",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > org_admin under P1-D24 option (b) 1`] = `
+{
+  "facts": [
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "workspaceContext",
+      "revision": 2,
+      "state": "confirmed",
+      "workspaceContext": "team",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "industry": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+      "key": "industry",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "deleted_user",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "key": "country",
+      "revision": 2,
+      "state": "withdrawn",
+    },
+  ],
+  "meta": {
+    "computedAt": "2026-12-02T10:00:00.000Z",
+    "conditions": [],
+    "engine": "cop-1",
+    "persisted": true,
+    "refreshStatus": "ok",
+    "schemaVersion": 1,
+    "stale": false,
+    "version": 3,
+  },
+  "needsConfirmation": [
+    "country",
+    "functions",
+    "tasks",
+  ],
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "derived",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 0.67,
+    },
+    "connectedIntegrations": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "google_drive",
+      ],
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "SA",
+    },
+    "departments": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "executive",
+        "research",
+      ],
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "both",
+    },
+    "memberCount": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 4,
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [],
+    },
+    "offerings": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "Feasibility studies",
+      ],
+    },
+    "organizationLinked": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": true,
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "revenue",
+      ],
+    },
+    "sensitiveData": {
+      "source": "none",
+      "updatedAt": null,
+    },
+    "systems": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "category": "email",
+          "origin": "provided",
+          "tool": "microsoft_365",
+        },
+        {
+          "category": "calendar",
+          "origin": "inferred",
+          "tool": "microsoft_365",
+        },
+      ],
+    },
+    "targetCustomers": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": "Ministries",
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "settings",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > org_admin under P1-D24 option (c) 1`] = `
+{
+  "facts": [
+    {
+      "key": "workspaceContext",
+      "workspaceContext": "team",
+    },
+    {
+      "industry": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+      "key": "industry",
+    },
+    {
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+    },
+    {
+      "key": "country",
+    },
+  ],
+  "meta": {
+    "computedAt": "2026-12-02T10:00:00.000Z",
+    "conditions": [],
+    "engine": "cop-1",
+    "persisted": true,
+    "refreshStatus": "ok",
+    "schemaVersion": 1,
+    "stale": false,
+    "version": 3,
+  },
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "value": 0.67,
+    },
+    "connectedIntegrations": {
+      "confidence": 1,
+      "origin": "system",
+      "value": [
+        "google_drive",
+      ],
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "value": "SA",
+    },
+    "departments": {
+      "confidence": 1,
+      "origin": "system",
+      "value": [
+        "executive",
+        "research",
+      ],
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "both",
+    },
+    "memberCount": {
+      "confidence": 1,
+      "origin": "system",
+      "value": 4,
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [],
+    },
+    "offerings": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [
+        "Feasibility studies",
+      ],
+    },
+    "organizationLinked": {
+      "confidence": 1,
+      "origin": "system",
+      "value": true,
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [
+        "revenue",
+      ],
+    },
+    "systems": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": [
+        {
+          "category": "email",
+          "origin": "provided",
+          "tool": "microsoft_365",
+        },
+        {
+          "category": "calendar",
+          "origin": "inferred",
+          "tool": "microsoft_365",
+        },
+      ],
+    },
+    "targetCustomers": {
+      "confidence": 0,
+      "origin": "default",
+      "value": "Ministries",
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > org_admin under P1-D24 option (d) 1`] = `
+{
+  "facts": [
+    {
+      "key": "workspaceContext",
+      "workspaceContext": "team",
+    },
+    {
+      "industry": {
+        "key": "consulting",
+      },
+      "key": "industry",
+    },
+    {
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+    },
+    {
+      "key": "country",
+    },
+  ],
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "value": 0.67,
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "value": "SA",
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": {
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "both",
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [],
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "value": [
+        "revenue",
+      ],
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > viewer 1`] = `
+{
+  "facts": [
+    {
+      "key": "workspaceContext",
+      "workspaceContext": "team",
+    },
+    {
+      "industry": {
+        "key": "consulting",
+      },
+      "key": "industry",
+    },
+    {
+      "key": "organizationSize",
+    },
+    {
+      "key": "country",
+    },
+  ],
+  "profile": {
+    "completeness": {
+      "origin": "system",
+      "value": 0.67,
+    },
+    "country": {
+      "origin": "unverified",
+      "value": "SA",
+    },
+    "focusAreas": {
+      "origin": "provided",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "industry": {
+      "origin": "confirmed",
+      "value": {
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "origin": "provided",
+      "value": "both",
+    },
+    "timezone": {
+      "origin": "provided",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "origin": "confirmed",
+      "value": "team",
+    },
+  },
+}
+`;
+
+exports[`PM7 exact projections (§5.4) > ws_admin 1`] = `
+{
+  "facts": [
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "workspaceContext",
+      "revision": 2,
+      "state": "confirmed",
+      "workspaceContext": "team",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "industry": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+      "key": "industry",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "current_member",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedBy": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Sara",
+      },
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "currentRole": "admin",
+      "key": "organizationSize",
+      "organizationSize": "25-49",
+      "revision": 2,
+      "state": "confirmed",
+    },
+    {
+      "actorStatus": "deleted_user",
+      "changedAt": "2026-12-01T10:00:00.000Z",
+      "changedByRole": "admin",
+      "changedVia": "workspace",
+      "key": "country",
+      "revision": 2,
+      "state": "withdrawn",
+    },
+  ],
+  "meta": {
+    "computedAt": "2026-12-02T10:00:00.000Z",
+    "conditions": [],
+    "engine": "cop-1",
+    "persisted": true,
+    "refreshStatus": "ok",
+    "schemaVersion": 1,
+    "stale": false,
+    "version": 3,
+  },
+  "needsConfirmation": [
+    "country",
+    "functions",
+    "tasks",
+  ],
+  "profile": {
+    "completeness": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "derived",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 0.67,
+    },
+    "connectedIntegrations": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "google_drive",
+      ],
+    },
+    "country": {
+      "confidence": 0.5,
+      "origin": "unverified",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "SA",
+    },
+    "departments": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": [
+        "executive",
+        "research",
+      ],
+    },
+    "focusAreas": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "admin",
+        "proposals",
+        "reports",
+        "research",
+        "sales",
+      ],
+    },
+    "functions": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "key": "operations",
+          "status": "help",
+        },
+        {
+          "key": "proposals",
+          "status": "help",
+        },
+        {
+          "key": "research",
+          "status": "help",
+        },
+        {
+          "key": "sales",
+          "status": "help",
+        },
+      ],
+    },
+    "industry": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": {
+        "detail": "Public sector advisory",
+        "key": "consulting",
+      },
+    },
+    "language": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "both",
+    },
+    "memberCount": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": 4,
+    },
+    "objectives": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [],
+    },
+    "offerings": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "Feasibility studies",
+      ],
+    },
+    "organizationLinked": {
+      "confidence": 1,
+      "origin": "system",
+      "source": "platform",
+      "updatedAt": "2026-12-02T10:00:00.000Z",
+      "value": true,
+    },
+    "organizationSize": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "25-49",
+    },
+    "priorities": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "revenue",
+      ],
+    },
+    "sensitiveData": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": [
+        "contracts",
+      ],
+    },
+    "systems": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "answers",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        {
+          "category": "email",
+          "origin": "provided",
+          "tool": "microsoft_365",
+        },
+        {
+          "category": "calendar",
+          "origin": "inferred",
+          "tool": "microsoft_365",
+        },
+      ],
+    },
+    "targetCustomers": {
+      "confidence": 0,
+      "origin": "default",
+      "source": "none",
+      "updatedAt": null,
+      "value": "Ministries",
+    },
+    "tasks": {
+      "confidence": 0.6,
+      "origin": "inferred",
+      "source": "derived",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": [
+        "email_followup",
+        "lead_research",
+        "market_research",
+        "meeting_notes",
+        "proposal_writing",
+        "scheduling",
+        "tender_review",
+        "weekly_reporting",
+      ],
+    },
+    "timezone": {
+      "confidence": 0.9,
+      "origin": "provided",
+      "source": "settings",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "Asia/Dubai",
+    },
+    "workspaceContext": {
+      "confidence": 1,
+      "origin": "confirmed",
+      "source": "facts",
+      "updatedAt": "2026-12-01T10:00:00.000Z",
+      "value": "team",
+    },
+  },
+}
+`;
