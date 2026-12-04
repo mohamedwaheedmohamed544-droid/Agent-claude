@@ -1,0 +1,155 @@
+/**
+ * PR-0.11 integration checks (COP V7.5 §8.26): DP2, DP3, DP4, DP8, DP12, DP14 against the local disposable test
+ * database and real child processes. No production system is involved.
+ */
+import { execFile } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { describe, expect, it } from "vitest";
+import { query } from "@/lib/db";
+import { type Commands, orchestrate } from "../scripts/vercel-build";
+
+const exec = promisify(execFile);
+const ROOT = process.cwd();
+const TSX = path.join(ROOT, "node_modules", ".bin", "tsx");
+const TEST_URL = process.env.DATABASE_URL!; // the guarded disposable unit-test database
+const CLEAN: Record<string, string | undefined> = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !/^(VERCEL|MIGRATION_CONTEXT|MIGRATE_|NEXUS_MIGRATION|PG)/.test(k)),
+);
+
+async function runMigrate(env: Record<string, string | undefined>): Promise<{ code: number; out: string }> {
+  try {
+    const r = await exec(TSX, ["scripts/migrate.ts"], { cwd: ROOT, env: { ...CLEAN, ...env } as unknown as NodeJS.ProcessEnv, timeout: 60_000 });
+    return { code: 0, out: r.stdout + r.stderr };
+  } catch (e) {
+    const x = e as { code?: number; stdout?: string; stderr?: string };
+    return { code: typeof x.code === "number" ? x.code : 1, out: `${x.stdout ?? ""}${x.stderr ?? ""}` };
+  }
+}
+
+/** Digest of the schema state a migration could change (DDL and the migration record). */
+async function schemaDigest(): Promise<string> {
+  const t = await query<{ s: string }>(`SELECT string_agg(table_name || ':' || column_name || ':' || data_type, ',' ORDER BY table_name, column_name) AS s
+    FROM information_schema.columns WHERE table_schema='public'`);
+  const m = await query<{ s: string }>("SELECT string_agg(name || ':' || checksum, ',' ORDER BY name) AS s FROM schema_migrations");
+  return `${t[0].s}|${m[0].s}`;
+}
+
+const LOCAL = { NODE_ENV: "test", MIGRATION_CONTEXT: "local", MIGRATE_ALLOW_NON_PRODUCTION: "1" };
+
+describe("DP2 local runner with VERCEL unset", () => {
+  it("runs against an approved isolated target with opt-in (nothing pending, checksums verified)", async () => {
+    const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[migration-guard] GD1 → run");
+    expect(r.out).toMatch(/\[migrate\] done — 0 applied/);
+  }, 60_000);
+
+  it.each([
+    ["no opt-in", { ...LOCAL, MIGRATE_ALLOW_NON_PRODUCTION: undefined, DATABASE_URL: TEST_URL }],
+    ["no context", { NODE_ENV: "test", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: TEST_URL }],
+    ["missing URL", { ...LOCAL, DATABASE_URL: undefined }],
+    ["malformed URL", { ...LOCAL, DATABASE_URL: "postgres://" }],
+    ["unknown target (nothing listening there)", { ...LOCAL, DATABASE_URL: "postgres://nexus_test_runner@127.0.0.1:1/nexus_test" }],
+    ["wrong role for the target", { ...LOCAL, DATABASE_URL: TEST_URL.replace("nexus_test_runner", "postgres") }],
+  ])("%s → denied before any connection", async (_n, env) => {
+    const before = await schemaDigest();
+    const r = await runMigrate(env);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("[migration-guard]");
+    expect(r.out).not.toMatch(/ECONNREFUSED|password authentication|\[migrate\] applying/);
+    expect(await schemaDigest()).toBe(before);
+  }, 60_000);
+});
+
+describe("DP3 a failing migration", () => {
+  it("exits 1, records nothing and leaves the schema unchanged (per-file transaction preserved)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dp3-"));
+    for (const f of readdirSync(path.join(ROOT, "db", "migrations")).filter((x) => x.endsWith(".sql"))) copyFileSync(path.join(ROOT, "db", "migrations", f), path.join(dir, f));
+    writeFileSync(path.join(dir, "999_dp3_failing.sql"), "CREATE TABLE dp3_probe(id int);\nSELECT 1/0;\n");
+    const before = await schemaDigest();
+    const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL, NEXUS_MIGRATIONS_DIR: dir });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("Migration 999_dp3_failing.sql failed");
+    expect(await schemaDigest()).toBe(before);
+    expect(await query("SELECT 1 FROM schema_migrations WHERE name='999_dp3_failing.sql'")).toHaveLength(0);
+  }, 60_000);
+});
+
+describe("DP4 / DP8 a Preview build pointed at a non-isolated (production-like) database", () => {
+  it("fails at the guard: exit 1, no runner, zero DDL, schema_migrations unchanged", async () => {
+    const before = await schemaDigest();
+    let code = 0, out = "";
+    try {
+      const r = await exec(TSX, ["scripts/vercel-build.ts"], { cwd: ROOT, timeout: 60_000, env: { ...CLEAN, VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "x", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: TEST_URL } as unknown as NodeJS.ProcessEnv });
+      out = r.stdout + r.stderr;
+    } catch (e) { const x = e as { code: number; stdout: string; stderr: string }; code = x.code; out = x.stdout + x.stderr; }
+    expect(code).toBe(1);
+    expect(out).toContain("GD8");
+    expect(out).not.toContain("[migrate]");
+    expect(await schemaDigest()).toBe(before);
+  }, 60_000);
+});
+
+describe("DP12 orchestrator order and exit propagation (real child processes, stub steps)", () => {
+  const log = () => { const f = path.join(mkdtempSync(path.join(tmpdir(), "dp12-")), "steps.log"); writeFileSync(f, ""); return f; };
+  const step = (file: string, name: string, js: string) => ({ cmd: process.execPath, args: ["-e", `require("fs").appendFileSync(${JSON.stringify(file)}, ${JSON.stringify(name + "\n")}); ${js}`] });
+  const cmds = (file: string, guard: string, runner = "process.exit(0)", build = "process.exit(0)"): Commands => ({
+    guard: step(file, "guard", guard), runner: step(file, "runner", runner), build: step(file, "build", build),
+  });
+  const ran = (file: string) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean);
+  const PREVIEW = { VERCEL: "1", VERCEL_ENV: "preview" } as unknown as NodeJS.ProcessEnv;
+  const PROD = { VERCEL: "1", VERCEL_ENV: "production" } as unknown as NodeJS.ProcessEnv;
+
+  it.each([
+    ["guard 0 → runner → build", "process.exit(0)", "process.exit(0)", "process.exit(0)", PROD, 0, ["guard", "runner", "build"]],
+    ["guard 78 (preview) → build only", "process.exit(78)", "process.exit(0)", "process.exit(0)", PREVIEW, 0, ["guard", "build"]],
+    ["guard 78 in Production → fail, nothing else", "process.exit(78)", "process.exit(0)", "process.exit(0)", PROD, 1, ["guard"]],
+    ["guard 1 → fail, nothing else", "process.exit(1)", "process.exit(0)", "process.exit(0)", PREVIEW, 1, ["guard"]],
+    ["guard 2 (other non-zero) → fail", "process.exit(2)", "process.exit(0)", "process.exit(0)", PREVIEW, 1, ["guard"]],
+    ["guard killed by a signal → fail", "process.kill(process.pid, 'SIGTERM')", "process.exit(0)", "process.exit(0)", PREVIEW, 1, ["guard"]],
+    ["runner fails → no build", "process.exit(0)", "process.exit(3)", "process.exit(0)", PROD, 1, ["guard", "runner"]],
+    ["runner killed → no build", "process.exit(0)", "process.kill(process.pid, 'SIGKILL')", "process.exit(0)", PROD, 1, ["guard", "runner"]],
+    ["build fails → fail", "process.exit(0)", "process.exit(0)", "process.exit(1)", PROD, 1, ["guard", "runner", "build"]],
+  ] as const)("%s", async (_n, g, r, b, env, exitCode, steps) => {
+    const f = log();
+    const o = await orchestrate(cmds(f, g, r, b), env);
+    expect(o.exitCode).toBe(exitCode);
+    expect(ran(f)).toEqual(steps);
+  });
+
+  it("a spawn error fails before anything runs", async () => {
+    const f = log();
+    const o = await orchestrate({ ...cmds(f, "process.exit(0)"), guard: { cmd: "/nonexistent/binary", args: [] } }, PROD);
+    expect(o.exitCode).toBe(1);
+    expect(ran(f)).toEqual([]);
+  });
+
+  it("npm run vercel-build propagates a guard failure as exit 1 without running the runner", async () => {
+    let code = 0, out = "";
+    try { await exec("npm", ["run", "-s", "vercel-build"], { cwd: ROOT, timeout: 60_000, env: { ...CLEAN } as unknown as NodeJS.ProcessEnv }); }
+    catch (e) { const x = e as { code: number; stdout: string; stderr: string }; code = x.code; out = x.stdout + x.stderr; }
+    expect(code).toBe(1);
+    expect(out).toContain("GD3");
+    expect(out).not.toContain("[migrate]");
+  }, 60_000);
+});
+
+describe("DP14 direct-runner bypass attempts (end to end, isolated fixture)", () => {
+  it.each([
+    ["manual Production (local context, unapproved remote target)", { ...LOCAL, DATABASE_URL: "postgresql://owner:pw@ep-prod.example.invalid/neondb" }],
+    ["spoofed Production metadata against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", DATABASE_URL: TEST_URL }],
+    ["missing metadata", { NODE_ENV: "test", DATABASE_URL: TEST_URL }],
+    ["Preview metadata with opt-in against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "preview", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: TEST_URL }],
+    ["test-only overrides on Vercel", { VERCEL: "1", VERCEL_ENV: "preview", NODE_ENV: "test", NEXUS_MIGRATION_TARGETS_FILE: "/tmp/x.json", NEXUS_MIGRATIONS_DIR: "/tmp", DATABASE_URL: TEST_URL }],
+  ])("%s → denied before connection, schema unchanged", async (_n, env) => {
+    const before = await schemaDigest();
+    const r = await runMigrate(env);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("[migration-guard]");
+    expect(r.out).not.toMatch(/ENOTFOUND|ECONNREFUSED|\[migrate\] applying/);
+    expect(await schemaDigest()).toBe(before);
+  }, 60_000);
+});

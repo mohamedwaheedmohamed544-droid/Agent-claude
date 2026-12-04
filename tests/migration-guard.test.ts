@@ -1,0 +1,180 @@
+/**
+ * PR-0.11 (COP V7.5 §6.5, §8.26): DP1, DP2, DP5, DP9, DP10, DP11, DP14 as unit tests of the shared guard, plus the
+ * committed target configuration. DP3, DP4, DP8, DP12 and the end-to-end parts of DP2/DP14 are in
+ * tests/migration-guard-integration.test.ts. DP6, DP7, DP13 and DP15 are manual external checks (not performed here).
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  type TargetConfig, evaluateGuard, fingerprintOf, loadConfig, parseTarget, validateConfig,
+} from "../scripts/migration-guard";
+
+const PROD_HOST = "ep-prod-123.eu-central-1.aws.neon.tech";
+const PROD_POOLER = "ep-prod-123-pooler.eu-central-1.aws.neon.tech";
+const PREVIEW_HOST = "ep-preview-9.eu-central-1.aws.neon.tech";
+const LOCAL = "postgres://nexus_test_runner@127.0.0.1:5432/nexus_test";
+const url = (host: string, db = "neondb", user = "app") => `postgresql://${user}:pw@${host}/${db}?sslmode=require`;
+
+const CONFIG: TargetConfig = {
+  version: 1,
+  production: { fingerprints: [fingerprintOf(PROD_HOST, 5432, "neondb"), fingerprintOf(PROD_POOLER, 5432, "neondb")] },
+  isolated: [
+    { label: "preview branch", fingerprint: fingerprintOf(PREVIEW_HOST, 5432, "neondb"), contexts: ["preview", "development"], roles: ["preview_migrator"] },
+    { label: "local test", fingerprint: fingerprintOf("127.0.0.1", 5432, "nexus_test"), contexts: ["local", "ci"], roles: ["nexus_test_runner"] },
+  ],
+};
+const PROD_ENV = { VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", VERCEL_GIT_COMMIT_SHA: "abc123", VERCEL_GIT_PROVIDER: "github" };
+const PREVIEW_ENV = { VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "feature", VERCEL_GIT_COMMIT_SHA: "abc", VERCEL_GIT_PROVIDER: "github" };
+const LOCAL_ENV = { MIGRATION_CONTEXT: "local", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: LOCAL };
+
+const g = (env: Record<string, string | undefined>, inv: "build" | "direct" = "build", cfg: TargetConfig | null = CONFIG) => evaluateGuard(env, cfg, inv);
+
+describe("DP1 guard decision table GD1–GD11 (§6.5 point 4)", () => {
+  it.each([
+    // [name, env, invocation, code, rule]
+    ["GD1 local, approved isolated target, opt-in", LOCAL_ENV, "direct", 0, "GD1"],
+    ["GD1 CI, approved isolated target, opt-in", { ...LOCAL_ENV, MIGRATION_CONTEXT: "ci" }, "direct", 0, "GD1"],
+    ["GD1 local without URL", { ...LOCAL_ENV, DATABASE_URL: undefined }, "direct", 1, "GD1"],
+    ["GD1 local without opt-in", { ...LOCAL_ENV, MIGRATE_ALLOW_NON_PRODUCTION: undefined }, "direct", 1, "GD1"],
+    ["GD1 local pointing at Production", { ...LOCAL_ENV, DATABASE_URL: url(PROD_HOST) }, "direct", 1, "GD1"],
+    ["GD1 local, unknown target", { ...LOCAL_ENV, DATABASE_URL: "postgres://nexus_test_runner@127.0.0.1:5432/other" }, "direct", 1, "GD1"],
+    ["GD1 local, approved target but another role", { ...LOCAL_ENV, DATABASE_URL: "postgres://postgres@127.0.0.1:5432/nexus_test" }, "direct", 1, "GD1"],
+    ["GD1 local, a preview-only target", { ...LOCAL_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator") }, "direct", 1, "GD1"],
+    ["GD2 malformed URL", { ...LOCAL_ENV, DATABASE_URL: "not a url" }, "direct", 1, "GD2"],
+    ["GD2 ambiguous URL (host parameter)", { ...LOCAL_ENV, DATABASE_URL: `${LOCAL}?host=10.0.0.1` }, "direct", 1, "GD2"],
+    ["GD2 ambiguous URL (multi-host)", { ...LOCAL_ENV, DATABASE_URL: "postgres://u@a,b/nexus_test" }, "direct", 1, "GD2"],
+    ["GD2 wrong scheme", { ...LOCAL_ENV, DATABASE_URL: "mysql://u@127.0.0.1/nexus_test" }, "direct", 1, "GD2"],
+    ["GD3 no context outside Vercel", { DATABASE_URL: LOCAL, MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "direct", 1, "GD3"],
+    ["GD3 unknown MIGRATION_CONTEXT", { ...LOCAL_ENV, MIGRATION_CONTEXT: "production" }, "direct", 1, "GD3"],
+    ["GD3 VERCEL_ENV missing on Vercel", { VERCEL: "1", DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD3"],
+    ["GD3 VERCEL_ENV unknown", { VERCEL: "1", VERCEL_ENV: "staging", DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD3"],
+    ["GD3 VERCEL_ENV without VERCEL", { VERCEL_ENV: "production", DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD3"],
+    ["GD3 MIGRATION_CONTEXT on Vercel", { ...PREVIEW_ENV, MIGRATION_CONTEXT: "local" }, "build", 1, "GD3"],
+    ["GD4 Production without DATABASE_URL", PROD_ENV, "build", 1, "GD4"],
+    ["GD5 Production from a non-main ref", { ...PROD_ENV, VERCEL_GIT_COMMIT_REF: "feature", DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD5"],
+    ["GD5 Production without a commit ref (CLI)", { ...PROD_ENV, VERCEL_GIT_COMMIT_REF: undefined, DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD5"],
+    ["GD5 Production without Git provider metadata (CLI)", { ...PROD_ENV, VERCEL_GIT_PROVIDER: undefined, DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD5"],
+    ["GD6 Production, unverified target", { ...PROD_ENV, DATABASE_URL: url(PREVIEW_HOST) }, "build", 1, "GD6"],
+    ["GD7 Production, authorized main deployment, verified target (direct)", { ...PROD_ENV, DATABASE_URL: url(PROD_HOST) }, "build", 0, "GD7"],
+    ["GD7 Production, verified pooled variant", { ...PROD_ENV, DATABASE_URL: url(PROD_POOLER) }, "build", 0, "GD7"],
+    ["GD8 Preview pointing at Production", { ...PREVIEW_ENV, DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD8"],
+    ["GD8 Preview pointing at the Production pooler", { ...PREVIEW_ENV, DATABASE_URL: url(PROD_POOLER), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", 1, "GD8"],
+    ["GD8 Preview, unknown target", { ...PREVIEW_ENV, DATABASE_URL: url("ep-unknown.neon.tech") }, "build", 1, "GD8"],
+    ["GD8 Preview, isolated target with a non-isolated credential", { ...PREVIEW_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "app"), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", 1, "GD8"],
+    ["GD9 Preview build without DATABASE_URL", PREVIEW_ENV, "build", 78, "GD9"],
+    ["GD9 explicit migration without DATABASE_URL", PREVIEW_ENV, "direct", 1, "GD9"],
+    ["GD10 Preview, isolated target, opt-in", { ...PREVIEW_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator"), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", 0, "GD10"],
+    ["GD10 Development, isolated target, opt-in", { ...PREVIEW_ENV, VERCEL_ENV: "development", DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator"), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "direct", 0, "GD10"],
+    ["GD11 Preview, isolated target, no opt-in: build only", { ...PREVIEW_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator") }, "build", 78, "GD11"],
+    ["GD11 explicit migration without opt-in", { ...PREVIEW_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator") }, "direct", 1, "GD11"],
+  ] as const)("%s", (_n, env, inv, code, rule) => {
+    const d = g(env as Record<string, string | undefined>, inv as "build" | "direct");
+    expect({ code: d.code, rule: d.rule }).toEqual({ code, rule });
+  });
+
+  it("the reason never contains the connection string or password", () => {
+    for (const env of [{ ...LOCAL_ENV, DATABASE_URL: "postgres://x:SECRETPW@evil.example:5432/db" }, { ...PROD_ENV, DATABASE_URL: "postgresql://x:SECRETPW@h/db" }]) {
+      expect(JSON.stringify(g(env))).not.toMatch(/SECRETPW|evil\.example/);
+    }
+  });
+});
+
+describe("DP11 GD2 / GD3 configuration and context", () => {
+  it("absent or malformed target configuration fails every context (GD2)", () => {
+    for (const env of [LOCAL_ENV, { ...PROD_ENV, DATABASE_URL: url(PROD_HOST) }, PREVIEW_ENV]) expect(g(env, "build", null)).toMatchObject({ code: 1, rule: "GD2" });
+  });
+  it.each([
+    ["wrong version", { ...CONFIG, version: 2 }],
+    ["non-hex fingerprint", { ...CONFIG, production: { fingerprints: ["xyz"] } }],
+    ["isolated entry allowed for production", { ...CONFIG, isolated: [{ ...CONFIG.isolated[0], contexts: ["production"] }] }],
+    ["isolated entry that is also Production", { ...CONFIG, isolated: [{ ...CONFIG.isolated[0], fingerprint: CONFIG.production.fingerprints[0] }] }],
+    ["missing isolated list", { version: 1, production: { fingerprints: [] } }],
+  ])("validateConfig rejects %s", (_n, c) => {
+    expect(validateConfig(c)).toBeNull();
+  });
+  it("Production with no verified identity configured fails (GD6)", () => {
+    expect(g({ ...PROD_ENV, DATABASE_URL: url(PROD_HOST) }, "build", { ...CONFIG, production: { fingerprints: [] } })).toMatchObject({ code: 1, rule: "GD6" });
+  });
+});
+
+describe("DP9 / DP10 Production rows", () => {
+  it("DP9: Production with DATABASE_URL missing is never promotable", () => {
+    expect(g(PROD_ENV)).toMatchObject({ code: 1, rule: "GD4" });
+    expect(g({ ...PROD_ENV, DATABASE_URL: "" })).toMatchObject({ code: 1, rule: "GD4" });
+  });
+  it("DP10: a CLI-style Production deploy (no Git metadata) fails even with the right target", () => {
+    expect(g({ VERCEL: "1", VERCEL_ENV: "production", DATABASE_URL: url(PROD_HOST) })).toMatchObject({ code: 1, rule: "GD5" });
+  });
+});
+
+describe("DP14 direct-runner bypass attempts (policy level)", () => {
+  it.each([
+    ["manual Production from a laptop", { MIGRATION_CONTEXT: "local", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: url(PROD_HOST) }],
+    ["manual Production pretending to be CI", { MIGRATION_CONTEXT: "ci", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: url(PROD_POOLER) }],
+    ["spoofed Production metadata against an unverified target", { ...PROD_ENV, DATABASE_URL: url("ep-attacker.neon.tech") }],
+    ["missing metadata", { DATABASE_URL: url(PROD_HOST) }],
+    ["unverified isolated target", { ...LOCAL_ENV, DATABASE_URL: "postgres://nexus_test_runner@10.1.2.3:5432/nexus_test" }],
+    ["Production as a preview", { ...PREVIEW_ENV, DATABASE_URL: url(PROD_HOST), MIGRATE_ALLOW_NON_PRODUCTION: "1" }],
+  ])("%s is denied", (_n, env) => {
+    expect(g(env, "direct").code).toBe(1);
+  });
+});
+
+describe("parsing and fingerprints", () => {
+  it("normalizes host case and the default port; distinguishes database and port", () => {
+    expect(parseTarget("postgres://u@HOST.Example:5432/db")!.fingerprint).toBe(parseTarget("postgres://u@host.example/db")!.fingerprint);
+    expect(parseTarget("postgres://u@h/db1")!.fingerprint).not.toBe(parseTarget("postgres://u@h/db2")!.fingerprint);
+    expect(parseTarget("postgres://u@h:6543/db")!.fingerprint).not.toBe(parseTarget("postgres://u@h/db")!.fingerprint);
+  });
+  it.each(["postgres://u@h/", "postgres://@h/db", "postgres://u@h/db?dbname=x", "postgres://u@h/db?service=s", "postgres://u@h:99999/db", "postgres://u@h/a/b"])("rejects %s", (u) => {
+    expect(parseTarget(u)).toBeNull();
+  });
+});
+
+describe("the committed configuration (config/migration-targets.json)", () => {
+  const cfg = loadConfig({});
+  it("is valid", () => expect(cfg).not.toBeNull());
+  it("has no Production identity yet: Production fails closed until DP13 evidence is recorded", () => {
+    expect(cfg!.production.fingerprints).toEqual([]);
+    expect(g({ ...PROD_ENV, DATABASE_URL: url(PROD_HOST) }, "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
+  });
+  it("approves only loopback disposable databases, for local and CI, with the test runner role", () => {
+    for (const t of cfg!.isolated) {
+      expect(t.contexts.every((c) => c === "local" || c === "ci")).toBe(true);
+      expect(t.roles).toEqual(["nexus_test_runner"]);
+    }
+    for (const db of ["nexus_test", "nexus_e2e", "nexus_scale_test", "nexus_signup_race_test", "nexus_dev"]) {
+      expect(g({ ...LOCAL_ENV, DATABASE_URL: `postgres://nexus_test_runner@127.0.0.1:5432/${db}` }, "direct", cfg).code, db).toBe(0);
+    }
+    expect(g({ ...PREVIEW_ENV, DATABASE_URL: LOCAL, MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", cfg).code).toBe(1);
+  });
+  it("the override file is honoured only for tests outside Vercel", () => {
+    expect(loadConfig({ NODE_ENV: "production", NEXUS_MIGRATION_TARGETS_FILE: "/nonexistent" })).not.toBeNull();
+    expect(loadConfig({ NODE_ENV: "test", VERCEL: "1", NEXUS_MIGRATION_TARGETS_FILE: "/nonexistent" })).not.toBeNull();
+    expect(loadConfig({ NODE_ENV: "test", NEXUS_MIGRATION_TARGETS_FILE: "/nonexistent" })).toBeNull();
+  });
+});
+
+describe("DP5 static entry-point review", () => {
+  const root = process.cwd();
+  const migrate = readFileSync(path.join(root, "scripts", "migrate.ts"), "utf8");
+  const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  it("the direct runner evaluates the guard before it creates any connection", () => {
+    const guard = migrate.indexOf('checkMigrationAuthorization("direct")');
+    expect(guard).toBeGreaterThan(0);
+    expect(guard).toBeLessThan(migrate.indexOf("new Client("));
+    expect(migrate).not.toContain("MIGRATE_OPTIONAL");
+  });
+  it("vercel-build goes through the orchestrator; no npm script runs the runner around the guard", () => {
+    expect(pkg.scripts["vercel-build"]).toBe("tsx scripts/vercel-build.ts");
+    for (const [name, cmd] of Object.entries(pkg.scripts)) {
+      if (cmd.includes("migrate.ts")) expect(cmd, name).toMatch(/^tsx scripts\/migrate\.ts$/);
+      expect(cmd, name).not.toContain("MIGRATE_OPTIONAL");
+    }
+  });
+  it("the orchestrator runs the guard first and the runner only after it", () => {
+    const src = readFileSync(path.join(root, "scripts", "vercel-build.ts"), "utf8");
+    expect(src.indexOf("cmds.guard")).toBeLessThan(src.indexOf("cmds.runner"));
+  });
+});
