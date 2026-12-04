@@ -78,6 +78,10 @@ describe(`resolver invariants (${GRID.length} context combinations)`, () => {
     }
   });
 
+  it("suggestions are never empty: a context that matches nothing falls back to neutral", () => {
+    for (const ctx of GRID) expect(resolveCapabilities(ctx).suggested.length, JSON.stringify(ctx)).toBeGreaterThan(0);
+  });
+
   it("every suggestion carries a reason, and suggestions stay bounded", () => {
     for (const ctx of GRID) {
       const r = resolveCapabilities(ctx);
@@ -88,7 +92,7 @@ describe(`resolver invariants (${GRID.length} context combinations)`, () => {
   });
 
   it("with no specific context the suggestion is neutral: no sales, tenders or marketing are assumed", () => {
-    for (const ctx of GRID.filter((c) => !hasContext(c))) {
+    for (const ctx of GRID.filter((c) => !hasContext(c) || resolveCapabilities(c).neutral)) {
       const r = resolveCapabilities(ctx);
       expect(r.neutral).toBe(true);
       expect(r.suggested.length).toBeGreaterThan(0);
@@ -287,6 +291,6 @@ describe("UP-2: relevantFunctions from metadata equals the previous code for eve
       expect(relevantFunctions(a), JSON.stringify(a)).toEqual(legacyRelevantFunctions(a));
       n++;
     }
-    expect(n).toBe(7 * 5 * 64);
+    expect(n).toBe((IND.length + 1) * (BUSINESS_TYPES.length + 1) * 64);
   });
 });

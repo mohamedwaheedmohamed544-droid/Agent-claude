@@ -13,6 +13,7 @@ async function toNeedsStep(page: import("@playwright/test").Page, industry: stri
   await page.getByLabel("Email").fill(`rel-${randomUUID().slice(0, 8)}@example.com`);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("radio", { name: /An organization/ }).click();
   await page.getByLabel("Company name").fill("Bina Construction");
   await page.getByRole("radio", { name: industry }).click();
   await page.getByRole("radio", { name: "50–100 employees" }).click();
@@ -122,6 +123,7 @@ test("Arabic: suggestions, toggle and direction", async ({ page }) => {
   await page.getByRole("textbox").nth(1).fill(`ar-${randomUUID().slice(0, 8)}@example.com`);
   await page.locator('input[type="password"]').fill(PASSWORD);
   await page.getByRole("button", { name: "متابعة" }).click();
+  await page.getByRole("radio", { name: /جهة أو شركة/ }).click();
   await page.getByRole("textbox").first().fill("بناء");
   await page.getByRole("radio", { name: "التوظيف والموارد البشرية" }).click();
   await page.getByRole("radio", { name: "٥٠–١٠٠ موظف" }).click();

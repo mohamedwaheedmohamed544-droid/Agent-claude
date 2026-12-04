@@ -29,6 +29,9 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
 
   // Step 2 — company (4 questions); missing answers are caught before moving on
   await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Choose who this workspace is for.")).toBeVisible();
+  await page.getByRole("radio", { name: /An organization/ }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("Enter your company name.")).toBeVisible();
   await page.getByLabel("Company name").fill("Masar Advisory");
   await page.getByRole("radio", { name: "Consulting & professional services" }).click();
@@ -38,7 +41,7 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
 
   // Step 3 — what the digital team should handle + email provider
   for (const name of ["Proposals & tenders", "Reports & KPIs", "Market & competitor research", "Meetings, scheduling & email follow-up", "Finding clients & sales follow-up"]) {
-    await page.getByRole("button", { name }).click();
+    await page.locator("[data-help-areas]").getByRole("button", { name }).click();
   }
   await page.getByRole("radio", { name: "Microsoft 365 (Outlook)" }).click();
   await page.getByRole("button", { name: "Create account & propose my team" }).click();

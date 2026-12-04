@@ -11,6 +11,7 @@ async function signupViaUi(page: Page) {
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("radio", { name: /An organization/ }).click();
   await page.getByLabel("Company name").fill("Mona Co");
   await page.getByRole("radio", { name: "Technology & digital services" }).click();
   await page.getByRole("radio", { name: "1–9 employees" }).click();

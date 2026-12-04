@@ -76,7 +76,7 @@ export interface Resolution {
 }
 
 export function resolveCapabilities(ctx: CapabilityContext, catalogue: readonly Capability[] = CAPABILITIES): Resolution {
-  const neutral = !hasContext(ctx);
+  let neutral = !hasContext(ctx);
   const ranked = catalogue.map((c, i) => ({ s: scoreCapability(c, ctx), i }))
     .sort((a, b) => b.s.score - a.s.score || a.i - b.i).map((x) => x.s);
   const fitsType = (s: ScoredCapability) => !s.signals.some((x) => x.kind === "not_for_workspace_type");
@@ -91,8 +91,14 @@ export function resolveCapabilities(ctx: CapabilityContext, catalogue: readonly 
     suggested = [...sel, ...fill.slice(0, Math.max(0, MAX_SUGGESTED - sel.length))];
   } else {
     const contextual = ranked.filter((s) => s.contextual && (fitsType(s) || strong(s)));
-    const must = contextual.filter(strong);
-    suggested = [...must, ...contextual.filter((s) => !strong(s)).slice(0, Math.max(0, MAX_SUGGESTED - must.length))];
+    if (!contextual.length) {
+      // The context matched nothing in the registry (e.g. an industry with no affinities yet): neutral, never empty.
+      neutral = true;
+      suggested = ranked.filter((s) => s.capability.meta.baseline >= NEUTRAL_BASELINE && fitsType(s)).slice(0, MAX_SUGGESTED);
+    } else {
+      const must = contextual.filter(strong);
+      suggested = [...must, ...contextual.filter((s) => !strong(s)).slice(0, Math.max(0, MAX_SUGGESTED - must.length))];
+    }
   }
   return { ranked, suggested, neutral };
 }

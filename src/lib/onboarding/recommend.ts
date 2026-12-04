@@ -8,9 +8,10 @@
  * always shown, so nothing the customer picked can disappear when the context changes.
  */
 import { resolveCapabilities, type CapabilityContext } from "../capabilities/resolve";
+import { professionFunctions } from "../capabilities/context";
 import { HELP_AREAS, INDUSTRIES, type Bi, type HelpArea, type SizeKey } from "./schema";
 
-export interface HelpContext extends Omit<CapabilityContext, "selected"> { size?: SizeKey }
+export interface HelpContext extends Omit<CapabilityContext, "selected"> { size?: SizeKey; profession?: string }
 export interface HelpRecommendation {
   /** Suggested areas, most relevant first. */
   recommended: HelpArea[];
@@ -24,18 +25,20 @@ export interface HelpRecommendation {
 
 const NO_CONTEXT: Bi = { en: "General suggestions. Choose your industry above for more specific ones", ar: "اقتراحات عامة. اختر قطاعك أعلاه لاقتراحات أدق" };
 const OTHER_INDUSTRY: Bi = { en: "General suggestions. Your industry doesn't tell us more, so pick what fits", ar: "اقتراحات عامة. قطاعك لا يحدد أكثر من ذلك، فاختر ما يناسبك" };
-const FOR_TEAMS: Bi = { en: "Suggested for the teams you chose", ar: "مقترحة للفرق التي اخترتها" };
+const FOR_TEAMS: Bi = { en: "Suggested for your work and the teams you chose", ar: "مقترحة لعملك وللفرق التي اخترتها" };
 
 function reasonFor(ctx: HelpContext, neutral: boolean): Bi {
-  if (neutral) return ctx.industry === "other" ? OTHER_INDUSTRY : NO_CONTEXT;
-  if (ctx.functions?.length) return FOR_TEAMS;
+  if (neutral) return ctx.industry ? OTHER_INDUSTRY : NO_CONTEXT;
+  if (ctx.functions?.length || professionFunctions(ctx.profession).length) return FOR_TEAMS;
   const ind = INDUSTRIES.find((i) => i.key === ctx.industry);
   return ind ? { en: `Suggested for ${ind.label.en}`, ar: `مقترحة لقطاع ${ind.label.ar}` } : NO_CONTEXT;
 }
 
 export function recommendHelpAreas(ctx: HelpContext): HelpRecommendation {
   // Selections are deliberately not passed: chips must not jump around as the customer clicks them.
-  const r = resolveCapabilities({ workspaceType: ctx.workspaceType, industry: ctx.industry, functions: ctx.functions, objectives: ctx.objectives });
+  // Profession is a lens over functions (data in PROFESSIONS), merged with the teams the customer chose.
+  const functions = [...new Set([...(ctx.functions ?? []), ...professionFunctions(ctx.profession)])];
+  const r = resolveCapabilities({ workspaceType: ctx.workspaceType, industry: ctx.industry, functions, objectives: ctx.objectives });
   const recommended = r.suggested.map((s) => s.capability.area);
   const chosen = new Set(recommended.map((h) => h.key));
   return { recommended, more: HELP_AREAS.filter((h) => !chosen.has(h.key)), reason: reasonFor(ctx, r.neutral), neutral: r.neutral };

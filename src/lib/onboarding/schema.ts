@@ -35,9 +35,45 @@ export const INDUSTRIES = [
   o("technology", "Technology & digital services", "التقنية والخدمات الرقمية"),
   o("recruitment", "Recruitment & HR services", "التوظيف والموارد البشرية"),
   o("business_services", "Business support & operations services", "خدمات دعم الأعمال والعمليات"),
-  o("other", "Other", "أخرى"),
+  // D-I1 taxonomy extension (additive; capability relevance comes from metadata, never from per-industry code).
+  o("construction", "Construction & engineering", "المقاولات والهندسة"),
+  o("retail_ecommerce", "Retail & e-commerce", "التجزئة والتجارة الإلكترونية"),
+  o("financial_services", "Financial services", "الخدمات المالية"),
+  o("healthcare", "Healthcare", "الرعاية الصحية"),
+  o("education", "Education & training", "التعليم والتدريب"),
+  o("manufacturing", "Manufacturing & industry", "التصنيع والصناعة"),
+  o("real_estate", "Real estate & property", "العقارات"),
+  o("hospitality", "Hospitality, food & tourism", "الضيافة والأغذية والسياحة"),
+  o("logistics", "Logistics & transport", "الخدمات اللوجستية والنقل"),
+  o("public_sector", "Government & public sector", "القطاع الحكومي والعام"),
+  o("nonprofit", "Non-profit & community", "القطاع غير الربحي والمجتمعي"),
+  o("legal", "Legal services", "الخدمات القانونية"),
+  o("other", "Other (tell us)", "أخرى (اذكرها)"),
 ] as const;
 export type IndustryKey = (typeof INDUSTRIES)[number]["key"];
+
+/** What a person does. A lens over the same capabilities: each profession maps to business functions (data). */
+export interface Profession extends Option { functions: readonly FunctionKey[] }
+const pr = (key: string, en: string, ar: string, functions: FunctionKey[]): Profession => ({ key, label: { en, ar }, functions });
+export const PROFESSIONS: Profession[] = [
+  pr("executive", "Founder, owner or executive", "مؤسس أو مالك أو مدير تنفيذي", ["operations", "research"]),
+  pr("operations_admin", "Operations or administration", "العمليات أو الشؤون الإدارية", ["operations"]),
+  pr("project_manager", "Project or delivery manager", "مدير مشاريع أو تنفيذ", ["delivery"]),
+  pr("finance", "Finance or accounting", "المالية أو المحاسبة", ["finance"]),
+  pr("hr", "HR or people management", "الموارد البشرية", ["hr"]),
+  pr("recruiter", "Recruiter", "أخصائي توظيف", ["recruitment", "hr"]),
+  pr("sales", "Sales or business development", "المبيعات أو تطوير الأعمال", ["sales"]),
+  pr("marketing", "Marketing or communications", "التسويق أو الاتصال", ["marketing"]),
+  pr("customer_service", "Customer service or support", "خدمة العملاء أو الدعم", ["customer_support"]),
+  pr("analyst_researcher", "Analyst or researcher", "محلل أو باحث", ["research"]),
+  pr("consultant", "Consultant or advisor", "مستشار", ["research", "delivery"]),
+  pr("engineer_technical", "Engineer or technical specialist", "مهندس أو أخصائي تقني", ["delivery"]),
+  pr("legal_compliance", "Legal or compliance", "الشؤون القانونية أو الامتثال", ["operations"]),
+  pr("educator_trainer", "Teacher or trainer", "معلم أو مدرب", ["research"]),
+  pr("freelancer", "Freelancer or independent professional", "مستقل أو مهني حر", ["sales", "delivery"]),
+  pr("other", "Other (tell us)", "أخرى (اذكرها)", []),
+];
+export const PROFESSION_BY_KEY = new Map(PROFESSIONS.map((x) => [x.key, x]));
 
 export const SIZES = [
   o("1-9", "1–9 employees", "١–٩ موظفين"), o("10-24", "10–24 employees", "١٠–٢٤ موظفًا"),
@@ -224,6 +260,11 @@ export const AnswersSchema = z.object({
     size: z.enum(keysOf(SIZES)),
     businessType: z.enum(keysOf(BUSINESS_TYPES)).optional(),
     language: z.enum(keysOf(LANGUAGES)),
+    /** ONB-2: who the workspace is for. Absent in answers saved before ONB-2 (unspecified, never guessed). */
+    workspaceType: z.enum(["individual", "team", "organization"]).optional(),
+    /** ONB-2: the person's profession (key) and, for "other", their own words (provided text, not interpreted). */
+    profession: z.string().max(40).refine((k) => PROFESSION_BY_KEY.has(k), "Unknown profession").optional(),
+    professionOther: text(120),
   }),
   business: z.object({
     offerings: z.array(z.string().trim().min(1).max(120)).max(10).default([]),
@@ -438,14 +479,37 @@ export const EMAIL_PROVIDERS = [
   o("none", "No company email", "لا يوجد بريد للشركة"),
 ] as const;
 
+export const WORKSPACE_TYPE_OPTIONS = [
+  o("individual", "Just me", "أنا فقط", { en: "A personal workspace. No company details needed.", ar: "مساحة شخصية. لا حاجة لبيانات شركة." }),
+  o("team", "A team", "فريق", { en: "A team or department inside an organization.", ar: "فريق أو قسم داخل جهة." }),
+  o("organization", "An organization", "جهة أو شركة", { en: "A company, institution or organization.", ar: "شركة أو مؤسسة أو جهة." }),
+] as const;
+
+/**
+ * Quick sign-up (ONB-2, decision D-P2). Only what is needed to propose a team; everything new is optional, so answers
+ * saved before ONB-2 still validate. Company name and size are asked of teams and organizations, not individuals.
+ * The email provider is optional (integrations are progressive).
+ */
 export const QuickAnswersSchema = z.object({
-  companyName: z.string().trim().min(1, "Enter your company name").max(120),
+  workspaceType: z.enum(["individual", "team", "organization"]).optional(),
+  companyName: z.string().trim().max(120).default(""),
   country: z.enum(keysOf(COUNTRIES)).default("SA"),
-  industry: z.enum(keysOf(INDUSTRIES), { message: "Choose your industry" }),
-  size: z.enum(keysOf(SIZES), { message: "Choose your company size" }),
+  industry: z.enum(keysOf(INDUSTRIES), { message: "Choose your industry or field" }),
+  industryOther: z.string().trim().max(120).default(""),
+  profession: z.string().max(40).refine((k) => PROFESSION_BY_KEY.has(k), "Unknown profession").optional(),
+  professionOther: z.string().trim().max(120).default(""),
+  size: z.enum(keysOf(SIZES)).optional(),
   language: z.enum(keysOf(LANGUAGES), { message: "Choose a working language" }),
+  functions: z.array(z.enum(keysOf(FUNCTIONS))).max(FUNCTIONS.length).default([]),
+  objectives: z.array(z.enum(keysOf(OBJECTIVES))).max(OBJECTIVES.length).default([]),
   help: z.array(z.string().refine((k) => HELP_BY_KEY.has(k), "Unknown option")).min(1, "Choose at least one area").max(HELP_AREAS.length),
-  email: z.enum(keysOf(EMAIL_PROVIDERS), { message: "Choose your email provider" }),
+  customNeeds: z.string().trim().max(500).default(""),
+  email: z.enum(keysOf(EMAIL_PROVIDERS)).optional(),
+}).superRefine((q, ctx) => {
+  if (q.workspaceType !== "individual") {
+    if (!q.companyName) ctx.addIssue({ code: "custom", path: ["companyName"], message: "Enter your company name" });
+    if (!q.size) ctx.addIssue({ code: "custom", path: ["size"], message: "Choose your company size" });
+  }
 });
 export type QuickAnswers = z.infer<typeof QuickAnswersSchema>;
 
@@ -458,15 +522,25 @@ export function expandQuick(q: QuickAnswers): Answers {
   const areas = q.help.map((k) => HELP_BY_KEY.get(k)!);
   const uniq = <T,>(xs: T[]) => [...new Set(xs)];
   const functions: Record<string, FunctionAnswer> = {};
+  // Teams the customer said will use Nexus exist ("internal"); areas they asked help with are "help".
+  for (const f of q.functions ?? []) functions[f] = { status: "internal", teamSize: null, notes: "" };
   for (const a of areas) {
     const fn = a.functionByIndustry?.[q.industry] ?? a.function;
     functions[fn] = { status: "help", teamSize: null, notes: "" };
   }
+  const individual = q.workspaceType === "individual";
   const tool = q.email === "google_workspace" || q.email === "microsoft_365" ? [q.email] : [];
+  const email = q.email;
   const sys = (other = "") => (q.email === "none" ? { tools: [], other: "", none: true } : { tools: tool, other, none: false });
   return AnswersSchema.parse({
-    identity: { companyName: q.companyName, country: q.country, locations: [], industry: q.industry, subIndustry: "", website: "", size: q.size, language: q.language },
-    business: { offerings: [], targetCustomers: "", revenueChannels: [], objectives: [], challenges: [], otherChallenges: "" },
+    identity: {
+      // An individual needs no company: the workspace is named after nothing they did not say.
+      companyName: q.companyName || (individual ? "Personal workspace" : ""), country: q.country, locations: [], industry: q.industry,
+      subIndustry: q.industry === "other" ? q.industryOther : "", website: "",
+      size: q.size ?? (individual ? "1-9" : undefined), language: q.language,
+      workspaceType: q.workspaceType, profession: q.profession, professionOther: q.profession === "other" ? q.professionOther : "",
+    },
+    business: { offerings: [], targetCustomers: "", revenueChannels: [], objectives: q.objectives ?? [], challenges: [], otherChallenges: q.customNeeds ?? "" },
     structure: { functions },
     work: {
       repetitiveTasks: uniq(areas.flatMap((a) => a.tasks ?? [])), timeConsumingTasks: [],
@@ -474,7 +548,8 @@ export function expandQuick(q: QuickAnswers): Answers {
       followUps: uniq(areas.flatMap((a) => a.followUps ?? [])), approvalAreas: [], humanOnly: [], otherHumanOnly: "", sensitiveData: [],
       helpAreas: q.help,
     },
-    systems: { email: sys(q.email === "other" ? "Other email provider" : ""), calendar: q.email === "other" ? undefined : sys() },
+    // Email is optional: when the customer did not answer, no system is recorded (not "none", not a guess).
+    systems: email === undefined ? {} : { email: sys(email === "other" ? "Other email provider" : ""), calendar: email === "other" ? undefined : sys() },
     priorities: { ranked: [] },
   });
 }
