@@ -233,6 +233,14 @@ export function generateBlueprint(a: Answers): WorkforceBlueprint {
       basis: [basis("function", fn, STATUS_TEXT[st])], origin: "provided" });
   }
 
+  // QA-24: needs no capability covers yet go to a controlled review: shown in the proposal, never mapped to an
+  // invented capability or agent. The customer can add agents for them during review or later.
+  if (a.business.otherChallenges) {
+    openQuestions.push({ key: "custom_requirements", origin: "provided",
+      text: bi(`Not yet covered by a ready-made capability, so no agent was added for it: "${a.business.otherChallenges}". You can add an agent for it during review, or ask us to cover it.`,
+        `غير مشمول بقدرة جاهزة بعد، لذلك لم يُضف وكيل له: "${a.business.otherChallenges}". يمكنك إضافة وكيل له أثناء المراجعة أو طلب تغطيته.`) });
+  }
+
   // An individual's workspace has no departments: agents sit with the orchestrator (owner directive §9).
   if (a.identity.workspaceType === "individual") {
     for (const ag of agents) ag.departmentKey = "executive";

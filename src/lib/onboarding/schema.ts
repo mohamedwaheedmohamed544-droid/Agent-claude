@@ -502,10 +502,12 @@ export const QuickAnswersSchema = z.object({
   language: z.enum(keysOf(LANGUAGES), { message: "Choose a working language" }),
   functions: z.array(z.enum(keysOf(FUNCTIONS))).max(FUNCTIONS.length).default([]),
   objectives: z.array(z.enum(keysOf(OBJECTIVES))).max(OBJECTIVES.length).default([]),
-  help: z.array(z.string().refine((k) => HELP_BY_KEY.has(k), "Unknown option")).min(1, "Choose at least one area").max(HELP_AREAS.length),
+  help: z.array(z.string().refine((k) => HELP_BY_KEY.has(k), "Unknown option")).max(HELP_AREAS.length).default([]),
   customNeeds: z.string().trim().max(500).default(""),
   email: z.enum(keysOf(EMAIL_PROVIDERS)).optional(),
 }).superRefine((q, ctx) => {
+  // QA-24: a requirement no capability covers is valid on its own; it goes to review, nothing is invented for it.
+  if (!q.help.length && !q.customNeeds) ctx.addIssue({ code: "custom", path: ["help"], message: "Choose at least one area or describe what you need" });
   if (q.workspaceType !== "individual") {
     if (!q.companyName) ctx.addIssue({ code: "custom", path: ["companyName"], message: "Enter your company name" });
     if (!q.size) ctx.addIssue({ code: "custom", path: ["size"], message: "Choose your company size" });

@@ -26,7 +26,7 @@ export function companyError(d: QuickDraft): string | null {
   return null;
 }
 export function needsError(d: QuickDraft): string | null {
-  if (!d.help.length) return "onb.su.err.help";
+  if (!d.help.length && !d.customNeeds?.trim()) return "onb.su.err.help";
   return null;
 }
 
