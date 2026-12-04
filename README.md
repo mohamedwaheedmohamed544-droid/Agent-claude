@@ -94,9 +94,13 @@ npm test                 # 158 unit/integration tests against a real Postgres te
 npm run build && npm run test:e2e   # 34 Playwright tests: API, tenant isolation, onboarding, workflows, desktop UI, mobile, agents, office — against `next start`
 ```
 
-Tests need a local PostgreSQL with pgvector; databases are configured by `TEST_DATABASE_URL` (default
-`postgres://postgres@127.0.0.1:5432/nexus_test`) and `E2E_DATABASE_URL` (default `…/nexus_e2e`). Test setup refuses
-to reset any database whose name does not contain `test`/`e2e`.
+Tests need a local PostgreSQL 15+ with pgvector. Provision the disposable databases once with
+`sudo -u postgres bash scripts/test-db/provision-local.sh` (role `nexus_test_runner`; databases `nexus_test`, `nexus_e2e`,
+`nexus_scale_test`, `nexus_signup_race_test`, each carrying a superuser-owned disposable marker). Test setup **drops the
+`public` schema**, so it runs only with `NEXUS_ALLOW_TEST_DB_RESET=1` and only when `tests/db-reset-guard.ts` accepts the
+target: loopback host, allowlisted database, role `nexus_test_runner`, no URL parameters, no `PG*` overrides, no Vercel
+environment, and the marker on the live connection. `TEST_DATABASE_URL` and `E2E_DATABASE_URL` default to those
+databases.
 
 The **mock LLM** (`NEXUS_LLM_PROVIDER=mock`) is a deterministic stand-in used only by automated tests. It is blocked in
 production unless explicitly overridden, and every mock answer is labelled `[mock]`.

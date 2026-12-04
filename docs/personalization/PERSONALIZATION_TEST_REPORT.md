@@ -1,0 +1,52 @@
+# Personalization — test report
+
+## Environment
+
+- Claude Code hosted workspace (Linux, Ubuntu 24.04). **This is not the owner's computer.**
+- Toolchain: Node 22.23.5, npm 10.9.9, Next.js 16.4.6, Vitest 5, Playwright 1.63.0 with the pre-installed Chromium.
+- Database: **local** PostgreSQL 16.15 on 127.0.0.1:5432, with pgvector 0.6.0, pgcrypto and citext installed in the `extensions` schema.
+  - The disposable databases `nexus_test`, `nexus_e2e`, `nexus_scale_test` and `nexus_signup_race_test` are provisioned by `scripts/test-db/provision-local.sh` and owned by `nexus_test_runner` (not a superuser).
+  - `nexus_dev` is for the running app.
+  - No remote database, no Vercel, no Neon, no production credentials.
+  - All model calls go to the mock provider (`NEXUS_LLM_PROVIDER=mock`). **This says nothing about live model quality.**
+- Pre-existing databases `nexus_test` and `nexus_e2e`, left by earlier runs in this container, were **renamed** to `*_legacy_20261204`, not dropped.
+
+## Runs
+
+All times are UTC on 2026-12-04, on branch `personalization/hosted-integration`.
+
+| # | Command | Code under test | Result | Exit |
+|---|---|---|---|---|
+| 1 | `npx vitest run tests/db-reset-guard.test.ts` **without** `NEXUS_ALLOW_TEST_DB_RESET` | 0.0b working tree | Global setup refused: "NEXUS_ALLOW_TEST_DB_RESET=1 is required". **Nothing was reset.** | 1 (expected) |
+| 2 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run tests/db-reset-guard.test.ts` (first run) | 0.0b working tree | 46 passed, **1 failed**: the runner could forge a marker in a database it owns. Fixed with the superuser-ownership check. | 1 |
+| 3 | Same as #2 | 0.0b, fixed | **47 passed** | 0 |
+| 4 | `npm run typecheck` / `npm run lint` | 0.0b | 0 errors / 0 errors, 12 warnings (all pre-existing, in untouched files) | 0 / 0 |
+| 5 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx vitest run` (full suite) | main + 0.0a + 0.1 + 0.0b, 12:15–12:16 | **72 files, 669 tests passed**, 0 failed, 0 skipped (73.0 s) | 0 |
+| 6 | Same as #5 | + onboarding relevance (`1680785` content), 12:20–12:21 | **73 files, 688 tests passed**, 0 failed, 0 skipped (74.1 s) | 0 |
+| 7 | `npm run build` (plain `next build`, no `DATABASE_URL`; `vercel-build` was **not** used) | as #6 | Success | 0 |
+| 8 | `NEXUS_ALLOW_TEST_DB_RESET=1 npx playwright test --trace off` (all 20 projects), 12:21–12:30 | as #6 | **79 passed, 1 failed**: the new mobile check found 60 px of horizontal overflow on sign-up step 3 | 1 |
+| 9 | Diagnosis (Playwright probe against the app on port 3000) | as #6 | The overflow is **pre-existing**: the `auth-form.tsx` footer, unchanged from main. It happens even with the new chip hidden. | — |
+| 10 | `npx playwright test --project=onboarding-relevance --project=onboarding --project=mobile --project=responsive --project=desktop` | + footer fix (`b33b6b9`) | **17 passed**, 0 failed | 0 |
+
+After the footer fix, the other 15 E2E projects (api, tenancy, hardening, admin-panel, billing, customer-billing, admin-skills, mfa, organizations, data, learning, workflows, agents, office, skills-hidden) were **not re-run**. Their last result is run #8, where all of them passed. The fix changes one CSS class on the sign-up page.
+
+## New and changed tests
+
+| Test | What it proves |
+|---|---|
+| `tests/db-reset-guard.test.ts` (47) | Refuses each of these before connecting:<ul><li>missing opt-in;</li><li>hosted indicators;</li><li>libpq overrides;</li><li>remote or pooler hosts, and a host that merely contains "localhost";</li><li>other ports;</li><li>a "test" substring alone;</li><li>the dev database, or another suite's database;</li><li>a superuser;</li><li>URL parameters.</li></ul>No connection is opened when the pre-check fails. On a live connection it refuses: no marker; the wrong database; a superuser; a marker forged by the runner. The runner cannot alter the marker. |
+| `tests/onboarding-recommend.test.ts` (19) | <ul><li>Catalogue integrity and bilingual labels.</li><li>Legacy keys unchanged.</li><li>Every industry: suggestions and the rest together cover every area exactly once.</li><li>Recruitment & HR: HR areas first, no sales or tenders.</li><li>Neutral default.</li><li>Tenders only for consulting.</li><li>Deterministic.</li><li>No silent loss of selections.</li><li>The server accepts any valid key.</li><li>Internal HR → `hr`, client recruitment → `recruitment`.</li><li>An HR-only blueprint has the HR Coordinator and no Business Development or proposal roles.</li></ul> |
+| `e2e/onboarding-relevance.spec.ts` (4) | Real browser: <ul><li>HR context ordering;</li><li>"Show all" by keyboard;</li><li>a selection survives collapsing, Back and an industry change;</li><li>the proposal = 1 agent (HR Coordinator), 0 Business Development or proposal agents;</li><li>"Other" is neutral;</li><li>Arabic RTL;</li><li>390 px with no overflow.</li></ul> |
+| `tests/signup-race.test.ts` | Now resets a pre-provisioned database through the guard (it used to `DROP/CREATE DATABASE`) |
+
+## Not executed
+
+- The scale suite (`vitest.scale.config.mts`, 10k skills). It is now routed through the guard, but was not run in this session.
+- COP Appendix A tests (no COP code exists yet).
+- Live provider tests.
+- Anything against Vercel or Neon.
+- The 14-scenario acceptance matrix (handover §11). Only the HR, "Other" and consulting (existing spec) scenarios are covered; the other contexts cannot be selected until D-P2.
+
+## Screenshots
+
+`onboarding-hr-en.png`, `onboarding-hr-ar.png` and `onboarding-hr-mobile.png`, generated by the Playwright spec with `QA_SCREENSHOTS` set.
