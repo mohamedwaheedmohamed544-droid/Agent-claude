@@ -162,7 +162,9 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             {mode === "signup" && step === 1 && <CompanyFields value={company} onChange={setCompany} />}
             {mode === "signup" && step === 2 && <NeedsFields value={company} onChange={setCompany} />}
             {error && <Alert tone="danger">{error}</Alert>}
-            <div className="flex gap-2">
+            {/* flex-wrap: on a phone the long "Create account & propose my team" button moves under "Back" instead of
+                pushing the page wider than the screen. */}
+            <div className="flex flex-wrap gap-2">
               {mode === "signup" && step > 0 && (
                 <Button type="button" variant="outline" size="lg" onClick={() => goTo(step - 1)} icon={<ArrowLeft className="size-4 rtl:rotate-180" />}>{t("onb.back")}</Button>
               )}
