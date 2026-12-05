@@ -18,15 +18,15 @@
  * transaction lock is held exactly while the transaction is open, on direct and pooled endpoints alike, and is
  * released by the server if the connection drops (process crash, function timeout).
  *
- * Loss of the lock connection during a mutation fails the holder closed, at three points:
- *  - before a write: every further workforce write in the holder's context gets 503 `workforce_lock_lost`;
- *  - at the commit boundary: every transaction started under the lock re-checks, inside that transaction and
- *    immediately before COMMIT, that the lock's server session still holds the lock (pg_locks). If not, it rolls back,
- *    so a write that was in flight when the lock was lost does not commit;
- *  - after the holder: the holder fails with `workforce_lock_lost`.
- * Writes that committed before the loss stay committed (each was individually checked). Residual window: a loss
- * between the in-transaction check and COMMIT itself (one round trip) is not fenced; single statements outside
- * transaction() are fenced only by the before-write check.
+ * Every write made while the lock is held runs ON THE LOCK'S OWN SESSION, inside its open transaction (db.ts
+ * withBoundSession: query() and transaction() without an explicit client are routed there; each statement or
+ * transaction gets its own savepoint, so a failing step undoes only itself, as on its own connection). Consequences:
+ *  - one COMMIT covers the lock and every write made under it: there is no gap between a fence and a commit;
+ *  - standalone statements are protected exactly like transactions;
+ *  - if the lock connection is lost, the server aborts that one transaction: nothing written under the lock commits,
+ *    the holder fails with 503 `workforce_lock_lost`, and further writes in its context are refused;
+ *  - the holder's result is returned only after that COMMIT succeeded.
+ * Readers outside the holder see the changes only after the COMMIT (all at once).
  *
  * Bounded waiting: a waiter gives up after LOCK_WAIT_MS (pool checkout and lock wait) and gets 409 `workforce_busy`.
  * Connections: at most DB_LOCK_POOL_MAX (default 2) per server instance, only while a mutation runs; idle ones close
@@ -34,7 +34,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool, type PoolClient } from "pg";
-import { normalizeSslMode, withPreCommitCheck } from "../db";
+import { normalizeSslMode, withBoundSession } from "../db";
 import { AppError } from "../errors";
 
 declare global {
@@ -45,6 +45,8 @@ interface Lease { workspaceId: string; lost: boolean; pid: number; key: string }
 const held = new AsyncLocalStorage<ReadonlyMap<string, Lease>>();
 const queues = new Map<string, Promise<void>>();
 
+/** Same per-statement limit as the application pool (db.ts). */
+const STATEMENT_TIMEOUT_MS = 30_000;
 const lockWaitMs = () => Number(process.env.WORKFORCE_LOCK_WAIT_MS ?? 60_000);
 /** Backstop: the server ends a lock transaction left idle this long (a hung holder cannot block a workspace forever). */
 const IDLE_TX_TIMEOUT = "15min";
@@ -105,12 +107,24 @@ async function withAdvisoryLock<T>(workspaceId: string, fn: () => Promise<T>): P
       if ((e as { code?: string }).code === "55P03") throw busy();
       throw e;
     }
-    // The server session holding the lock (stable for the open transaction, also behind a transaction pooler).
+    // The lock wait is over: from here the session runs the holder's writes, with the application's usual limits.
+    await client.query(`SET LOCAL lock_timeout = 0`);
+    await client.query(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`);
     lease.pid = (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
     const leases = new Map(held.getStore() ?? []);
     leases.set(workspaceId, lease);
-    const result = await held.run(leases, () => withPreCommitCheck((c) => fenceAtCommit(lease, c), fn));
+    const mapError = (e: unknown) => (lease.lost || isConnectionLoss(e) ? ((lease.lost = true), lost()) : e);
+    const result = await held.run(leases, () => withBoundSession(client, fn, mapError));
     if (lease.lost) throw lost();
+    // Commit the lock and every write made under it, as one unit. Only then is the result returned.
+    try {
+      await client.query("COMMIT");
+    } catch (e) {
+      broken = true;
+      lease.lost = true;
+      throw isConnectionLoss(e) ? lost() : e;
+    }
+    open = false;
     return result;
   } catch (e) {
     if (lease.lost && !(e instanceof AppError && e.code === "workforce_lock_lost")) {
@@ -120,23 +134,19 @@ async function withAdvisoryLock<T>(workspaceId: string, fn: () => Promise<T>): P
   } finally {
     // COMMIT (or ROLLBACK after an error) ends the transaction and releases the lock. If that fails, the connection is
     // destroyed: the server then aborts the transaction, which releases the lock.
-    if (open) await client.query(lease.lost ? "ROLLBACK" : "COMMIT").catch(() => { broken = true; });
+    // Any path that did not commit rolls back (releasing the lock); a broken connection is destroyed, and the server
+    // then aborts the transaction, which also releases the lock.
+    if (open) await client.query("ROLLBACK").catch(() => { broken = true; });
     client.off("error", onError);
     client.release(broken || lease.lost);
   }
 }
 
-/** Commit-boundary fence: inside the write transaction, the lock must still be held by the lock's server session. */
-async function fenceAtCommit(lease: Lease, c: { query: PoolClient["query"] }): Promise<void> {
-  if (lease.lost) throw lost();
-  const r = await c.query(
-    `SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND pid=$1
-        AND classid = ((hashtext($2)::bigint >> 32) & 4294967295)::oid AND objid = (hashtext($2)::bigint & 4294967295)::oid`,
-    [lease.pid, lease.key]);
-  if (!r.rowCount) {
-    lease.lost = true;
-    throw lost();
-  }
+/** Connection-level failures (terminated session, closed socket): the lock and its transaction are gone. */
+function isConnectionLoss(e: unknown): boolean {
+  const code = (e as { code?: string })?.code ?? "";
+  const msg = (e as Error)?.message ?? "";
+  return /^(57P0[1-3]|08\d{3})$/.test(code) || /Connection terminated|connection.*(closed|ended)|ECONNRESET|EPIPE|Client has encountered a connection error/i.test(msg);
 }
 
 /** Fails closed inside a holder whose lock connection was lost (called on every re-entrant workforce write). */

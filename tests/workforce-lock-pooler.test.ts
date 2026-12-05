@@ -178,14 +178,16 @@ describe.each(targets)("workforce lock through %s", (_name, url) => {
     expect(await marker(u.workspaceId, "lockfence.inflight")).toHaveLength(0); // rolled back
   }, 60_000);
 
-  it("writes committed before the loss stay; the next real workforce write is refused; nothing half-applied", async () => {
+  it("nothing written under a lost lock commits — including earlier finished steps and standalone statements", async () => {
     lockPoolFor(url);
-    const u = await makeUser("Lock fence boundary");
+    const u = await makeUser("Lock bound atomic");
+    const original = (await getAgentRecord(u.workspaceId, "research"))!.description;
     let resume!: () => void; const gate = new Promise<void>((r) => { resume = r; });
     let ready!: () => void; const before = new Promise<void>((r) => { ready = r; });
     let second: unknown = "unset";
     const holder = withWorkforceLock(u.workspaceId, async () => {
-      await updateAgent(u.workspaceId, u.userId, "research", { description: "committed before loss" }, "edit"); // commits under the lock
+      await updateAgent(u.workspaceId, u.userId, "research", { description: "finished step" }, "edit"); // a finished step
+      await query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.standalone')", [u.workspaceId]); // standalone
       ready();
       await gate;
       try { await updateAgent(u.workspaceId, u.userId, "research", { description: "after loss" }, "edit"); second = "applied"; }
@@ -196,27 +198,73 @@ describe.each(targets)("workforce lock through %s", (_name, url) => {
     resume();
     await expect(holder).rejects.toMatchObject({ code: "workforce_lock_lost" });
     expect(second).toBe("workforce_lock_lost");
-    expect((await getAgentRecord(u.workspaceId, "research"))!.description).toBe("committed before loss");
+    expect((await getAgentRecord(u.workspaceId, "research"))!.description).toBe(original); // the finished step did not commit
+    expect(await marker(u.workspaceId, "lockbound.standalone")).toHaveLength(0); // nor did the standalone statement
+  }, 60_000);
+
+  it("a successful holder commits everything at once; outside readers see nothing before, everything after", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock bound visibility");
+    let resume!: () => void; const gate = new Promise<void>((r) => { resume = r; });
+    let ready!: () => void; const written = new Promise<void>((r) => { ready = r; });
+    const holder = withWorkforceLock(u.workspaceId, async () => {
+      await updateAgent(u.workspaceId, u.userId, "research", { description: "atomic update" }, "edit");
+      await query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.visible')", [u.workspaceId]);
+      expect((await getAgentRecord(u.workspaceId, "research"))!.description).toBe("atomic update"); // the holder sees its own writes
+      ready();
+      await gate;
+      return "done";
+    });
+    await written;
+    const outside = await getPool().query("SELECT count(*)::int AS n FROM audit_logs WHERE workspace_id=$1 AND action='lockbound.visible'", [u.workspaceId]);
+    expect(outside.rows[0].n).toBe(0); // not visible before the commit
+    resume();
+    await expect(holder).resolves.toBe("done");
+    expect(await marker(u.workspaceId, "lockbound.visible")).toHaveLength(1);
+    expect((await getAgentRecord(u.workspaceId, "research"))!.description).toBe("atomic update");
+  }, 60_000);
+
+  it("a failing statement inside the holder undoes only itself (autocommit emulation), and the holder continues", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock bound savepoint");
+    const r = await withWorkforceLock(u.workspaceId, async () => {
+      await query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.kept')", [u.workspaceId]);
+      await expect(query("SELECT 1/0")).rejects.toThrow(/division by zero/);
+      await expect(transaction(async (c) => {
+        await c.query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.undone')", [u.workspaceId]);
+        throw new Error("step failed");
+      })).rejects.toThrow("step failed");
+      await query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.after')", [u.workspaceId]);
+      return "ok";
+    });
+    expect(r).toBe("ok");
+    expect(await marker(u.workspaceId, "lockbound.kept")).toHaveLength(1);
+    expect(await marker(u.workspaceId, "lockbound.undone")).toHaveLength(0);
+    expect(await marker(u.workspaceId, "lockbound.after")).toHaveLength(1);
+  }, 60_000);
+
+  it("parallel writes inside one holder are serialized on the session and all commit", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock bound parallel");
+    await withWorkforceLock(u.workspaceId, () => Promise.all(Array.from({ length: 10 }, (_, i) =>
+      i % 2 ? query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.par')", [u.workspaceId])
+        : transaction((c) => c.query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockbound.par')", [u.workspaceId])))));
+    expect(await marker(u.workspaceId, "lockbound.par")).toHaveLength(10);
   }, 60_000);
 
   it("a real agent creation in flight is rolled back as a whole when the lock is lost before it commits", async () => {
     lockPoolFor(url);
     const u = await makeUser("Lock fence create");
     const { defaultConfig } = await import("@/lib/agents/catalog");
-    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
     // Hold the agent creation's transaction open after its agent row is inserted: a test session takes the
     // per-department desk lock that createAgent's transaction acquires next, so the workforce lock can be lost while
     // that transaction is in flight.
     const dept = await query<{ id: string }>("SELECT id FROM departments WHERE workspace_id=$1 AND key='research'", [u.workspaceId]);
     const blocker = await getPool().connect();
     await blocker.query("SELECT pg_advisory_lock(hashtext($1))", [`desk:${dept[0].id}`]);
-    const holder = withWorkforceLock(u.workspaceId, async () => {
-      const base = defaultConfig({ nameAr: "عميل", nameEn: "Fenced Agent" });
-      const p = createAgent(u.workspaceId, u.userId, { ...base, office: { ...base.office, departmentKey: "research" } });
-      await gate;
-      return p;
-    });
-    release();
+    const base = defaultConfig({ nameAr: "عميل", nameEn: "Fenced Agent" });
+    const holder = withWorkforceLock(u.workspaceId, () => createAgent(u.workspaceId, u.userId, { ...base, office: { ...base.office, departmentKey: "research" } }));
+    holder.catch(() => {}); // asserted below
     await new Promise((r) => setTimeout(r, 400)); // createAgent is now waiting inside its transaction, or before it
     await killLockSession(u.workspaceId);
     await blocker.query("SELECT pg_advisory_unlock(hashtext($1))", [`desk:${dept[0].id}`]); blocker.release();

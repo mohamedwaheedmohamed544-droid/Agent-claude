@@ -61,26 +61,31 @@ Separate instances are simulated by separate **OS processes** (`tests/workforce-
 
 **Regression:** the existing suites `qa4-concurrency`, `qa3-workforce-safety` and `agent-management` pass with the new lock (45 tests together with the validation suite).
 
-## 3a. Commit boundaries when the lock connection is lost (checkpoint item 4)
+## 3a. Commit boundaries: one commit for the lock and every write under it
 
-**Fence.** Every transaction started under the workforce lock (`transaction()` in `src/lib/db.ts`) runs a check **inside that transaction, immediately before `COMMIT`**:
-- the lock's server session (its `pg_backend_pid()`, recorded when the lock was taken) must still hold the lock in `pg_locks`;
-- if it does not, the transaction rolls back and the holder gets `workforce_lock_lost`.
+**Earlier version** (`6afd4c1`). Writes under the lock used their own pool connections, fenced by a check just before each `COMMIT`. Two gaps remained:
+- the moment between the check and the `COMMIT`;
+- standalone statements outside `transaction()`.
 
-| State of a write when the lock connection is lost | Outcome | Test (direct / pooler) |
+**Now.** Every write made while the lock is held runs **on the lock's own session, inside its open transaction**. `query()` and `transaction()` without an explicit client are routed there (`withBoundSession` in `src/lib/db.ts`).
+
+- **Autocommit emulation.** Each standalone statement and each `transaction()` gets its own savepoint, so a failing step undoes only itself, as it would on its own connection. Statements on the session are serialized.
+- **The lock's `COMMIT` commits everything at once.** The holder's result is returned only after that `COMMIT` succeeded.
+- **Loss of the lock connection.** The server aborts that single transaction, so **nothing written under the lock commits**: no finished step, no standalone statement, no in-flight write. The holder gets `workforce_lock_lost`, and further writes in its context are refused.
+- **Gaps closed by construction.** There is no fence-to-commit gap and no unprotected standalone statement. The fence check is removed.
+- **Behaviour change.** An approval is now all-or-nothing. Before, steps committed one by one and a failure could leave it half applied. Outside readers see an approval's changes only after its commit, all at once.
+
+| Case | Expected | Direct / pooler |
 |---|---|---|
-| Committed before the loss | Stays committed (it was individually checked) | "writes committed before the loss stay…": pass / pass |
-| In flight: open transaction that has already written | **Rolled back** at its commit boundary | "a write transaction in flight…": pass / pass |
-| In flight: real `createAgent` waiting inside its transaction after inserting the agent row | **Rolled back as a whole**: no agent row, no version | "a real agent creation in flight…": pass / pass |
-| Not started (next workforce write in the holder) | Refused before it starts | "writes committed before the loss stay…": pass / pass |
+| A finished step and a standalone statement, then the lock is lost | Neither committed | pass / pass |
+| An open transaction that already wrote, then the lock is lost | Not committed | pass / pass |
+| A real `createAgent` waiting inside its transaction, then the lock is lost | No agent row | pass / pass |
+| Successful holder | Outside readers see nothing before the commit and everything after; the holder sees its own writes | pass / pass |
+| A failing statement and a failing `transaction()` inside the holder | Each undoes only itself; earlier and later writes commit | pass / pass |
+| 10 parallel writes inside one holder | Serialized on the session; all commit | pass / pass |
 
-- **Negative check:** with the fence disabled, both in-flight cases commit (2 failures), so the tests depend on the fence.
-- **Totals:** `tests/workforce-lock-pooler.test.ts` now has 18 tests, all passing (9 cases × 2 targets).
-
-**Residual windows (accepted, documented):**
-1. A loss between the in-transaction check and the `COMMIT` round trip itself is not fenced.
-2. Single statements issued outside `transaction()` are fenced only by the before-write check.
-3. After a loss, another instance may start; the steps already committed remain, the same as any partial failure mid-approval (section 5).
+- **Totals:** `tests/workforce-lock-pooler.test.ts` has 24 tests (12 cases × 2 targets). With `qa4-concurrency`, `qa3-workforce-safety`, `agent-management`, `up4-evolution`, `wf1-workforce` and `onboarding-universal`: **129 passed**.
+- **Residual:** a long approval holds one database connection, and the rows it changed, until its single commit. Other writers to those rows wait.
 
 ## 4. Connection consumption
 
