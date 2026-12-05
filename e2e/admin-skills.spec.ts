@@ -53,8 +53,11 @@ test("the Skills center is in the panel navigation and its overview loads", asyn
     await expect(page.getByTestId(id)).toBeVisible();
   }
   // The center is owner-only: without a panel session the API refuses.
+  // Leave the center BEFORE revoking the session: an open center reacts to its next 401 by navigating to the login page
+  // itself, which raced the test's own navigation ("interrupted by another navigation", seen once in 85 runs).
+  await page.goto("about:blank");
   await resetPanel();
-  await page.goto(`${ADMIN}/admin-panel/login`); // leave the center first, so no screen of it reacts to the 401
+  await page.goto(`${ADMIN}/admin-panel/login`);
   expect((await adminApi(page, "/api/admin/skills?view=overview")).status).toBe(401);
 });
 

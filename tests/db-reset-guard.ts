@@ -25,6 +25,8 @@
  *
  * A name containing "test" is NOT evidence of anything; that was the previous rule and it is gone.
  */
+import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { Client } from "pg";
 
@@ -117,6 +119,35 @@ export function sanitizedChildEnv(env: Env, url: string): NodeJS.ProcessEnv {
   out.MIGRATION_CONTEXT = env.CI ? "ci" : "local";
   out.MIGRATE_ALLOW_NON_PRODUCTION = "1";
   return out as NodeJS.ProcessEnv;
+}
+
+/**
+ * One test run per disposable database at a time. Two runs resetting and migrating the same database corrupt each
+ * other's results (seen after a container restart left an earlier run alive). The lock is a file per database name
+ * holding the owner's pid; a lock whose process no longer exists is stale and is taken over. Released at exit.
+ */
+export function acquireRunLock(database: string, dir = process.env.NEXUS_TEST_LOCK_DIR ?? "/tmp"): () => void {
+  if (!/^[a-z0-9_]+$/.test(database)) throw new Error("invalid database name for the run lock");
+  const file = path.join(dir, `nexus-test-run-${database}.lock`);
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; } };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(file, "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      const release = () => { try { if (readFileSync(file, "utf8").trim() === String(process.pid)) unlinkSync(file); } catch { /* already gone */ } };
+      process.once("exit", release);
+      return release;
+    } catch (e) {
+      if ((e as { code?: string }).code !== "EEXIST") throw e;
+      const owner = Number(readFileSync(file, "utf8").trim());
+      if (Number.isInteger(owner) && owner > 0 && owner !== process.pid && alive(owner)) {
+        throw new Error(`Refusing to reset ${database}: another test run (pid ${owner}) is using it. Wait for it or stop it.`);
+      }
+      unlinkSync(file); // stale: its process is gone
+    }
+  }
+  throw new Error(`could not acquire the run lock for ${database}`);
 }
 
 /** Reset the `public` schema of a validated disposable database, then apply migrations to it. */

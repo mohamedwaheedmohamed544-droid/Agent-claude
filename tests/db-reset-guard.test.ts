@@ -2,10 +2,14 @@
  * PR-0.0b: the destructive-reset guard refuses every unsafe target, before connecting where possible and on the
  * live connection otherwise. Live checks use the local disposable server from scripts/test-db/provision-local.sh.
  */
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Client } from "pg";
 import {
-  assertDisposableConnection, checkResetTarget, DANGEROUS_PG_ENV, HOSTED_ENV, resetAndMigrate, sanitizedChildEnv,
+  acquireRunLock, assertDisposableConnection, checkResetTarget, DANGEROUS_PG_ENV, HOSTED_ENV, resetAndMigrate, sanitizedChildEnv,
   UNIT_TEST_DATABASES,
 } from "./db-reset-guard";
 
@@ -143,5 +147,36 @@ describe("assertDisposableConnection (on the live connection)", () => {
     await withClient("nexus_test_runner", "nexus_test", async (c) => {
       await expect(c.query("UPDATE nexus_disposable.marker SET database_name = 'nexus_dev'")).rejects.toThrow(/permission denied/);
     });
+  });
+});
+
+describe("one test run per disposable database (run lock)", () => {
+  const dir = () => mkdtempSync(join(tmpdir(), "runlock-"));
+
+  it("acquires, records its pid and releases", () => {
+    const d = dir();
+    const release = acquireRunLock("nexus_test", d);
+    const file = `${d}/nexus-test-run-nexus_test.lock`;
+    expect(readFileSync(file, "utf8")).toBe(String(process.pid));
+    release();
+    expect(existsSync(file)).toBe(false);
+  });
+  it("refuses while another live process holds it", async () => {
+    const d = dir();
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+    try {
+      writeFileSync(`${d}/nexus-test-run-nexus_test.lock`, String(other.pid));
+      expect(() => acquireRunLock("nexus_test", d)).toThrow(/another test run \(pid \d+\) is using it/);
+    } finally { other.kill(); }
+  });
+  it("takes over a stale lock whose process is gone", () => {
+    const d = dir();
+    writeFileSync(`${d}/nexus-test-run-nexus_test.lock`, "2147483646");
+    const release = acquireRunLock("nexus_test", d);
+    expect(readFileSync(`${d}/nexus-test-run-nexus_test.lock`, "utf8")).toBe(String(process.pid));
+    release();
+  });
+  it("rejects names outside the identifier grammar", () => {
+    expect(() => acquireRunLock("../etc", dir())).toThrow(/invalid database name/);
   });
 });

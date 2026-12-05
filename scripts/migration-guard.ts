@@ -16,6 +16,13 @@
  * sessions, so that lock does not serialize concurrent runners. A target is runnable only if it is a verified DIRECT
  * endpoint: pooled identities (configured, or a "-pooler" host) are refused. An alternative serialization that works
  * through a pooler needs explicit owner approval (MIG-D1) and is not implemented.
+ *
+ * Which URL migrations use (MIG-D1 option B, prepared for approval): on Vercel ONLY `DATABASE_URL_UNPOOLED` (the
+ * Neon integration's direct URL); `DATABASE_URL` stays the pooled runtime URL and is never used to migrate. Off
+ * Vercel (local/CI) `DATABASE_URL_UNPOOLED` if set, otherwise `DATABASE_URL`. `migrationUrl()` is the single
+ * selection used by this guard and by the runner, so both validate and use exactly the same connection. When both
+ * variables are set they must name the same database (same database, role and Neon endpoint; the pooled host may
+ * differ only by "-pooler"); otherwise GD2.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -28,7 +35,15 @@ export type Context = "production" | "preview" | "development" | "local" | "ci";
 export type Invocation = "build" | "direct";
 
 export type Endpoint = "direct" | "pooled";
-export interface IsolatedTarget { label: string; fingerprint: string; endpoint: Endpoint; contexts: Context[]; roles?: string[] }
+export interface IsolatedTarget {
+  label: string;
+  fingerprint: string;
+  endpoint: Endpoint;
+  contexts: Context[];
+  roles?: string[];
+  /** Preview/Development only: the Git branches (VERCEL_GIT_COMMIT_REF) this target is approved for. */
+  gitRefs?: string[];
+}
 export interface TargetConfig {
   version: 1;
   /** Verified Production identities (direct and pooled variants). Empty until DP13 evidence is recorded. */
@@ -64,6 +79,29 @@ export function parseTarget(raw: string): ParsedTarget | null {
   return { fingerprint: fingerprintOf(host, port, database), user, pooledHost: /-pooler[.-]/i.test(host) };
 }
 
+export type UrlSource = "DATABASE_URL_UNPOOLED" | "DATABASE_URL";
+export type MigrationUrl = { url?: string; source?: UrlSource; error?: string };
+
+/** Host of a Neon pooled endpoint, mapped to its direct host ("ep-x-pooler.region…" → "ep-x.region…"). */
+const directHostOf = (host: string) => host.toLowerCase().replace(/-pooler(?=[.-])/, "");
+
+/** The single selection of the connection migrations use (guard and runner alike). Never returns a URL in errors. */
+export function migrationUrl(env: Env): MigrationUrl {
+  const unpooled = env.DATABASE_URL_UNPOOLED?.trim() || undefined;
+  const pooled = env.DATABASE_URL?.trim() || undefined;
+  if (unpooled && pooled) {
+    let a: URL, b: URL;
+    try { a = new URL(unpooled); b = new URL(pooled); } catch { return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED cannot both be parsed" }; }
+    const same = directHostOf(a.hostname) === directHostOf(b.hostname)
+      && decodeURIComponent(a.pathname) === decodeURIComponent(b.pathname)
+      && decodeURIComponent(a.username) === decodeURIComponent(b.username);
+    if (!same) return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED do not name the same database, endpoint and role" };
+  }
+  if (env.VERCEL) return unpooled ? { url: unpooled, source: "DATABASE_URL_UNPOOLED" } : {};
+  if (unpooled) return { url: unpooled, source: "DATABASE_URL_UNPOOLED" };
+  return pooled ? { url: pooled, source: "DATABASE_URL" } : {};
+}
+
 export function validateConfig(c: unknown): TargetConfig | null {
   if (!c || typeof c !== "object") return null;
   const x = c as Partial<TargetConfig>;
@@ -78,6 +116,7 @@ export function validateConfig(c: unknown): TargetConfig | null {
     if (pooled.includes(t.fingerprint)) return null;
     if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
     if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
+    if (t.gitRefs !== undefined && (!Array.isArray(t.gitRefs) || !t.gitRefs.length || !t.gitRefs.every((r) => typeof r === "string" && r && !r.includes("*")))) return null;
     if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
   }
   return x as TargetConfig;
@@ -89,16 +128,19 @@ const fail = (rule: Rule, reason: string, context?: Context): GuardDecision => (
 export function evaluateGuard(env: Env, config: TargetConfig | null, invocation: Invocation): GuardDecision {
   // ---- common validation
   if (!config) return fail("GD2", "required target identity configuration is absent or malformed");
-  const rawUrl = env.DATABASE_URL?.trim() || undefined;
+  const sel = migrationUrl(env);
+  if (sel.error) return fail("GD2", sel.error);
+  const rawUrl = sel.url;
   const target = rawUrl ? parseTarget(rawUrl) : null;
-  if (rawUrl && !target) return fail("GD2", "DATABASE_URL is malformed or ambiguous");
+  if (rawUrl && !target) return fail("GD2", `${sel.source} is malformed or ambiguous`);
   const prodPooled = config.production.pooledFingerprints ?? [];
   const isProd = (t: ParsedTarget) => config.production.fingerprints.includes(t.fingerprint) || prodPooled.includes(t.fingerprint);
   /** The runner needs one stable session (session advisory lock): pooled endpoints are never runnable. */
   const isPooled = (t: ParsedTarget, entry?: IsolatedTarget) => t.pooledHost || prodPooled.includes(t.fingerprint) || entry?.endpoint === "pooled";
   const POOLED = "migrations require the verified direct endpoint; a pooled (transaction-mode) endpoint cannot hold the runner's session lock";
   const isolatedFor = (t: ParsedTarget, ctx: Context) =>
-    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user)));
+    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user))
+      && (!i.gitRefs || (!!env.VERCEL_GIT_COMMIT_REF && i.gitRefs.includes(env.VERCEL_GIT_COMMIT_REF))));
   const optIn = env.MIGRATE_ALLOW_NON_PRODUCTION === "1";
 
   // ---- execution context (§6.5 point 4: unclassified contexts fail; local/CI is explicit, never a catch-all)
@@ -128,7 +170,7 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
 
   // ---- Production
   if (context === "production") {
-    if (!target) return fail("GD4", "Production build without DATABASE_URL", context);
+    if (!target) return fail("GD4", "Production build without DATABASE_URL_UNPOOLED (the direct migration URL)", context);
     const ref = env.VERCEL_GIT_COMMIT_REF;
     if (ref !== "main" || !env.VERCEL_GIT_COMMIT_SHA || !env.VERCEL_GIT_PROVIDER) {
       return fail("GD5", "Production requires an authorized Git deployment of main (CLI or non-main deployments are refused)", context);
@@ -150,8 +192,8 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
     if (invocation === "build") return { code: 78, rule: "GD11", reason: "isolated target without opt-in: build only", context };
     return fail("GD11", "explicit migration without MIGRATE_ALLOW_NON_PRODUCTION=1", context);
   }
-  if (invocation === "build") return { code: 78, rule: "GD9", reason: "no DATABASE_URL: build only, no migration runner", context };
-  return fail("GD9", "explicit migration without DATABASE_URL", context);
+  if (invocation === "build") return { code: 78, rule: "GD9", reason: "no migration URL: build only, no migration runner", context };
+  return fail("GD9", "explicit migration without a migration URL", context);
 }
 
 export const CONFIG_PATH = path.join(process.cwd(), "config", "migration-targets.json");
@@ -166,16 +208,23 @@ export function loadConfig(env: Env = process.env): TargetConfig | null {
 /** Evaluates the guard for this process. Logs the rule and reason only (never the URL). */
 export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env): GuardDecision {
   const d = evaluateGuard(env, loadConfig(env), invocation);
-  const line = `[migration-guard] ${d.rule} → ${d.code === 0 ? "run" : d.code === 78 ? "skip" : "FAIL"}: ${d.reason}${d.context ? ` (context: ${d.context})` : ""}`;
+  const src = migrationUrl(env).source;
+  const line = `[migration-guard]${src ? ` (${src})` : ""} ${d.rule} → ${d.code === 0 ? "run" : d.code === 78 ? "skip" : "FAIL"}: ${d.reason}${d.context ? ` (context: ${d.context})` : ""}`;
   if (d.code === 1) console.error(line); else console.log(line);
   return d;
 }
 
 if (process.argv[1]?.endsWith("migration-guard.ts") && process.argv.includes("--fingerprint")) {
-  // Operator helper for DP13/DP15: prints the fingerprint of DATABASE_URL (never the URL) to record a verified identity.
-  const t = process.env.DATABASE_URL ? parseTarget(process.env.DATABASE_URL) : null;
-  if (!t) { console.error("[migration-guard] DATABASE_URL is missing, malformed or ambiguous"); process.exit(1); }
-  console.log(t.fingerprint);
+  // Operator helper for DP13/DP15: prints fingerprints (never URLs) to record verified identities.
+  let printed = 0;
+  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"] as const) {
+    const raw = process.env[name];
+    if (!raw) continue;
+    const t = parseTarget(raw);
+    console.log(`${name}\t${t ? `${t.fingerprint}\t${t.pooledHost ? "pooled" : "direct"}\trole=${t.user}` : "malformed or ambiguous"}`);
+    printed++;
+  }
+  if (!printed) { console.error("[migration-guard] neither DATABASE_URL nor DATABASE_URL_UNPOOLED is set"); process.exit(1); }
   process.exit(0);
 } else if (process.argv[1]?.endsWith("migration-guard.ts")) {
   const inv = process.argv.includes("--direct") ? "direct" : "build";
