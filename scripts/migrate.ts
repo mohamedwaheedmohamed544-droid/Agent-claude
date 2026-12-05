@@ -22,7 +22,28 @@ async function main() {
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    await client.query("SELECT pg_advisory_lock(7262871)");
+    // Bounded wait for the runner lock (fail closed). A runner that never gets the lock reports it instead of hanging:
+    // that is another runner, or a lock leaked on a pooled server session by a run through a transaction pooler.
+    const waitMs = Math.max(1_000, Number(process.env.MIGRATE_LOCK_WAIT_MS ?? 120_000));
+    await client.query(`SET lock_timeout = '${Math.floor(waitMs)}ms'`);
+    try {
+      await client.query("SELECT pg_advisory_lock(7262871)");
+    } catch (e) {
+      if ((e as { code?: string }).code === "55P03") throw new Error(`the migration lock was not acquired within ${Math.round(waitMs / 1000)} s (another runner, or a lock held by a pooled session); nothing was applied`);
+      throw e;
+    }
+    await client.query("RESET lock_timeout");
+    // Defense in depth for the direct-endpoint requirement (the guard refuses pooled identities): the lock and every
+    // migration must run on ONE server session. A changed backend pid, or the lock not held by this session, means a
+    // transaction pooler is in the path; stop before applying anything further. Not a proof: a pooler can keep handing
+    // back the same session, which is why the guard's endpoint check is the primary control.
+    const { rows: [{ pid }] } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    const assertSameSession = async () => {
+      const { rows: [r] } = await client.query<{ pid: number; held: boolean }>(
+        "SELECT pg_backend_pid() AS pid, EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objid=7262871 AND pid=pg_backend_pid()) AS held");
+      if (r.pid !== pid || !r.held) throw new Error("the migration session is not stable (a connection pooler is in the path); use the verified direct endpoint");
+    };
+    await assertSameSession();
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
     const dir = migrationsDir();
@@ -37,6 +58,7 @@ async function main() {
         if (applied.get(file) !== checksum) throw new Error(`Migration ${file} was modified after being applied`);
         continue;
       }
+      await assertSameSession();
       console.log(`[migrate] applying ${file}`);
       await client.query("BEGIN");
       try {

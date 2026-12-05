@@ -1,13 +1,15 @@
 {
   "version": 1,
-  "$comment": "Verified migration target identities (COP V7.5 §6.5, PR-0.11). Fingerprint = sha256(lower-case host:port/database), a target hint, not proof of isolation. Production is empty until DP13 evidence is recorded: Production builds fail closed (GD6) until then. Compute a fingerprint with: DATABASE_URL=... npx tsx scripts/migration-guard.ts --fingerprint",
+  "$comment": "Verified migration target identities (COP V7.5 §6.5, PR-0.11). Fingerprint = sha256(lower-case host:port/database), a target hint, not proof of isolation. Production is empty until DP13 evidence is recorded: Production builds fail closed (GD6) until then. Compute a fingerprint with: DATABASE_URL=... npx tsx scripts/migration-guard.ts --fingerprint. Migrations run only against a DIRECT endpoint: list Production's direct identity in production.fingerprints and its pooled identity in production.pooledFingerprints (recognized as Production, never runnable). Each isolated target declares its endpoint.",
   "production": {
-    "fingerprints": []
+    "fingerprints": [],
+    "pooledFingerprints": []
   },
   "isolated": [
     {
       "label": "local nexus_test (127.0.0.1)",
       "fingerprint": "fbb30830b270b264ef3ef4932b6677c7094220f64e2e658113ecb913f2b8befb",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -19,6 +21,7 @@
     {
       "label": "local nexus_e2e (127.0.0.1)",
       "fingerprint": "8e347cbfc2e772982b7b8f73729dad26a36928e37a4b4f8075e96f1af881ae0b",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -30,6 +33,7 @@
     {
       "label": "local nexus_scale_test (127.0.0.1)",
       "fingerprint": "11ab8f4d7342412f38bd7cef5382aad297859cd4f61936de6986075641cc752d",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -41,6 +45,7 @@
     {
       "label": "local nexus_signup_race_test (127.0.0.1)",
       "fingerprint": "6ee70639d1b66506d04b7295863f4f5a87adcaf46f76c08e651a57c23abbd335",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -52,6 +57,7 @@
     {
       "label": "local nexus_dev (127.0.0.1)",
       "fingerprint": "1708c3f69657177dd94f67d2197e51467ba8ed18bdb2f1fd08f6d9e1aa9b7675",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -63,6 +69,7 @@
     {
       "label": "local nexus_test (localhost)",
       "fingerprint": "e1c86ef875704f57772168d1f575617cfdb528a0c90d87235b8d058d7ecd85d0",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -74,6 +81,7 @@
     {
       "label": "local nexus_e2e (localhost)",
       "fingerprint": "b1ab86a62cc956b504616741140dda0bdd5dcea0ec754968db16c3db5f680ad7",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -85,6 +93,7 @@
     {
       "label": "local nexus_scale_test (localhost)",
       "fingerprint": "ff9c6b3160530f199fd015ac09ed41be92fb892fc4c0c33879f4cdb0a14d2a77",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -96,6 +105,7 @@
     {
       "label": "local nexus_signup_race_test (localhost)",
       "fingerprint": "aec8f7115b06cdb84d1642953b1e30a50cb406cf5ec07488c1ee8488b49bf47e",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"
@@ -107,6 +117,7 @@
     {
       "label": "local nexus_dev (localhost)",
       "fingerprint": "c2f846757ebe016f55825bd8cca342f2b15b25444c28ad84806c325f5502bf19",
+      "endpoint": "direct",
       "contexts": [
         "local",
         "ci"

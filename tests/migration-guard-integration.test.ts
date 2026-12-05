@@ -153,3 +153,43 @@ describe("DP14 direct-runner bypass attempts (end to end, isolated fixture)", ()
     expect(await schemaDigest()).toBe(before);
   }, 60_000);
 });
+
+describe("the runner refuses a transaction-pooled endpoint (owner item 3)", () => {
+  const POOLER = process.env.WORKFORCE_LOCK_POOLER_URL; // local PgBouncer, transaction mode
+  it.skipIf(!POOLER)("a target declared pooled is refused before any connection, even though it is approved and opted in", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pooled-"));
+    const { fingerprintOf } = await import("../scripts/migration-guard");
+    const u = new URL(POOLER!);
+    const cfg = { version: 1, production: { fingerprints: [], pooledFingerprints: [] }, isolated: [
+      { label: "local pooler", fingerprint: fingerprintOf(u.hostname, Number(u.port), u.pathname.slice(1)), endpoint: "pooled", contexts: ["local"], roles: [u.username] },
+    ] };
+    writeFileSync(path.join(dir, "targets.json"), JSON.stringify(cfg));
+    const before = await schemaDigest();
+    const r = await runMigrate({ ...LOCAL, DATABASE_URL: POOLER, NEXUS_MIGRATION_TARGETS_FILE: path.join(dir, "targets.json") });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("direct endpoint");
+    expect(r.out).not.toContain("[migrate] applying");
+    expect(await schemaDigest()).toBe(before);
+  }, 60_000);
+});
+
+describe("the runner's lock wait is bounded (fail closed)", () => {
+  it("a held runner lock (e.g. leaked by a pooled session) makes the runner fail after the configured wait, applying nothing", async () => {
+    const { getPool } = await import("@/lib/db");
+    const holder = await getPool().connect();
+    await holder.query("SELECT pg_advisory_lock(7262871)");
+    try {
+      const before = await schemaDigest();
+      const t0 = Date.now();
+      const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL, MIGRATE_LOCK_WAIT_MS: "1500" });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("migration lock was not acquired");
+      expect(Date.now() - t0).toBeLessThan(30_000);
+      expect(await schemaDigest()).toBe(before);
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(7262871)");
+      holder.release();
+    }
+  }, 60_000);
+});
+

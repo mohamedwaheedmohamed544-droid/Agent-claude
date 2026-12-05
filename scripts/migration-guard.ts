@@ -10,6 +10,12 @@
  * Target identity: a non-secret fingerprint, SHA-256 of "<lower-case host>:<port>/<database>" (§6.5 point 2). It is a
  * target HINT, not proof of isolation: the operator evidence DP6, DP7, DP13 and DP15 remains required (BLK-16, A-29).
  * Verified identities live in config/migration-targets.json, which is reviewed in git like code.
+ *
+ * Direct endpoint only: the runner serializes with a SESSION advisory lock and runs each file on one session. Behind a
+ * transaction-mode pooler (Neon's "-pooler" endpoint, PgBouncer) consecutive statements may run on different server
+ * sessions, so that lock does not serialize concurrent runners. A target is runnable only if it is a verified DIRECT
+ * endpoint: pooled identities (configured, or a "-pooler" host) are refused. An alternative serialization that works
+ * through a pooler needs explicit owner approval (MIG-D1) and is not implemented.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,11 +27,12 @@ export interface GuardDecision { code: GuardCode; rule: Rule; reason: string; co
 export type Context = "production" | "preview" | "development" | "local" | "ci";
 export type Invocation = "build" | "direct";
 
-export interface IsolatedTarget { label: string; fingerprint: string; contexts: Context[]; roles?: string[] }
+export type Endpoint = "direct" | "pooled";
+export interface IsolatedTarget { label: string; fingerprint: string; endpoint: Endpoint; contexts: Context[]; roles?: string[] }
 export interface TargetConfig {
   version: 1;
   /** Verified Production identities (direct and pooled variants). Empty until DP13 evidence is recorded. */
-  production: { fingerprints: string[]; roles?: string[] };
+  production: { fingerprints: string[]; pooledFingerprints?: string[]; roles?: string[] };
   /** Approved isolated targets, each for the contexts it may serve. */
   isolated: IsolatedTarget[];
 }
@@ -38,7 +45,7 @@ export function fingerprintOf(host: string, port: number, database: string): str
   return createHash("sha256").update(`${host.toLowerCase()}:${port}/${database}`).digest("hex");
 }
 
-export interface ParsedTarget { fingerprint: string; user: string }
+export interface ParsedTarget { fingerprint: string; user: string; pooledHost: boolean }
 /** Parses DATABASE_URL strictly. Returns null for anything malformed or ambiguous (§6.5 GD2). Never returns the URL. */
 export function parseTarget(raw: string): ParsedTarget | null {
   let u: URL;
@@ -54,7 +61,7 @@ export function parseTarget(raw: string): ParsedTarget | null {
   if (!database || database.includes("/")) return null;
   const user = decodeURIComponent(u.username);
   if (!user) return null;
-  return { fingerprint: fingerprintOf(host, port, database), user };
+  return { fingerprint: fingerprintOf(host, port, database), user, pooledHost: /-pooler[.-]/i.test(host) };
 }
 
 export function validateConfig(c: unknown): TargetConfig | null {
@@ -62,8 +69,13 @@ export function validateConfig(c: unknown): TargetConfig | null {
   const x = c as Partial<TargetConfig>;
   if (x.version !== 1 || !x.production || !Array.isArray(x.production.fingerprints) || !Array.isArray(x.isolated)) return null;
   if (!x.production.fingerprints.every((f) => typeof f === "string" && HEX64.test(f))) return null;
+  const pooled = x.production.pooledFingerprints ?? [];
+  if (!Array.isArray(pooled) || !pooled.every((f) => typeof f === "string" && HEX64.test(f))) return null;
+  if (pooled.some((f) => x.production!.fingerprints.includes(f))) return null; // one identity, one endpoint type
   for (const t of x.isolated) {
     if (!t || typeof t.label !== "string" || typeof t.fingerprint !== "string" || !HEX64.test(t.fingerprint)) return null;
+    if (t.endpoint !== "direct" && t.endpoint !== "pooled") return null;
+    if (pooled.includes(t.fingerprint)) return null;
     if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
     if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
     if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
@@ -80,7 +92,11 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   const rawUrl = env.DATABASE_URL?.trim() || undefined;
   const target = rawUrl ? parseTarget(rawUrl) : null;
   if (rawUrl && !target) return fail("GD2", "DATABASE_URL is malformed or ambiguous");
-  const isProd = (t: ParsedTarget) => config.production.fingerprints.includes(t.fingerprint);
+  const prodPooled = config.production.pooledFingerprints ?? [];
+  const isProd = (t: ParsedTarget) => config.production.fingerprints.includes(t.fingerprint) || prodPooled.includes(t.fingerprint);
+  /** The runner needs one stable session (session advisory lock): pooled endpoints are never runnable. */
+  const isPooled = (t: ParsedTarget, entry?: IsolatedTarget) => t.pooledHost || prodPooled.includes(t.fingerprint) || entry?.endpoint === "pooled";
+  const POOLED = "migrations require the verified direct endpoint; a pooled (transaction-mode) endpoint cannot hold the runner's session lock";
   const isolatedFor = (t: ParsedTarget, ctx: Context) =>
     config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user)));
   const optIn = env.MIGRATE_ALLOW_NON_PRODUCTION === "1";
@@ -104,7 +120,9 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
     if (!target) return fail("GD1", "no DATABASE_URL", context);
     if (!optIn) return fail("GD1", "MIGRATE_ALLOW_NON_PRODUCTION=1 is required", context);
     if (isProd(target)) return fail("GD1", "the target is the Production database", context);
-    if (!isolatedFor(target, context)) return fail("GD1", "the target is not an approved isolated target for this context and role", context);
+    const entry = isolatedFor(target, context);
+    if (!entry) return fail("GD1", "the target is not an approved isolated target for this context and role", context);
+    if (isPooled(target, entry)) return fail("GD1", POOLED, context);
     return { code: 0, rule: "GD1", reason: "approved isolated target", context };
   }
 
@@ -117,6 +135,7 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
     }
     if (!config.production.fingerprints.length) return fail("GD6", "no verified Production identity is configured", context);
     if (!isProd(target)) return fail("GD6", "the target does not match the verified Production identity", context);
+    if (isPooled(target)) return fail("GD6", POOLED, context);
     if (config.production.roles && !config.production.roles.includes(target.user)) return fail("GD6", "the credential is not an approved Production migration role", context);
     return { code: 0, rule: "GD7", reason: "authorized main Git deployment, verified Production target", context };
   }
@@ -124,7 +143,9 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   // ---- Preview / Development
   if (target) {
     if (isProd(target)) return fail("GD8", "a non-production build points at Production", context);
-    if (!isolatedFor(target, context)) return fail("GD8", "unknown, unapproved or ambiguous non-production target, or credential not isolated", context);
+    const entry = isolatedFor(target, context);
+    if (!entry) return fail("GD8", "unknown, unapproved or ambiguous non-production target, or credential not isolated", context);
+    if (optIn && isPooled(target, entry)) return fail("GD10", POOLED, context);
     if (optIn) return { code: 0, rule: "GD10", reason: "verified isolated target with opt-in", context };
     if (invocation === "build") return { code: 78, rule: "GD11", reason: "isolated target without opt-in: build only", context };
     return fail("GD11", "explicit migration without MIGRATE_ALLOW_NON_PRODUCTION=1", context);
