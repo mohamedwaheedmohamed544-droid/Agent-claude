@@ -39,6 +39,7 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 |---|---|---|---|
 | **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
+| **MIG-D1** | How Production migrations reach a **direct** endpoint (the runner's session lock does not serialize through a transaction pooler; the guard refuses pooled targets) | (a) the build's `DATABASE_URL` is the direct URL; (b) the orchestrator passes a separately named direct URL to the runner only; (c) approve a pooler-safe serialization (per-file transaction holding `pg_advisory_xact_lock`, `schema_migrations` re-read under it) | Every Production migration (PR-1.2 onward) |
 | **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
