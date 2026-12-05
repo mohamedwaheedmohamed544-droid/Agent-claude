@@ -117,6 +117,8 @@ export function validateConfig(c: unknown): TargetConfig | null {
     if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
     if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
     if (t.gitRefs !== undefined && (!Array.isArray(t.gitRefs) || !t.gitRefs.length || !t.gitRefs.every((r) => typeof r === "string" && r && !r.includes("*")))) return null;
+    // P2 (owner-approved): a Preview/Development target is authorized only for named roles AND exact Git branches.
+    if (t.contexts.some((k) => k === "preview" || k === "development") && (!t.roles?.length || !t.gitRefs?.length)) return null;
     if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
   }
   return x as TargetConfig;
