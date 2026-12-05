@@ -29,6 +29,9 @@
 | **P1-D2, D2a, D10, D17, D21, D22, D26, D28** | Approved **as originally defined in COP V7.5 §11** | Owner, "COP IMPLEMENTATION AUTHORIZATION" | PR-1.1 implemented (`personalization/cop-pr-1.1`, `docs/COP.md`) |
 | **PR-0.11 mechanism** | Shared migration authorization guard; TypeScript build orchestrator; direct runner pre-connection validation; existing transactional and checksum semantics preserved; fail-closed environment validation. **Implementation and isolated testing only**: no production migration, no production deployment, no bypass of the environment-evidence requirements | Owner, same message | PR-0.11 on its own branch |
 | D-C1 detailed review | Preserved: the detailed C-OPS, C-USER and C-RT contracts are still reviewed before implementation | Owner, same message | — |
+| **MIG-D1 (option B)** | Runtime keeps the pooled `DATABASE_URL`; migrations use only `DATABASE_URL_UNPOOLED` (direct); the shared guard validates exactly that connection; build and direct invocations follow identical rules; per-file transactions and checksums preserved; production variables not changed automatically | Owner, "RESOLVE VERCEL GD8" | Implemented on `personalization/pr-0.11-migration-guard` |
+| **P2 (Preview authorization)** | Explicitly authorized static Preview targets, bound to a dedicated role and an exact Git branch, created only from reviewed, sanitized operator evidence; `MIGRATE_ALLOW_NON_PRODUCTION` stays unset, so an authorized Preview builds through GD11 without migrating | Owner, same message | Evidence tool and tests implemented; **the `personalization/cop-integration` entry waits for the operator's evidence and explicit authorization** |
+| **PV-D1** | Dynamic Preview verification: **deferred**; no Neon management API key in Preview builds | Owner, same message | Not implemented |
 | UP-7 | Extend capabilities systematically by work pattern, function and role | Owner directive §4 ("Extend and reconcile … additional capabilities") and QA-18 | C-1 to C-4 done (existing roles only) |
 
 ## B. Open: needs an owner decision
@@ -39,8 +42,6 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 |---|---|---|---|
 | **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
-| **MIG-D1** | How Production migrations reach a **direct** endpoint. **Option B is implemented for approval** (on Vercel only `DATABASE_URL_UNPOOLED` is used to migrate; the guard validates exactly that connection) (the runner's session lock does not serialize through a transaction pooler; the guard refuses pooled targets) | (a) the build's `DATABASE_URL` is the direct URL; (b) the orchestrator passes a separately named direct URL to the runner only; (c) approve a pooler-safe serialization (per-file transaction holding `pg_advisory_xact_lock`, `schema_migrations` re-read under it) | Every Production migration (PR-1.2 onward) |
-| **PV-D1** | Automatic (dynamic) verification of Preview databases via a project-scoped, read-only Neon API key in the migration step only | (a) not now: explicit static targets bound to Git branches (implemented); (b) design and approve the attested mode (`PREVIEW_DATABASE_AUTHORIZATION.md` §2.5) | Automatic Preview migrations |
 | **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
