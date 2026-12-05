@@ -31,7 +31,7 @@ rm /tmp/cop-integration.env
 
 **1.5 Record the lineage.** Neon Console → branch `preview/personalization/cop-integration`: record its **parent** and creation time.
 
-**Send:** the JSON report from 1.3 and the lineage from 1.5. The report contains no URL and no password.
+**Send:** the JSON report from 1.3 (it includes the non-secret direct host, so the fingerprint can be recomputed independently) and the lineage from 1.5. The report contains no URL and no password.
 
 ## Step 2. What the report must show
 
@@ -67,7 +67,7 @@ These change **only** the Preview branch, never production. They are **not** per
 
 1. When every check passes, the report contains `proposedEntry`.
 2. The owner explicitly authorizes it.
-3. I commit that entry, unchanged, to `config/migration-targets.json` and run the guard against the entry locally.
+3. I verify it with `scripts/test-db/apply-preview-target.ts`. That recomputes the fingerprint and simulates GD11 and the refusals. I then write the entry unchanged to `config/migration-targets.json` and commit locally. See also `DEV_DATABASE_INIT_PLAN.md`.
 4. Push (this deploys). Expected Vercel log:
 
 ```

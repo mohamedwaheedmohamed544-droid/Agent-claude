@@ -73,7 +73,8 @@ async function main() {
   if (prodHost) add("Preview endpoint differs from the production endpoint", endpointIdOf(host) !== endpointIdOf(prodHost), `preview=${endpointIdOf(host)} production=${endpointIdOf(prodHost)}`);
 
   // 2 + 3. Identity and data exposure (read-only transaction, aggregates only)
-  const identity: Record<string, unknown> = { endpointId: endpointIdOf(host), database, role, fingerprint: target.fingerprint };
+  // directHost and port are not secret; they let a reviewer recompute the fingerprint independently.
+  const identity: Record<string, unknown> = { directHost: host, port, endpointId: endpointIdOf(host), database, role, fingerprint: target.fingerprint };
   const c = new Client({ connectionString: sel.url, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
   try {
     await c.connect();
@@ -139,12 +140,12 @@ async function main() {
     roles: [role],
     gitRefs: [gitRef],
   };
-  return finish(checks, { identity, entry });
+  return finish(checks, { identity, entry }, { gitRef, productionDirectHost: prodHost ?? null });
 }
 
-function finish(checks: Check[], result: { identity: Record<string, unknown>; entry: object } | null) {
+function finish(checks: Check[], result: { identity: Record<string, unknown>; entry: object } | null, run: Record<string, unknown> = {}) {
   const ok = checks.every((c) => c.ok);
-  console.log(JSON.stringify({ verdict: ok ? "PASS" : "FAIL", checks, identity: result?.identity ?? null, proposedEntry: ok ? result?.entry : undefined }, null, 2));
+  console.log(JSON.stringify({ tool: "preview-target-evidence", version: 2, generatedAt: new Date().toISOString(), run, verdict: ok ? "PASS" : "FAIL", checks, identity: result?.identity ?? null, proposedEntry: ok ? result?.entry : undefined }, null, 2));
   process.exit(ok ? 0 : 1);
 }
 
