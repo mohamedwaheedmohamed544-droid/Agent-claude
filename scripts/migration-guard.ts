@@ -24,10 +24,9 @@
  * variables are set they must name the same database (same database, role and Neon endpoint; the pooled host may
  * differ only by "-pooler"); otherwise GD2.
  */
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type DbConnection, type DbVariable, resolveDatabaseConnection } from "../src/lib/db-env";
+import { type DbConnection, type DbVariable, fingerprintOf, parseConnectionString, resolveDatabaseConnection } from "../src/lib/db-env";
 
 export type GuardCode = 0 | 1 | 78;
 export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11";
@@ -68,27 +67,14 @@ type Env = Record<string, string | undefined>;
 const HEX64 = /^[0-9a-f]{64}$/;
 const CONTEXTS: readonly Context[] = ["production", "preview", "development", "local", "ci"];
 
-export function fingerprintOf(host: string, port: number, database: string): string {
-  return createHash("sha256").update(`${host.toLowerCase()}:${port}/${database}`).digest("hex");
-}
+export { fingerprintOf };
 
 export interface ParsedTarget { fingerprint: string; user: string; pooledHost: boolean }
 /** Parses DATABASE_URL strictly. Returns null for anything malformed or ambiguous (§6.5 GD2). Never returns the URL. */
 export function parseTarget(raw: string): ParsedTarget | null {
-  let u: URL;
-  try { u = new URL(raw); } catch { return null; }
-  if (u.protocol !== "postgres:" && u.protocol !== "postgresql:") return null;
-  const host = u.hostname;
-  if (!host || host.includes(",") || /[\s%]/.test(host)) return null; // multi-host or encoded host lists are ambiguous
-  // libpq-style parameters can redirect the connection away from the parsed host, port or database.
-  for (const k of u.searchParams.keys()) if (["host", "hostaddr", "port", "dbname", "user", "service", "target_session_attrs"].includes(k.toLowerCase())) return null;
-  const port = u.port ? Number(u.port) : 5432;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const database = decodeURIComponent(u.pathname.replace(/^\//, ""));
-  if (!database || database.includes("/")) return null;
-  const user = decodeURIComponent(u.username);
-  if (!user) return null;
-  return { fingerprint: fingerprintOf(host, port, database), user, pooledHost: /-pooler[.-]/i.test(host) };
+  // The shared strict parser (src/lib/db-env.ts): one parser for runtime and migration connections.
+  const r = parseConnectionString(raw);
+  return r.ok ? { fingerprint: r.value.fingerprint, user: r.value.role, pooledHost: r.value.pooled } : null;
 }
 
 export type UrlSource = DbVariable;
@@ -139,7 +125,10 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   const sel = migrationUrl(env, config);
   // Inconsistent pairs keep GD2. Dedicated-Preview misconfiguration (missing, pooled, unauthorized, ambiguous) FAILS
   // as GD8: never the GD9 build-only skip, because that Preview could not run correctly either.
-  if (sel.error) return fail(sel.errorKind === "inconsistent" ? "GD2" : "GD8", sel.error, env.VERCEL_ENV === "preview" ? "preview" : undefined);
+  if (sel.error) {
+    const rule: Rule = sel.errorKind === "metadata" ? "GD3" : sel.errorKind === "inconsistent" || sel.errorKind === "malformed" || sel.errorKind === "redirect" ? "GD2" : "GD8";
+    return fail(rule, sel.error, env.VERCEL_ENV === "preview" ? "preview" : undefined);
+  }
   const rawUrl = sel.url;
   const target = rawUrl ? parseTarget(rawUrl) : null;
   if (rawUrl && !target) return fail("GD2", `${sel.source} is malformed or ambiguous`);

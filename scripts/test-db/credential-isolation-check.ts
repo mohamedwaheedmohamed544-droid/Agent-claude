@@ -29,7 +29,7 @@ async function main() {
   if (!envFile || !prodHost) { console.error("usage: --env-file <pulled env> --production-direct-host <host> [--production-database neondb]"); process.exit(2); }
   if (/-pooler/i.test(prodHost)) { console.error("pass Production's DIRECT host (without -pooler)"); process.exit(2); }
   const env = parseEnvFile(readFileSync(envFile, "utf8"));
-  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
+  const sel = migrationUrl({ VERCEL: "1", VERCEL_ENV: "development", ...operatorPair(env) }) /* Vercel selection rules on the inspected pair */;
   if (sel.error || !sel.url) { console.error(sel.error ?? "DATABASE_URL_UNPOOLED missing"); process.exit(2); }
   const u = new URL(sel.url);
   const role = decodeURIComponent(u.username);

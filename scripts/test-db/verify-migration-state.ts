@@ -36,7 +36,7 @@ async function main() {
   const envFile = arg("env-file"), expect = arg("expect");
   if (!envFile || (expect !== "empty" && expect !== "complete")) { console.error("usage: --env-file <pulled env> --expect empty|complete"); process.exit(2); }
   const env = parseEnvFile(readFileSync(envFile, "utf8"));
-  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
+  const sel = migrationUrl({ VERCEL: "1", VERCEL_ENV: "development", ...operatorPair(env) }) /* Vercel selection rules on the inspected pair */;
   if (sel.error || !sel.url) { console.error(sel.error ?? "DATABASE_URL_UNPOOLED missing"); process.exit(2); }
   const repo = repoMigrations();
   const pinFp = arg("expect-fingerprint"), pinCount = arg("expect-count"), pinLast = arg("expect-last");

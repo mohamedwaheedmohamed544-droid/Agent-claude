@@ -214,12 +214,12 @@ describe("MIG-D1 option B: migrations use DATABASE_URL_UNPOOLED only (prepared f
   const PROD_DIRECT = url(PROD_HOST);
   const PROD_POOLED_URL = url(PROD_POOLER);
   it("on Vercel the pooled DATABASE_URL is never a migration target, even when it is the only URL", () => {
-    expect(migrationUrl({ VERCEL: "1", DATABASE_URL: PROD_POOLED_URL })).toEqual({ mode: "standard" });
+    expect(migrationUrl({ VERCEL: "1", VERCEL_ENV: "production", DATABASE_URL: PROD_POOLED_URL })).toEqual({ mode: "standard" });
     expect(g({ ...PROD_ENV, DATABASE_URL: PROD_DIRECT }, "build")).toMatchObject({ code: 1, rule: "GD4" });
     expect(g({ ...PREVIEW_ENV, DATABASE_URL: url(PREVIEW_HOST, "neondb", "preview_migrator"), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build")).toMatchObject({ code: 78, rule: "GD9" });
   });
   it("Production: pooled runtime URL + direct migration URL of the same database → run (GD7), on the unpooled URL", () => {
-    expect(migrationUrl({ VERCEL: "1", DATABASE_URL: PROD_POOLED_URL, DATABASE_URL_UNPOOLED: PROD_DIRECT })).toEqual({ url: PROD_DIRECT, source: "DATABASE_URL_UNPOOLED", mode: "standard" });
+    expect(migrationUrl({ VERCEL: "1", VERCEL_ENV: "production", DATABASE_URL: PROD_POOLED_URL, DATABASE_URL_UNPOOLED: PROD_DIRECT })).toEqual({ url: PROD_DIRECT, source: "DATABASE_URL_UNPOOLED", mode: "standard" });
     expect(g({ ...PROD_ENV, DATABASE_URL: PROD_POOLED_URL, DATABASE_URL_UNPOOLED: PROD_DIRECT }, "build")).toMatchObject({ code: 0, rule: "GD7" });
   });
   it.each([
@@ -262,7 +262,7 @@ describe("static Preview authorization: a target can be bound to its Git branch"
   it("runs only for the bound branch", () => {
     expect(g(env("personalization/cop-integration"), "build", cfg)).toMatchObject({ code: 0, rule: "GD10" });
     expect(g(env("personalization/other"), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
-    expect(g(env(undefined), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+    expect(g(env(undefined), "build", cfg)).toMatchObject({ code: 1, rule: "GD3" }); // missing branch metadata: fail closed
   });
   it("a recreated Neon branch (new endpoint id) is no longer approved: fail closed until re-approved", () => {
     const recreated = url("ep-branch-b.eu-central-1.aws.neon.tech", "neondb", "preview_migrator");
@@ -301,7 +301,7 @@ describe("P2: statically authorized Preview target, migrations disabled (owner-a
   it("another branch reusing the same database variables is refused (GD8)", () => {
     expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: "personalization/other" }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
     expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: "main" }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
-    expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: undefined }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+    expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: undefined }), "build", cfg)).toMatchObject({ code: 1, rule: "GD3" }); // missing metadata
   });
   it("a recreated Neon branch (new endpoint) is refused until re-authorized (GD8)", () => {
     const NEW = "ep-cop-integration-0002.eu-central-1.aws.neon.tech";

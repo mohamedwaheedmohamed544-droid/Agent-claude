@@ -20,12 +20,31 @@ The guard correctly refused the injected identity. The approved P2 fingerprint i
 | Vercel Preview, any other branch | `DATABASE_URL` (unchanged) | `DATABASE_URL_UNPOOLED` (unchanged) | as before; setting the dedicated variables there is refused as ambiguous |
 | Production, Development, local, CI | unchanged | unchanged | unchanged; the dedicated variables are ignored |
 
+**One strict parser** (`parseConnectionString`) is used for every runtime and migration connection; the guard's `parseTarget` delegates to it. It requires:
+- protocol `postgres` or `postgresql`;
+- a single host, normalized to lower case (the Neon `-pooler` marker is removed for endpoint comparison);
+- a port from 1 to 65535 (default 5432);
+- a non-empty database and a non-empty role;
+- `sslmode` at most once.
+
+It **rejects connection-redirection parameters**: `host`, `hostaddr`, `port`, `database`, `dbname`, `user`, `service`, `servicefile`, `passfile` and `target_session_attrs`, in any letter case. For the dedicated Preview pair, **TLS is required** (`sslmode=require`, `verify-ca` or `verify-full`). Standard mode keeps its previous TLS behaviour.
+
+**Vercel metadata must be consistent**, or the connection is refused (the guard reports GD3):
+- `VERCEL_ENV` only together with `VERCEL`;
+- on Vercel, `VERCEL_ENV` is `production`, `preview` or `development`;
+- on a Preview, `VERCEL_GIT_COMMIT_REF` is present.
+
+The dedicated variables set anywhere other than the authorized Preview branch are refused: another branch, another environment, off Vercel, a branch name differing in case or whitespace, or metadata stripped. **The approved Preview can never silently run in standard mode on `DATABASE_URL`.**
+
 **Fail-closed on the authorized branch**, with no fallback:
 
 | Situation | Runtime pools | Migration guard |
 |---|---|---|
 | A dedicated variable missing | refuse to start | **GD8** (failure, not the GD9 skip) |
-| The two dedicated URLs name a different database, role or endpoint | refuse | **GD2** |
+| The two dedicated URLs name a different database, role, port or endpoint | refuse | **GD2** |
+| A dedicated URL is malformed or has a redirection parameter | refuse | **GD2** |
+| A dedicated URL without TLS (`sslmode` missing, `disable`, `allow` or `prefer`) | refuse | **GD8** |
+| Vercel metadata missing or inconsistent | refuse | **GD3** |
 | The direct variable is a pooled host | refuse | **GD8** |
 | The direct connection is not the authorized fingerprint and role for this branch (e.g. the injected endpoint, the copied owner role, a recreated endpoint) | refuse | **GD8** |
 | Correct dedicated pair | the approved target | **GD11**: migrations skipped; `next build` continues |
@@ -46,18 +65,16 @@ The guard correctly refused the injected identity. The approved P2 fingerprint i
 
 A static test enforces that no `src/` module except the resolver reads `DATABASE_URL*` or the dedicated variables directly.
 
-## Vercel configuration (ChatGPT, after owner approval; not done by this commit)
+## Vercel configuration: done by ChatGPT
 
-Add **two variables not managed by the Neon integration**:
-- scope: **Preview**, **Git branch `personalization/cop-integration` only**, marked Sensitive;
-- values: the `nexus_preview_runner` credentials for database `nexus_development` on the approved development endpoint (endpoint ids are in the QA package, not in this public repository).
+ChatGPT has **created and verified** both dedicated variables. They are:
+- encrypted and managed independently of the Neon integration;
+- scoped to Preview, Git branch `personalization/cop-integration` only;
+- matching the approved development database: role `nexus_preview_runner`, database `nexus_development`, the approved endpoint; the pooled variable uses the `-pooler` host.
 
-| Variable | Value shape |
-|---|---|
-| `NEXUS_PREVIEW_DATABASE_URL` | `postgresql://nexus_preview_runner:<password>@<approved endpoint>-pooler.<region>.aws.neon.tech/nexus_development?sslmode=require` |
-| `NEXUS_PREVIEW_DATABASE_URL_UNPOOLED` | `postgresql://nexus_preview_runner:<password>@<approved endpoint>.<region>.aws.neon.tech/nexus_development?sslmode=require` |
+The integration-managed `DATABASE_URL*` can stay; this branch never reads them.
 
-The integration-managed `DATABASE_URL*` can stay as they are: this branch never reads them. Do **not** set the dedicated variables for other branches or other environments.
+**One thing to confirm before the next deployment:** both values must carry `sslmode=require` (or `verify-ca` / `verify-full`), as Neon's standard connection strings do (`?sslmode=require&channel_binding=require`). A value without it is refused (GD8) under the TLS rule. The real-format simulation in the QA package passes with Neon's format and is refused without `sslmode`.
 
 **Expected log** of the next authorized verification deployment:
 

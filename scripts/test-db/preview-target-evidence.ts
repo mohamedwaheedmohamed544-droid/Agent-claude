@@ -62,7 +62,7 @@ async function main() {
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
 
   // 1. MIG-D1 option B on the Vercel side (VERCEL set, so only DATABASE_URL_UNPOOLED is a migration URL)
-  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
+  const sel = migrationUrl({ VERCEL: "1", VERCEL_ENV: "development", ...operatorPair(env) }) /* Vercel selection rules on the inspected pair */;
   const pair = operatorPair(env);
   add("both variables present", Boolean(pair.DATABASE_URL && pair.DATABASE_URL_UNPOOLED), `inspected: ${pair.pair} (runtime, migrations)`);
   add("pooled and direct URLs name the same database, role and endpoint", !sel.error, sel.error ?? "consistent");
