@@ -9,7 +9,7 @@ COP V7.5 §6.5 is the authority. The mechanism was approved by the owner **for i
 | Entry point | What happens |
 |---|---|
 | `npm run vercel-build` (Vercel) | `scripts/vercel-build.ts`:<ul><li>guard exits **0** → migration runner (must exit 0) → `next build`;</li><li>guard exits **78** → `next build` only, and only outside Production;</li><li>anything else (other exit codes, signals, spawn errors, runner or build failure) → **exit 1**.</li></ul> |
-| `npm run db:migrate`, `tsx scripts/migrate.ts` | The runner evaluates the **same guard** first, before connecting. Only "run" proceeds. |
+| `npm run db:migrate`, `tsx scripts/migrate.ts` | The runner evaluates the **same guard** first, before connecting. Only "run" proceeds. It connects to exactly the URL the guard validated (`migrationUrl()`: `DATABASE_URL_UNPOOLED` on Vercel). |
 | Test harness (`tests/db-reset-guard.ts`) | Runs the runner with `MIGRATION_CONTEXT=local` (or `ci`) and `MIGRATE_ALLOW_NON_PRODUCTION=1`, against the approved loopback test databases only. |
 
 The runner's own semantics are unchanged:
@@ -71,7 +71,7 @@ The runner serializes with a **session** advisory lock and runs every file on on
   - (a) the build's `DATABASE_URL` is the direct URL;
   - (b) the orchestrator passes a separately named direct URL to the runner only;
   - (c) an approved serialization that works through a pooler: for example, each file in one transaction holding `pg_advisory_xact_lock` and re-reading `schema_migrations` under it.
-- None of these is implemented.
+- **Option B is implemented on this branch for approval**: on Vercel, migrations use only `DATABASE_URL_UNPOOLED`, and the guard validates that exact connection. Design and operator steps: `docs/personalization/PREVIEW_DATABASE_AUTHORIZATION.md`.
 
 ## Before merging (required; not done from this workspace)
 

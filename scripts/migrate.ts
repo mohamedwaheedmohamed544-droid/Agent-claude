@@ -12,13 +12,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Client } from "pg";
-import { checkMigrationAuthorization } from "./migration-guard";
+import { checkMigrationAuthorization, migrationUrl } from "./migration-guard";
 
 async function main() {
   // Pre-connection check. A build "skip" (78) is not a permission to run, so only 0 proceeds.
   if (checkMigrationAuthorization("direct").code !== 0) throw new Error("migration not authorized for this context and target (see the guard line above)");
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is not set");
+  // Exactly the connection the guard validated (MIG-D1 option B: DATABASE_URL_UNPOOLED on Vercel).
+  const url = migrationUrl(process.env).url;
+  if (!url) throw new Error("no migration URL is set");
   const client = new Client({ connectionString: url });
   await client.connect();
   try {

@@ -43,7 +43,7 @@ describe("DP2 local runner with VERCEL unset", () => {
   it("runs against an approved isolated target with opt-in (nothing pending, checksums verified)", async () => {
     const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL });
     expect(r.code).toBe(0);
-    expect(r.out).toContain("[migration-guard] GD1 → run");
+    expect(r.out).toContain("[migration-guard] (DATABASE_URL) GD1 → run");
     expect(r.out).toMatch(/\[migrate\] done — 0 applied/);
   }, 60_000);
 
@@ -83,7 +83,7 @@ describe("DP4 / DP8 a Preview build pointed at a non-isolated (production-like) 
     const before = await schemaDigest();
     let code = 0, out = "";
     try {
-      const r = await exec(TSX, ["scripts/vercel-build.ts"], { cwd: ROOT, timeout: 60_000, env: { ...CLEAN, VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "x", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: TEST_URL } as unknown as NodeJS.ProcessEnv });
+      const r = await exec(TSX, ["scripts/vercel-build.ts"], { cwd: ROOT, timeout: 60_000, env: { ...CLEAN, VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "x", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL_UNPOOLED: TEST_URL } as unknown as NodeJS.ProcessEnv });
       out = r.stdout + r.stderr;
     } catch (e) { const x = e as { code: number; stdout: string; stderr: string }; code = x.code; out = x.stdout + x.stderr; }
     expect(code).toBe(1);
@@ -140,10 +140,10 @@ describe("DP12 orchestrator order and exit propagation (real child processes, st
 describe("DP14 direct-runner bypass attempts (end to end, isolated fixture)", () => {
   it.each([
     ["manual Production (local context, unapproved remote target)", { ...LOCAL, DATABASE_URL: "postgresql://owner:pw@ep-prod.example.invalid/neondb" }],
-    ["spoofed Production metadata against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", DATABASE_URL: TEST_URL }],
+    ["spoofed Production metadata against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", VERCEL_GIT_COMMIT_SHA: "1", VERCEL_GIT_PROVIDER: "github", DATABASE_URL_UNPOOLED: TEST_URL }],
     ["missing metadata", { NODE_ENV: "test", DATABASE_URL: TEST_URL }],
-    ["Preview metadata with opt-in against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "preview", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: TEST_URL }],
-    ["test-only overrides on Vercel", { VERCEL: "1", VERCEL_ENV: "preview", NODE_ENV: "test", NEXUS_MIGRATION_TARGETS_FILE: "/tmp/x.json", NEXUS_MIGRATIONS_DIR: "/tmp", DATABASE_URL: TEST_URL }],
+    ["Preview metadata with opt-in against the local database", { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "preview", MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL_UNPOOLED: TEST_URL }],
+    ["test-only overrides on Vercel", { VERCEL: "1", VERCEL_ENV: "preview", NODE_ENV: "test", NEXUS_MIGRATION_TARGETS_FILE: "/tmp/x.json", NEXUS_MIGRATIONS_DIR: "/tmp", DATABASE_URL_UNPOOLED: TEST_URL }],
   ])("%s → denied before connection, schema unchanged", async (_n, env) => {
     const before = await schemaDigest();
     const r = await runMigrate(env);
@@ -193,3 +193,19 @@ describe("the runner's lock wait is bounded (fail closed)", () => {
   }, 60_000);
 });
 
+
+describe("the runner connects to exactly the connection the guard validated (MIG-D1 option B)", () => {
+  it("when both URLs are set (same database), it validates and uses the unpooled one", async () => {
+    const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL, DATABASE_URL_UNPOOLED: TEST_URL });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("(DATABASE_URL_UNPOOLED) GD1 → run");
+  }, 60_000);
+  it("pooled and unpooled URLs naming different databases fail before any connection (GD2)", async () => {
+    const before = await schemaDigest();
+    const r = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL.replace(/\/nexus_test$/, "/nexus_e2e"), DATABASE_URL_UNPOOLED: TEST_URL });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("do not name the same database");
+    expect(r.out).not.toContain("[migrate] applying");
+    expect(await schemaDigest()).toBe(before);
+  }, 60_000);
+});

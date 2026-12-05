@@ -14,6 +14,18 @@
   - **Never run a migration and never write to the Production database** during this checklist.
 - **Context:** Vercel builds Preview deployments of pushed branches, and the `pr-0.11` Preview **failed at GD8**. That is the guard working: Preview's `DATABASE_URL` is not an approved isolated target. This checklist establishes what that `DATABASE_URL` points at.
 
+## Owner findings (independently verified) and what they change
+
+- Neon project "Claude agent" has `production`, `vercel-dev` and one `preview/<git branch>` per pushed branch, each with its own endpoint.
+- Vercel has branch-specific `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (from the Neon integration) and general ones per environment.
+- Neon runs **PostgreSQL 18**.
+- **Still unverified:** the effective connection identities and credential isolation. Sections B3, C2 and the privacy checks in `PREVIEW_DATABASE_AUTHORIZATION.md` §4 establish them.
+- With MIG-D1 option B, fingerprint **both** variables per scope. The helper prints both:
+
+```bash
+DATABASE_URL='…' DATABASE_URL_UNPOOLED='…' npx tsx scripts/migration-guard.ts --fingerprint
+```
+
 ## A. Vercel environment inventory (DP6)
 
 **A1. Production Branch.** Vercel → Project → Settings → Git → *Production Branch*.
