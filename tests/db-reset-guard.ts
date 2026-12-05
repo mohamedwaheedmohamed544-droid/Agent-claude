@@ -112,6 +112,10 @@ export async function assertDisposableConnection(c: Queryable, expectedDatabase:
 export function sanitizedChildEnv(env: Env, url: string): NodeJS.ProcessEnv {
   const out: Env = { ...env, DATABASE_URL: url };
   for (const k of DANGEROUS_PG_ENV) delete out[k];
+  // The migration runner's own guard (PR-0.11) requires an explicit non-production context and opt-in; the target must
+  // also be one of the approved local databases in config/migration-targets.json.
+  out.MIGRATION_CONTEXT = env.CI ? "ci" : "local";
+  out.MIGRATE_ALLOW_NON_PRODUCTION = "1";
   return out as NodeJS.ProcessEnv;
 }
 

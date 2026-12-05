@@ -1,0 +1,162 @@
+/**
+ * Migration authorization guard (COP V7.5 §6.5, PR-0.11; P1-D32 option C and the PR-0.11 mechanism, both approved for
+ * implementation and isolated testing). The single shared policy: the build orchestrator (scripts/vercel-build.ts) and
+ * the direct runner (scripts/migrate.ts) both call it before any database connection.
+ *
+ * Exit codes: 0 run · 78 skip (build only, permitted non-production contexts) · 1 fail.
+ * The guard never connects to a database and never prints a connection string.
+ * Its exit status is not a transferable authorization token: every entry point evaluates it again.
+ *
+ * Target identity: a non-secret fingerprint, SHA-256 of "<lower-case host>:<port>/<database>" (§6.5 point 2). It is a
+ * target HINT, not proof of isolation: the operator evidence DP6, DP7, DP13 and DP15 remains required (BLK-16, A-29).
+ * Verified identities live in config/migration-targets.json, which is reviewed in git like code.
+ */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+export type GuardCode = 0 | 1 | 78;
+export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11";
+export interface GuardDecision { code: GuardCode; rule: Rule; reason: string; context?: Context }
+export type Context = "production" | "preview" | "development" | "local" | "ci";
+export type Invocation = "build" | "direct";
+
+export interface IsolatedTarget { label: string; fingerprint: string; contexts: Context[]; roles?: string[] }
+export interface TargetConfig {
+  version: 1;
+  /** Verified Production identities (direct and pooled variants). Empty until DP13 evidence is recorded. */
+  production: { fingerprints: string[]; roles?: string[] };
+  /** Approved isolated targets, each for the contexts it may serve. */
+  isolated: IsolatedTarget[];
+}
+
+type Env = Record<string, string | undefined>;
+const HEX64 = /^[0-9a-f]{64}$/;
+const CONTEXTS: readonly Context[] = ["production", "preview", "development", "local", "ci"];
+
+export function fingerprintOf(host: string, port: number, database: string): string {
+  return createHash("sha256").update(`${host.toLowerCase()}:${port}/${database}`).digest("hex");
+}
+
+export interface ParsedTarget { fingerprint: string; user: string }
+/** Parses DATABASE_URL strictly. Returns null for anything malformed or ambiguous (§6.5 GD2). Never returns the URL. */
+export function parseTarget(raw: string): ParsedTarget | null {
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== "postgres:" && u.protocol !== "postgresql:") return null;
+  const host = u.hostname;
+  if (!host || host.includes(",") || /[\s%]/.test(host)) return null; // multi-host or encoded host lists are ambiguous
+  // libpq-style parameters can redirect the connection away from the parsed host, port or database.
+  for (const k of u.searchParams.keys()) if (["host", "hostaddr", "port", "dbname", "user", "service", "target_session_attrs"].includes(k.toLowerCase())) return null;
+  const port = u.port ? Number(u.port) : 5432;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const database = decodeURIComponent(u.pathname.replace(/^\//, ""));
+  if (!database || database.includes("/")) return null;
+  const user = decodeURIComponent(u.username);
+  if (!user) return null;
+  return { fingerprint: fingerprintOf(host, port, database), user };
+}
+
+export function validateConfig(c: unknown): TargetConfig | null {
+  if (!c || typeof c !== "object") return null;
+  const x = c as Partial<TargetConfig>;
+  if (x.version !== 1 || !x.production || !Array.isArray(x.production.fingerprints) || !Array.isArray(x.isolated)) return null;
+  if (!x.production.fingerprints.every((f) => typeof f === "string" && HEX64.test(f))) return null;
+  for (const t of x.isolated) {
+    if (!t || typeof t.label !== "string" || typeof t.fingerprint !== "string" || !HEX64.test(t.fingerprint)) return null;
+    if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
+    if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
+    if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
+  }
+  return x as TargetConfig;
+}
+
+const fail = (rule: Rule, reason: string, context?: Context): GuardDecision => ({ code: 1, rule, reason, context });
+
+/** The §6.5 point 4 decision table. Common validation first, then the context rows in order. */
+export function evaluateGuard(env: Env, config: TargetConfig | null, invocation: Invocation): GuardDecision {
+  // ---- common validation
+  if (!config) return fail("GD2", "required target identity configuration is absent or malformed");
+  const rawUrl = env.DATABASE_URL?.trim() || undefined;
+  const target = rawUrl ? parseTarget(rawUrl) : null;
+  if (rawUrl && !target) return fail("GD2", "DATABASE_URL is malformed or ambiguous");
+  const isProd = (t: ParsedTarget) => config.production.fingerprints.includes(t.fingerprint);
+  const isolatedFor = (t: ParsedTarget, ctx: Context) =>
+    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user)));
+  const optIn = env.MIGRATE_ALLOW_NON_PRODUCTION === "1";
+
+  // ---- execution context (§6.5 point 4: unclassified contexts fail; local/CI is explicit, never a catch-all)
+  let context: Context;
+  if (env.VERCEL) {
+    const v = env.VERCEL_ENV;
+    if (v !== "production" && v !== "preview" && v !== "development") return fail("GD3", "VERCEL_ENV is missing or unknown on Vercel");
+    if (env.MIGRATION_CONTEXT) return fail("GD3", "MIGRATION_CONTEXT must not be set on Vercel");
+    context = v;
+  } else {
+    if (env.VERCEL_ENV) return fail("GD3", "inconsistent context: VERCEL_ENV without VERCEL");
+    const m = env.MIGRATION_CONTEXT;
+    if (m !== "local" && m !== "ci") return fail("GD3", "unclassified execution context: set MIGRATION_CONTEXT=local or ci (no production context outside Vercel)");
+    context = m;
+  }
+
+  // ---- GD1: explicit local / CI
+  if (context === "local" || context === "ci") {
+    if (!target) return fail("GD1", "no DATABASE_URL", context);
+    if (!optIn) return fail("GD1", "MIGRATE_ALLOW_NON_PRODUCTION=1 is required", context);
+    if (isProd(target)) return fail("GD1", "the target is the Production database", context);
+    if (!isolatedFor(target, context)) return fail("GD1", "the target is not an approved isolated target for this context and role", context);
+    return { code: 0, rule: "GD1", reason: "approved isolated target", context };
+  }
+
+  // ---- Production
+  if (context === "production") {
+    if (!target) return fail("GD4", "Production build without DATABASE_URL", context);
+    const ref = env.VERCEL_GIT_COMMIT_REF;
+    if (ref !== "main" || !env.VERCEL_GIT_COMMIT_SHA || !env.VERCEL_GIT_PROVIDER) {
+      return fail("GD5", "Production requires an authorized Git deployment of main (CLI or non-main deployments are refused)", context);
+    }
+    if (!config.production.fingerprints.length) return fail("GD6", "no verified Production identity is configured", context);
+    if (!isProd(target)) return fail("GD6", "the target does not match the verified Production identity", context);
+    if (config.production.roles && !config.production.roles.includes(target.user)) return fail("GD6", "the credential is not an approved Production migration role", context);
+    return { code: 0, rule: "GD7", reason: "authorized main Git deployment, verified Production target", context };
+  }
+
+  // ---- Preview / Development
+  if (target) {
+    if (isProd(target)) return fail("GD8", "a non-production build points at Production", context);
+    if (!isolatedFor(target, context)) return fail("GD8", "unknown, unapproved or ambiguous non-production target, or credential not isolated", context);
+    if (optIn) return { code: 0, rule: "GD10", reason: "verified isolated target with opt-in", context };
+    if (invocation === "build") return { code: 78, rule: "GD11", reason: "isolated target without opt-in: build only", context };
+    return fail("GD11", "explicit migration without MIGRATE_ALLOW_NON_PRODUCTION=1", context);
+  }
+  if (invocation === "build") return { code: 78, rule: "GD9", reason: "no DATABASE_URL: build only, no migration runner", context };
+  return fail("GD9", "explicit migration without DATABASE_URL", context);
+}
+
+export const CONFIG_PATH = path.join(process.cwd(), "config", "migration-targets.json");
+
+/** Loads the committed target configuration. A test may point elsewhere only outside Vercel with NODE_ENV=test. */
+export function loadConfig(env: Env = process.env): TargetConfig | null {
+  const override = env.NEXUS_MIGRATION_TARGETS_FILE;
+  const file = override && env.NODE_ENV === "test" && !env.VERCEL ? override : CONFIG_PATH;
+  try { return validateConfig(JSON.parse(readFileSync(file, "utf8"))); } catch { return null; }
+}
+
+/** Evaluates the guard for this process. Logs the rule and reason only (never the URL). */
+export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env): GuardDecision {
+  const d = evaluateGuard(env, loadConfig(env), invocation);
+  const line = `[migration-guard] ${d.rule} → ${d.code === 0 ? "run" : d.code === 78 ? "skip" : "FAIL"}: ${d.reason}${d.context ? ` (context: ${d.context})` : ""}`;
+  if (d.code === 1) console.error(line); else console.log(line);
+  return d;
+}
+
+if (process.argv[1]?.endsWith("migration-guard.ts") && process.argv.includes("--fingerprint")) {
+  // Operator helper for DP13/DP15: prints the fingerprint of DATABASE_URL (never the URL) to record a verified identity.
+  const t = process.env.DATABASE_URL ? parseTarget(process.env.DATABASE_URL) : null;
+  if (!t) { console.error("[migration-guard] DATABASE_URL is missing, malformed or ambiguous"); process.exit(1); }
+  console.log(t.fingerprint);
+  process.exit(0);
+} else if (process.argv[1]?.endsWith("migration-guard.ts")) {
+  const inv = process.argv.includes("--direct") ? "direct" : "build";
+  process.exit(checkMigrationAuthorization(inv).code);
+}
