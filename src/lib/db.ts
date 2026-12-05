@@ -37,11 +37,63 @@ export function getPool(): Pool {
 
 export type Queryable = Pick<PoolClient, "query">;
 
+/**
+ * Bound session: inside withBoundSession(client, …), every query() and transaction() that does not pass its own client
+ * runs on `client` — one server session, inside the transaction that client has open — instead of a pool connection.
+ * The workforce lock uses it so that every write made under the lock commits or rolls back with the lock itself
+ * (one COMMIT, no gap between a fence and the commit; standalone statements included).
+ *
+ * Autocommit is emulated with savepoints, so a failing statement or transaction() behaves as it would on its own
+ * connection: only its own work is undone, and the caller sees the same error. Statements on the bound session are
+ * serialized (a mutex), because savepoints on one session must not interleave; code inside a transaction() callback
+ * runs within that savepoint, as it would inside a normal transaction.
+ */
+interface Binding { client: PoolClient; tail: Promise<void>; seq: number; mapError: (e: unknown) => unknown }
+const bound = new AsyncLocalStorage<{ b: Binding; inTx: boolean }>();
+
+export function withBoundSession<T>(client: PoolClient, fn: () => Promise<T>, mapError: (e: unknown) => unknown = (e) => e): Promise<T> {
+  return bound.run({ b: { client, tail: Promise.resolve(), seq: 0, mapError }, inTx: false }, fn);
+}
+
+async function serialized<T>(b: Binding, work: () => Promise<T>): Promise<T> {
+  const previous = b.tail;
+  let release!: () => void;
+  b.tail = new Promise<void>((r) => { release = r; });
+  await previous;
+  try { return await work(); } finally { release(); }
+}
+
+/** Runs work inside a fresh savepoint on the bound session; rolls back to it on error. */
+async function inSavepoint<T>(b: Binding, work: () => Promise<T>): Promise<T> {
+  const sp = `nexus_sp_${++b.seq}`;
+  try {
+    await b.client.query(`SAVEPOINT ${sp}`);
+  } catch (e) {
+    throw b.mapError(e);
+  }
+  try {
+    const r = await work();
+    await b.client.query(`RELEASE SAVEPOINT ${sp}`);
+    return r;
+  } catch (e) {
+    await b.client.query(`ROLLBACK TO SAVEPOINT ${sp}`).then(() => b.client.query(`RELEASE SAVEPOINT ${sp}`)).catch(() => {});
+    throw b.mapError(e);
+  }
+}
+
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params: unknown[] = [],
   client?: Queryable,
 ): Promise<T[]> {
+  if (!client) {
+    const ctx = bound.getStore();
+    if (ctx) {
+      const { b } = ctx;
+      if (ctx.inTx) return (await b.client.query<T>(text, params as unknown[]).catch((e) => { throw b.mapError(e); })).rows;
+      return serialized(b, () => inSavepoint(b, async () => (await b.client.query<T>(text, params as unknown[])).rows));
+    }
+  }
   const res = await (client ?? getPool()).query<T>(text, params as unknown[]);
   return res.rows;
 }
@@ -55,23 +107,17 @@ export async function queryOne<T extends QueryResultRow = QueryResultRow>(
   return rows[0] ?? null;
 }
 
-/**
- * Checks that must pass inside a transaction immediately before it commits, for every transaction started in the
- * current async context (e.g. the workforce lock's fence: the lock must still be held). A failing check throws, and
- * the transaction is rolled back. Outside such a context nothing runs.
- */
-type PreCommitCheck = (client: PoolClient) => Promise<void>;
-const preCommitChecks = new AsyncLocalStorage<readonly PreCommitCheck[]>();
-export function withPreCommitCheck<T>(check: PreCommitCheck, fn: () => Promise<T>): Promise<T> {
-  return preCommitChecks.run([...(preCommitChecks.getStore() ?? []), check], fn);
-}
-
 export async function transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const ctx = bound.getStore();
+  if (ctx) {
+    const { b } = ctx;
+    const run = () => inSavepoint(b, () => bound.run({ b, inTx: true }, () => fn(b.client)));
+    return ctx.inTx ? run() : serialized(b, run);
+  }
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
     const result = await fn(client);
-    for (const check of preCommitChecks.getStore() ?? []) await check(client);
     await client.query("COMMIT");
     return result;
   } catch (e) {
