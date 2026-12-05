@@ -20,16 +20,22 @@ import { CONFIG_PATH, type IsolatedTarget, type TargetConfig, evaluateGuard, fin
 
 type Report = {
   tool?: string;
+  source?: string;
+  generatedAt?: string;
   verdict?: string;
   run?: { gitRef?: string; productionDirectHost?: string | null };
   checks?: Array<{ name: string; ok: boolean; detail: string }>;
-  identity?: { directHost?: string; port?: number; database?: string; role?: string; fingerprint?: string };
+  identity?: { directHost?: string; port?: number; database?: string; role?: string; fingerprint?: string; productionRoleAbsent?: boolean };
   proposedEntry?: IsolatedTarget;
+  /** The same entry under the name used by independently produced evidence files. */
+  candidateEntry?: IsolatedTarget;
   /** Alternative to the login test (owner-approved only): the dedicated role is absent from Production's roles. */
   controlPlaneCredentialEvidence?: { roleAbsentFromProduction?: boolean; role?: string; productionProject?: string; productionBranch?: string; inspectedAt?: string; method?: string };
 };
 
 export interface VerifyOptions {
+  /** Run every identity, shape and guard check, but ignore the credential gate. Never authorizes, never writes. */
+  simulateOnly?: boolean;
   /**
    * Owner approval reference for accepting control-plane evidence INSTEAD of the direct login test. Without it, the
    * login test ("Preview credential is rejected by production") is required.
@@ -37,7 +43,14 @@ export interface VerifyOptions {
   controlPlaneApproval?: string;
 }
 
-export interface Verification { ok: boolean; problems: string[]; entry?: IsolatedTarget; simulation: Array<{ case: string; code: number; rule: string; ok: boolean }> }
+export interface Verification {
+  ok: boolean;
+  problems: string[];
+  entry?: IsolatedTarget;
+  simulation: Array<{ case: string; code: number; rule: string; ok: boolean }>;
+  /** How credential isolation is evidenced: an executed login rejection, approved control-plane evidence, or pending. */
+  credentialEvidence: "authentication-rejection-test" | "control-plane (owner-approved; NOT an executed authentication test)" | "pending";
+}
 
 const REQUIRED_CHECKS = [
   "both variables present",
@@ -57,16 +70,19 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
   if (report.tool !== "preview-target-evidence") problems.push("not a preview-target-evidence report");
   // A report whose only failed item is the login test may be completed by approved control-plane evidence.
   const onlyLoginFailed = (report.checks ?? []).every((c) => c.ok || c.name === "Preview credential is rejected by production");
-  if (report.verdict !== "PASS" && !(opts.controlPlaneApproval && onlyLoginFailed)) problems.push(`verdict is ${report.verdict ?? "missing"}, not PASS`);
+  if (report.verdict !== "PASS" && !((opts.controlPlaneApproval || opts.simulateOnly) && onlyLoginFailed)) problems.push(`verdict is ${report.verdict ?? "missing"}, not PASS`);
   const checks = new Map((report.checks ?? []).map((c) => [c.name, c]));
   const LOGIN = "Preview credential is rejected by production";
   const cp = report.controlPlaneCredentialEvidence;
   const loginOk = checks.get(LOGIN)?.ok === true;
-  const cpOk = !!opts.controlPlaneApproval && cp?.roleAbsentFromProduction === true && cp.role === report.identity?.role
-    && !!cp.productionProject && !!cp.productionBranch && !!cp.inspectedAt;
+  const cpExplicit = cp?.roleAbsentFromProduction === true && cp.role === report.identity?.role && !!cp.productionProject && !!cp.productionBranch && !!cp.inspectedAt;
+  // Independent evidence files state it as identity.productionRoleAbsent, with the Production endpoint and the time.
+  const cpIdentity = report.identity?.productionRoleAbsent === true && !!report.run?.productionDirectHost && !!report.generatedAt;
+  const cpOk = !!opts.controlPlaneApproval && (cpExplicit || cpIdentity);
+  const credentialEvidence: Verification["credentialEvidence"] = loginOk ? "authentication-rejection-test" : cpOk ? "control-plane (owner-approved; NOT an executed authentication test)" : "pending";
   for (const name of REQUIRED_CHECKS) {
     if (name === LOGIN && !loginOk) {
-      if (cpOk) continue; // owner-approved substitute, recorded with its approval reference
+      if (cpOk || opts.simulateOnly) continue; // owner-approved substitute (recorded), or simulation only (never written)
       problems.push(opts.controlPlaneApproval
         ? `check failed: ${LOGIN}, and the control-plane evidence is incomplete (role absent from Production, same role, project, branch, time)`
         : `check failed or missing: ${LOGIN} (run scripts/test-db/credential-isolation-check.ts, or obtain owner approval for control-plane evidence)`);
@@ -77,12 +93,12 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
     else if (!c.ok) problems.push(`check failed: ${name} (${c.detail})`);
   }
   const id = report.identity ?? {};
-  const e = report.proposedEntry;
+  const e = report.proposedEntry ?? report.candidateEntry;
   const gitRef = report.run?.gitRef;
   if (!id.directHost || !id.database || !id.role || !id.fingerprint) problems.push("identity incomplete (directHost, database, role, fingerprint)");
-  if (!e) problems.push("no proposedEntry");
+  if (!e) problems.push("no proposedEntry or candidateEntry");
   if (!gitRef) problems.push("run.gitRef missing");
-  if (problems.length) return { ok: false, problems, simulation };
+  if (problems.length) return { ok: false, problems, simulation, credentialEvidence };
 
   const port = id.port ?? 5432;
   const recomputed = fingerprintOf(id.directHost!, port, id.database!);
@@ -97,10 +113,10 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
   const prod = [...config.production.fingerprints, ...(config.production.pooledFingerprints ?? [])];
   if (prod.includes(recomputed)) problems.push("the target is a Production identity");
   if (config.isolated.some((t) => t.fingerprint === recomputed)) problems.push("the target is already present");
-  if (problems.length) return { ok: false, problems, simulation };
+  if (problems.length) return { ok: false, problems, simulation, credentialEvidence };
 
   const next: TargetConfig = { ...config, isolated: [...config.isolated, e!] };
-  if (!validateConfig(next)) return { ok: false, problems: ["the resulting configuration does not validate"], simulation };
+  if (!validateConfig(next)) return { ok: false, problems: ["the resulting configuration does not validate"], simulation, credentialEvidence };
 
   // Guard simulation with placeholder credentials (the guard never needs the password).
   const host = id.directHost!;
@@ -124,7 +140,7 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
     simulation.push({ case: name, code: d.code, rule: d.rule, ok: d.code === code && d.rule === rule });
     if (d.code !== code || d.rule !== rule) problems.push(`simulation "${name}": got ${d.rule}/${d.code}, expected ${rule}/${code}`);
   }
-  return { ok: problems.length === 0, problems, entry: e, simulation };
+  return { ok: problems.length === 0, problems, entry: e, simulation, credentialEvidence };
 }
 
 if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
@@ -136,9 +152,20 @@ if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
   const report = JSON.parse(raw.slice(raw.indexOf("{"))) as Report;
   const config = validateConfig(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
   if (!config) { console.error("the current configuration does not validate"); process.exit(1); }
-  const v = verifyReport(report, config, { controlPlaneApproval });
-  console.log(JSON.stringify({ ok: v.ok, credentialEvidence: controlPlaneApproval ? `control-plane (owner approval: ${controlPlaneApproval})` : "login test", problems: v.problems, entry: v.entry, simulation: v.simulation }, null, 2));
-  if (!v.ok) process.exit(1);
+  const simulateOnly = process.argv.includes("--simulate-only");
+  if (simulateOnly && process.argv.includes("--write")) { console.error("--simulate-only never writes"); process.exit(2); }
+  const v = verifyReport(report, config, { controlPlaneApproval, simulateOnly });
+  console.log(JSON.stringify({
+    mode: simulateOnly ? "SIMULATION ONLY (not an authorization; nothing written)" : "verify",
+    authorized: !simulateOnly && v.ok,
+    ok: v.ok,
+    credentialEvidence: v.credentialEvidence,
+    approvalReference: controlPlaneApproval ?? null,
+    problems: v.problems,
+    entry: v.entry,
+    simulation: v.simulation,
+  }, null, 2));
+  if (!v.ok || simulateOnly) process.exit(v.ok ? 0 : 1);
   if (process.argv.includes("--write")) {
     const file = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
     file.isolated.push(v.entry);

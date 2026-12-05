@@ -112,3 +112,50 @@ describe("apply-preview-target: owner-approved control-plane credential evidence
   });
 });
 
+
+describe("apply-preview-target: independently produced evidence (candidateEntry, control-plane fields)", () => {
+  // Shaped like the owner's independent evidence file; hosts are fixtures (real hosts stay out of this public repo).
+  const independent = () => {
+    const r = report() as Record<string, unknown> & ReturnType<typeof report>;
+    r.source = "independent connector inspection";
+    r.generatedAt = "2026-12-05";
+    r.verdict = "FAIL";
+    r.checks[8] = { name: "Preview credential is rejected by production", ok: false, detail: "NOT EXECUTED: production role inventory lacks the dedicated role" };
+    (r.identity as Record<string, unknown>).productionRoleAbsent = true;
+    r.candidateEntry = r.proposedEntry;
+    delete (r as Record<string, unknown>).proposedEntry;
+    return r;
+  };
+  it("reads candidateEntry and, in simulate-only mode, runs every check and the guard simulation without authorizing", () => {
+    const v = verifyReport(independent(), config(), { simulateOnly: true });
+    expect(v.ok).toBe(true);
+    expect(v.credentialEvidence).toBe("pending");
+    expect(v.simulation[0]).toMatchObject({ rule: "GD11", code: 78 });
+  });
+  it("without approval it is refused (the login test was not executed)", () => {
+    const v = verifyReport(independent(), config());
+    expect(v.ok).toBe(false);
+    expect(v.credentialEvidence).toBe("pending");
+  });
+  it("with an approval reference, the control-plane fields are accepted and labelled as NOT an executed test", () => {
+    const v = verifyReport(independent(), config(), { controlPlaneApproval: "owner-approval-ref" });
+    expect(v.ok).toBe(true);
+    expect(v.credentialEvidence).toBe("control-plane (owner-approved; NOT an executed authentication test)");
+  });
+  it("approval without the control-plane facts (role absent, Production endpoint, time) is not enough", () => {
+    for (const drop of ["productionRoleAbsent", "generatedAt", "productionDirectHost"] as const) {
+      const r = independent();
+      if (drop === "productionRoleAbsent") (r.identity as Record<string, unknown>).productionRoleAbsent = false;
+      if (drop === "generatedAt") delete (r as Record<string, unknown>).generatedAt;
+      if (drop === "productionDirectHost") (r.run as Record<string, unknown>).productionDirectHost = null;
+      expect(verifyReport(r, config(), { controlPlaneApproval: "x" }).ok, drop).toBe(false);
+    }
+  });
+  it("an executed rejection is labelled as such", () => {
+    expect(verifyReport(report(), config()).credentialEvidence).toBe("authentication-rejection-test");
+  });
+  it("simulate-only never excuses a failure other than the login test", () => {
+    const r = independent(); r.checks[7].ok = false;
+    expect(verifyReport(r, config(), { simulateOnly: true }).ok).toBe(false);
+  });
+});
