@@ -209,3 +209,15 @@ describe("the runner connects to exactly the connection the guard validated (MIG
     expect(await schemaDigest()).toBe(before);
   }, 60_000);
 });
+
+describe("P2 end to end: GD11 skip continues to the build, never to the runner", () => {
+  it("guard exit 78 in a Preview context → build runs, runner does not", async () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), "p2-")), "steps.log");
+    writeFileSync(f, "");
+    const st = (name: string, js: string) => ({ cmd: process.execPath, args: ["-e", `require("fs").appendFileSync(${JSON.stringify(f)}, ${JSON.stringify(name + "\n")}); ${js}`] });
+    const o = await orchestrate({ guard: st("guard", "process.exit(78)"), runner: st("runner", "process.exit(0)"), build: st("build", "process.exit(0)") },
+      { VERCEL: "1", VERCEL_ENV: "preview" } as unknown as NodeJS.ProcessEnv);
+    expect(o).toMatchObject({ exitCode: 0, reason: "built without migration (guard skip)" });
+    expect(readFileSync(f, "utf8").trim().split("\n")).toEqual(["guard", "build"]);
+  });
+});

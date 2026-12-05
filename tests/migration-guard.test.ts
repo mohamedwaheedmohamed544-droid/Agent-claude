@@ -271,3 +271,69 @@ describe("static Preview authorization: a target can be bound to its Git branch"
     expect(validateConfig({ ...cfg, isolated: [{ ...cfg.isolated[3], gitRefs: refs }] })).toBeNull();
   });
 });
+
+describe("P2: statically authorized Preview target, migrations disabled (owner-approved)", () => {
+  // The shape of the entry scripts/test-db/preview-target-evidence.ts proposes for personalization/cop-integration.
+  const HOST = "ep-cop-integration-0001.eu-central-1.aws.neon.tech";
+  const PROD = "ep-production-0001.eu-central-1.aws.neon.tech";
+  const ROLE = "preview_cop_integration";
+  const REF = "personalization/cop-integration";
+  const pooled = (h: string, role = ROLE, db = "neondb") => `postgresql://${role}:pw@${h.replace(/^(ep-[^.]+)/, "$1-pooler")}/${db}?sslmode=require`;
+  const direct = (h: string, role = ROLE, db = "neondb") => `postgresql://${role}:pw@${h}/${db}?sslmode=require`;
+  const cfg: TargetConfig = {
+    version: 1,
+    production: { fingerprints: [fingerprintOf(PROD, 5432, "neondb")], pooledFingerprints: [fingerprintOf(PROD.replace(/^(ep-[^.]+)/, "$1-pooler"), 5432, "neondb")] },
+    isolated: [{ label: `preview/${REF}`, fingerprint: fingerprintOf(HOST, 5432, "neondb"), endpoint: "direct", contexts: ["preview"], roles: [ROLE], gitRefs: [REF] }],
+  };
+  const previewEnv = (over: Record<string, string | undefined> = {}) => ({
+    VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: REF, VERCEL_GIT_COMMIT_SHA: "4ed73a7", VERCEL_GIT_PROVIDER: "github",
+    DATABASE_URL: pooled(HOST), DATABASE_URL_UNPOOLED: direct(HOST), ...over,
+  });
+
+  it("the authorized Preview build passes through GD11: skips migrations and continues to the build", () => {
+    expect(g(previewEnv(), "build", cfg)).toMatchObject({ code: 78, rule: "GD11", context: "preview" });
+    expect((previewEnv() as Record<string, string | undefined>).MIGRATE_ALLOW_NON_PRODUCTION).toBeUndefined();
+  });
+  it("…and an explicit migration on that Preview still fails (no opt-in)", () => {
+    expect(g(previewEnv(), "direct", cfg)).toMatchObject({ code: 1, rule: "GD11" });
+  });
+  it("another branch reusing the same database variables is refused (GD8)", () => {
+    expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: "personalization/other" }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+    expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: "main" }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+    expect(g(previewEnv({ VERCEL_GIT_COMMIT_REF: undefined }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+  });
+  it("a recreated Neon branch (new endpoint) is refused until re-authorized (GD8)", () => {
+    const NEW = "ep-cop-integration-0002.eu-central-1.aws.neon.tech";
+    expect(g(previewEnv({ DATABASE_URL: pooled(NEW), DATABASE_URL_UNPOOLED: direct(NEW) }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+  });
+  it("the same endpoint with another role (e.g. the copied owner role) is refused (GD8)", () => {
+    expect(g(previewEnv({ DATABASE_URL: pooled(HOST, "neondb_owner"), DATABASE_URL_UNPOOLED: direct(HOST, "neondb_owner") }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8" });
+  });
+  it("Preview variables pointing at Production are refused, direct or pooled (GD8)", () => {
+    expect(g(previewEnv({ DATABASE_URL: pooled(PROD), DATABASE_URL_UNPOOLED: direct(PROD) }), "build", cfg)).toMatchObject({ code: 1, rule: "GD8", reason: expect.stringContaining("Production") });
+  });
+  it("mismatched connection identities are refused before anything else (GD2)", () => {
+    const OTHER = "ep-something-else.eu-central-1.aws.neon.tech";
+    for (const over of [
+      { DATABASE_URL: pooled(OTHER) },                    // runtime and migrations on different endpoints
+      { DATABASE_URL: pooled(HOST, "another_role") },     // different role
+      { DATABASE_URL: pooled(HOST, ROLE, "otherdb") },    // different database
+      { DATABASE_URL: pooled(PROD) },                     // runtime on production, migrations on the preview
+    ]) {
+      for (const inv of ["build", "direct"] as const) expect(g(previewEnv(over), inv, cfg)).toMatchObject({ code: 1, rule: "GD2" });
+    }
+  });
+  it("a direct-URL variable that is actually the pooled host is refused even without opt-in", () => {
+    expect(g(previewEnv({ DATABASE_URL_UNPOOLED: pooled(HOST) }), "build", cfg).code).not.toBe(0);
+    expect(g({ ...previewEnv({ DATABASE_URL_UNPOOLED: pooled(HOST) }), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", cfg)).toMatchObject({ code: 1 });
+  });
+  it.each([
+    ["without gitRefs", { gitRefs: undefined }],
+    ["without roles", { roles: undefined }],
+  ])("a Preview target %s is rejected by the configuration (P2 requires both)", (_n, over) => {
+    expect(validateConfig({ ...cfg, isolated: [{ ...cfg.isolated[0], ...over }] })).toBeNull();
+  });
+  it("the committed configuration authorizes no Preview target until the operator evidence is reviewed", () => {
+    expect(loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"))).toEqual([]);
+  });
+});
