@@ -1,6 +1,6 @@
-# PR-1.1 execution plan (prepared, **not started**)
+# PR-1.1 execution (implemented on `personalization/cop-pr-1.1`)
 
-- **Starts only after** the owner explicitly approves the PR-1.1 decisions in `COP_DECISION_PACKAGE.md` §1: **P1-D2, D2a, D10, D17, D21, D22, D26, D28**. P1-D16 and P1-D24 (option C) are already approved. No flag or default stands in for an approval.
+- **Approved by the owner** ("COP IMPLEMENTATION AUTHORIZATION"): P1-D2, D2a, D10, D17, D21, D22, D26, D28, as originally defined. P1-D16, P1-D24 (option C) and P1-D6 (Deny) were already approved.
 - **No migration.** PR-1.1 is pure code (Appendix A §12: "n/a (pure code)"). It can therefore be pushed as a branch under OWN-2 once approved. It is **not** merged without the owner's approval.
 - **COP V7.5 is followed as written.** Where this plan and the source differ, the source wins.
 
@@ -10,22 +10,9 @@
 
 Out of scope: routes, tables, refresh, hooks, Facts API, any prompt use (§7.2), any CTX-1 field (CTX-1 adds none, `CTX1_CONTEXT_CONTRACTS.md` §2).
 
-## 2. Files
+## 2. Files (as implemented; names follow the specification where it names them)
 
-| File | Content |
-|---|---|
-| `src/lib/intelligence/cop/types.ts` | Types and origins |
-| `src/lib/intelligence/cop/build.ts` | `buildCop`, §1/§2 rules, `isUserConfirmed` |
-| `src/lib/intelligence/cop/hash.ts` | `hashCop`, `diffCop` |
-| `src/lib/intelligence/cop/version.ts` | `classifyTuple`, `copTupleClassSql`, `COP_VERSION_HISTORY`, `isReadableByRunning`, P_inputs/P_build |
-| `src/lib/intelligence/cop/schema.ts` | `CopProfileSchema`, `CopResponseSchema`, `CopVersionsResponseSchema`, Facts value schemas |
-| `src/lib/intelligence/cop/fields.ts` | `FIELD_REGISTRY`, `PUBLIC_PATH_MAP`, `INTERNAL_ONLY`, path grammar |
-| `src/lib/intelligence/cop/policy.ts` | `CLASS_POLICY` (org_admin column = P1-D24 option C), kind mapping from `AccessContext` |
-| `src/lib/intelligence/cop/project.ts` | `projectCop` (fail-closed, serialized re-check) |
-| `src/lib/intelligence/cop/status.ts` | Status function (P1-D16) |
-| `src/lib/intelligence/cop/manifest.ts` | `COP_SCHEMA_MANIFEST` structure only |
-| `docs/COP.md` | Contract documentation |
-| `tests/cop/*.test.ts` | §4 below |
+`src/lib/intelligence/cop/`: `types.ts`, `provenance.ts`, `versions.ts`, `compat.ts`, `facts-schema.ts`, `schema.ts`, `fields.ts`, `access.ts`, `project.ts`, `build.ts`, `hash.ts`, `status.ts`, `response.ts`, `schema-manifest.ts`; `docs/COP.md`; `tests/cop/*.test.ts` (190 tests).
 
 **Not touched:** `src/lib/auth/session.ts`, billing, NSIP, migrations, any route.
 

@@ -26,6 +26,9 @@
 | **D-R1** | Runtime context order: **planner first, agent runtime second, NSIP third**, subject to the existing security and implementation prerequisites | Owner, 2026-12-04 | RT-1 → RT-2 → RT-3, each with the plan §9.2 cache contract and §9.3 authorization contracts |
 | **D-A1** | Optional, bounded AI interpretation of custom requirements is supported; **live interpretation stays disabled by default** until its cost controls and security are validated | Owner, 2026-12-04 | UP-6: deterministic capture of custom needs now; the interpreter ships behind an off-by-default flag, mock-only in tests |
 | **D-I1** | An **extensible taxonomy** of industries, professions, business functions and operational capabilities, including custom and unknown categories; no per-category application logic; personalization not limited to a predefined list | Owner, 2026-12-04 | ONB-2 taxonomy with custom entries; COP D8 alignment stays a COP decision |
+| **P1-D2, D2a, D10, D17, D21, D22, D26, D28** | Approved **as originally defined in COP V7.5 §11** | Owner, "COP IMPLEMENTATION AUTHORIZATION" | PR-1.1 implemented (`personalization/cop-pr-1.1`, `docs/COP.md`) |
+| **PR-0.11 mechanism** | Shared migration authorization guard; TypeScript build orchestrator; direct runner pre-connection validation; existing transactional and checksum semantics preserved; fail-closed environment validation. **Implementation and isolated testing only**: no production migration, no production deployment, no bypass of the environment-evidence requirements | Owner, same message | PR-0.11 on its own branch |
+| D-C1 detailed review | Preserved: the detailed C-OPS, C-USER and C-RT contracts are still reviewed before implementation | Owner, same message | — |
 | UP-7 | Extend capabilities systematically by work pattern, function and role | Owner directive §4 ("Extend and reconcile … additional capabilities") and QA-18 | C-1 to C-4 done (existing roles only) |
 
 ## B. Open: needs an owner decision
@@ -36,9 +39,6 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 |---|---|---|---|
 | **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
-| **CTX-D1** | May COP data (classes A and B only) enter AI prompts in Phase 2? (handover §7.2: auditing consumers is not approval to inject) | (a) yes, after the prerequisites in `CTX1_CONTEXT_CONTRACTS.md` §5; (b) not yet | RT-1 to RT-3 |
-| **CTX-D2** | Make `activeCapabilities`, custom requirements or profession COP fields? | (a) no, keep outside COP; (b) versioned COP extension with a schema bump | Nothing now |
-| **CTX-D3** | Principal for unattended runs | (a) explicit creator, capped to `member`, re-validated, no fallback; (b) amend | RT-1 to RT-3 |
 | **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
@@ -47,12 +47,13 @@ The full package, with the **verbatim** definitions, recommendations, implicatio
 
 | Status | IDs |
 |---|---|
-| Open or awaiting approval | D2, D2a, D3, D5, D8, D9, D10, D14, D15, D17, D18, D19, D20, D21, D22, D23, D25, D26, D27, D28, D29, D30, D31 |
+| Approved (PR-1.1 set) | D2, D2a, D10, D17, D21, D22, D26, D28 |
+| Open or awaiting approval | D3, D5, D8, D9, D14, D15, D18, D19, D20, D23, D25, D27, D29, D30, D31 |
 | Optional | D12 |
 | Deferred | D4 |
-| Scope approval | PR-0.11: the exact runner and build-wrapper mechanism (D32 C is approved; the mechanism is not) |
+| Scope approval | PR-0.11 mechanism: **approved** for implementation and isolated testing only |
 
-The first COP package (PR-1.1) needs D2, D2a, D10, D17, D21, D22, D26 and D28. This set is derived from the source and checked by `tests/cop-decision-package.test.ts`. Execution plans: `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md` (neither started).
+The first COP package (PR-1.1) needed D2, D2a, D10, D17, D21, D22, D26 and D28; all approved. This set is derived from the source and checked by `tests/cop-decision-package.test.ts`. Execution plans: `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md` (neither started).
 
 ## D. Environment evidence (not decisions; needs production-side evidence)
 
