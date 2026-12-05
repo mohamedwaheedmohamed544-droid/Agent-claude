@@ -18,9 +18,15 @@
  * transaction lock is held exactly while the transaction is open, on direct and pooled endpoints alike, and is
  * released by the server if the connection drops (process crash, function timeout).
  *
- * Loss of the lock connection during a mutation is detected (connection error) and fails the holder closed: every
- * further workforce write in that holder's context gets 503 `workforce_lock_lost`, so it stops instead of continuing
- * without mutual exclusion. Writes already committed stay committed (each is its own transaction with its own checks).
+ * Loss of the lock connection during a mutation fails the holder closed, at three points:
+ *  - before a write: every further workforce write in the holder's context gets 503 `workforce_lock_lost`;
+ *  - at the commit boundary: every transaction started under the lock re-checks, inside that transaction and
+ *    immediately before COMMIT, that the lock's server session still holds the lock (pg_locks). If not, it rolls back,
+ *    so a write that was in flight when the lock was lost does not commit;
+ *  - after the holder: the holder fails with `workforce_lock_lost`.
+ * Writes that committed before the loss stay committed (each was individually checked). Residual window: a loss
+ * between the in-transaction check and COMMIT itself (one round trip) is not fenced; single statements outside
+ * transaction() are fenced only by the before-write check.
  *
  * Bounded waiting: a waiter gives up after LOCK_WAIT_MS (pool checkout and lock wait) and gets 409 `workforce_busy`.
  * Connections: at most DB_LOCK_POOL_MAX (default 2) per server instance, only while a mutation runs; idle ones close
@@ -28,14 +34,14 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool, type PoolClient } from "pg";
-import { normalizeSslMode } from "../db";
+import { normalizeSslMode, withPreCommitCheck } from "../db";
 import { AppError } from "../errors";
 
 declare global {
   var __nexusWorkforceLockPool: Pool | undefined;
 }
 
-interface Lease { workspaceId: string; lost: boolean }
+interface Lease { workspaceId: string; lost: boolean; pid: number; key: string }
 const held = new AsyncLocalStorage<ReadonlyMap<string, Lease>>();
 const queues = new Map<string, Promise<void>>();
 
@@ -81,7 +87,7 @@ async function withAdvisoryLock<T>(workspaceId: string, fn: () => Promise<T>): P
     if (/timeout/i.test((e as Error).message)) throw busy();
     throw e;
   }
-  const lease: Lease = { workspaceId, lost: false };
+  const lease: Lease = { workspaceId, lost: false, pid: 0, key: `workforce:${workspaceId}` };
   const onError = () => { lease.lost = true; };
   client.on("error", onError);
   let broken = false;
@@ -94,14 +100,16 @@ async function withAdvisoryLock<T>(workspaceId: string, fn: () => Promise<T>): P
     await client.query(`SET LOCAL statement_timeout = '${remaining + 5_000}ms'`);
     await client.query(`SET LOCAL idle_in_transaction_session_timeout = '${IDLE_TX_TIMEOUT}'`);
     try {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`workforce:${workspaceId}`]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lease.key]);
     } catch (e) {
       if ((e as { code?: string }).code === "55P03") throw busy();
       throw e;
     }
+    // The server session holding the lock (stable for the open transaction, also behind a transaction pooler).
+    lease.pid = (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
     const leases = new Map(held.getStore() ?? []);
     leases.set(workspaceId, lease);
-    const result = await held.run(leases, fn);
+    const result = await held.run(leases, () => withPreCommitCheck((c) => fenceAtCommit(lease, c), fn));
     if (lease.lost) throw lost();
     return result;
   } catch (e) {
@@ -115,6 +123,19 @@ async function withAdvisoryLock<T>(workspaceId: string, fn: () => Promise<T>): P
     if (open) await client.query(lease.lost ? "ROLLBACK" : "COMMIT").catch(() => { broken = true; });
     client.off("error", onError);
     client.release(broken || lease.lost);
+  }
+}
+
+/** Commit-boundary fence: inside the write transaction, the lock must still be held by the lock's server session. */
+async function fenceAtCommit(lease: Lease, c: { query: PoolClient["query"] }): Promise<void> {
+  if (lease.lost) throw lost();
+  const r = await c.query(
+    `SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND pid=$1
+        AND classid = ((hashtext($2)::bigint >> 32) & 4294967295)::oid AND objid = (hashtext($2)::bigint & 4294967295)::oid`,
+    [lease.pid, lease.key]);
+  if (!r.rowCount) {
+    lease.lost = true;
+    throw lost();
   }
 }
 

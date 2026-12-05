@@ -1,5 +1,6 @@
 // Probe: session-level vs transaction-level advisory locks through PgBouncer in transaction mode.
-const { Pool } = require("pg");
+import pg from "pg";
+const { Pool } = pg;
 const url = process.argv[2];
 const key = "workforce:probe-" + Date.now();
 (async () => {
