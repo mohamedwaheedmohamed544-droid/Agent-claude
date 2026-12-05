@@ -48,7 +48,8 @@ describe("apply-preview-target: verification", () => {
     ["a FAIL verdict", (r) => { r.verdict = "FAIL"; }, /not PASS/],
     ["a failed credential check", (r) => { r.checks[8].ok = false; }, /Preview credential is rejected by production/],
     ["a failed data check", (r) => { r.checks[7].ok = false; }, /no customer data/],
-    ["a missing check", (r) => { r.checks.pop(); }, /check missing/],
+    ["a missing check", (r) => { r.checks.splice(2, 1); }, /check missing: direct URL parses strictly/],
+    ["a missing login check", (r) => { r.checks.pop(); }, /check failed or missing: Preview credential/],
     ["a tampered fingerprint", (r) => { r.identity.fingerprint = "0".repeat(64); }, /does not match/],
     ["an entry fingerprint differing from the identity", (r) => { r.proposedEntry.fingerprint = fingerprintOf("ep-other.x", 5432, "neondb"); }, /independently computed/],
     ["a pooled direct host", (r) => { r.identity.directHost = "ep-x-pooler.eu-central-1.aws.neon.tech"; r.identity.fingerprint = fingerprintOf(r.identity.directHost, 5432, "neondb"); r.proposedEntry.fingerprint = r.identity.fingerprint; }, /pooled host/],
@@ -84,3 +85,30 @@ describe("apply-preview-target: command line", () => {
     expect(readFileSync(CONFIG_PATH, "utf8")).toBe(before);
   }, 60_000);
 });
+
+describe("apply-preview-target: owner-approved control-plane credential evidence", () => {
+  const withoutLogin = () => {
+    const r = report() as ReturnType<typeof report> & { controlPlaneCredentialEvidence?: object };
+    r.checks[8] = { name: "Preview credential is rejected by production", ok: false, detail: "inconclusive (not executed)" };
+    r.verdict = "FAIL";
+    r.controlPlaneCredentialEvidence = { roleAbsentFromProduction: true, role: ROLE, productionProject: "fixture-project", productionBranch: "production", inspectedAt: "2026-12-05T00:00:00Z", method: "Neon Console roles list" };
+    return r;
+  };
+  it("without the login test and without approval: refused", () => {
+    expect(verifyReport(withoutLogin(), config()).problems.join()).toMatch(/obtain owner approval for control-plane evidence/);
+  });
+  it("with an approval reference and complete control-plane evidence: accepted, GD11 simulated", () => {
+    const v = verifyReport(withoutLogin(), config(), { controlPlaneApproval: "owner-msg-2026-12-05" });
+    expect(v.problems).toEqual([]);
+    expect(v.simulation[0]).toMatchObject({ rule: "GD11", code: 78, ok: true });
+  });
+  it("approval does not excuse incomplete evidence or any other failed check", () => {
+    const a = withoutLogin(); (a.controlPlaneCredentialEvidence as Record<string, unknown>).roleAbsentFromProduction = false;
+    expect(verifyReport(a, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+    const b = withoutLogin(); (b.controlPlaneCredentialEvidence as Record<string, unknown>).role = "another_role";
+    expect(verifyReport(b, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+    const c = withoutLogin(); c.checks[7].ok = false; // customer data present
+    expect(verifyReport(c, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+  });
+});
+

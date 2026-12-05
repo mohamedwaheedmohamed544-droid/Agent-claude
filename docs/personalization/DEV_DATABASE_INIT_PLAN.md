@@ -1,60 +1,86 @@
-# Development and Preview database initialization plan (P2)
+# Development database plan (P2): the existing `nexus-development` project
 
-- **Status:** plan only. Nothing here has been run against Neon, and every step that writes to a Neon branch needs explicit owner authorization.
-- **Production is never touched.** No production setting is changed.
-- **Migrations stay disabled** (`MIGRATE_ALLOW_NON_PRODUCTION` unset).
+- **Decision (owner):** use the **already-created, empty Neon project `nexus-development`**.
+  - Do **not** create another database project or branch.
+  - Do **not** copy Production data.
+- **Restrictions:** no push, no deployment, no migration, no Production change and no new infrastructure is authorized by this plan.
+- **Normal deployments:** `MIGRATE_ALLOW_NON_PRODUCTION` stays **unset**.
 
-## 1. What an authorized Preview needs
+## 1. Facts this plan relies on (from the owner's live inspection)
 
-With P2 and no opt-in, an authorized Preview build **skips migrations** (GD11). So:
-- the Preview database must already contain the schema at the level the branch's code expects;
-- it must contain **no customer data** (evidence check);
-- it must use a **dedicated credential** that production rejects (evidence check).
+- `nexus-development` is a separate Neon project. It is empty: no customer data, no schema.
+- Its dedicated development role is **absent from Production** (verified on the control plane).
+- The `personalization/cop-integration` Preview variables point at its database:
+  - `DATABASE_URL` is the pooled URL, for the application at runtime;
+  - `DATABASE_URL_UNPOOLED` is the direct URL, for migrations.
+- **Not yet executed:** the direct login test (the development credential against Production). See section 3.
 
-Today every pushed branch carries the same migrations as production (none of the COP branches adds a migration file). So the needed schema level is **production's current schema**.
+## 2. Authorization entry (P2)
 
-## 2. Recommended initialization: schema without customer data
+- **Status:** **pending the evidence file.** It did not arrive in the Claude Code workspace, so it must be attached again.
+- **Shape:** one entry in `config/migration-targets.json`, bound to that Preview branch, with migrations disabled:
 
-Choose the first option the current Neon plan supports, with no purchase. Each needs owner authorization, because it creates or replaces a non-production branch.
-
-| # | Method | Schema | Data | Credential |
-|---|---|---|---|---|
-| **I-1** | **Neon schema-only branch** of `production`, named `preview/<git branch>` (or used as a sanitized `vercel-dev` parent) | Exact production schema | **None** | Create a dedicated role on the new branch; do not reuse the copied owner role |
-| I-2 | Empty branch, then the guarded migration runner with explicit, one-off authorization (`MIGRATE_ALLOW_NON_PRODUCTION=1` for that target only, from an operator machine with `MIGRATION_CONTEXT` unset and Vercel variables) | Built by `db/migrations/*` | None | Dedicated role |
-| I-3 | Existing data-bearing Preview branch, sanitized | Kept | Customer rows removed with `scripts/reset-accounts.ts`. **Destructive and irreversible on that branch.** Run the dry run first (counts only); the deletion only with written authorization. | Reset or create the dedicated role |
-
-**Recommended: I-1.** It needs no migration run and no deletion, and contains no customer data from the start.
-- If schema-only branching is not on the current plan: **I-2**. It is the only option that never copies production rows.
-- **I-3** is the last resort, because the copied data existed on that branch before sanitizing.
-
-**For each method, the operator then:**
-1. sets the branch-specific Vercel variables (`DATABASE_URL` pooled, `DATABASE_URL_UNPOOLED` direct) for that Git branch only, with the dedicated role;
-2. runs `scripts/test-db/preview-target-evidence.ts` (see `GD8_OPERATOR_ACTIONS.md`);
-3. sends the report.
-
-## 3. Test data in a Preview
-
-Synthetic only. A reviewer creates accounts through the Preview's normal sign-up. No production export and no copy of customer rows is used. The application's onboarding creates the workspace, the minimal workforce and the office.
-
-## 4. When a branch adds a migration (PR-1.2 onward)
-
-Under GD11 an authorized Preview stays at its current schema. A branch with migration 045 therefore needs one of these, as an owner decision for that PR:
-- **(a)** a one-off opt-in for that Preview target only: `MIGRATE_ALLOW_NON_PRODUCTION=1` in that branch's Preview scope, so GD10 runs the migration on the isolated direct URL;
-- **(b)** I-2 for that branch.
-
-Pushing a migration-bearing branch also requires BLK-16 to be verified (§12).
-
-## 5. From report to deployment
-
-1. The operator sends the JSON report from `preview-target-evidence.ts` (it contains `directHost`, so the fingerprint can be recomputed).
-2. I run `npx tsx scripts/test-db/apply-preview-target.ts --report report.json`. It:
-   - recomputes the fingerprint independently;
-   - checks every evidence check and the exact P2 shape;
-   - simulates the guard: the authorized Preview gives GD11 (78, build without migration); an explicit migration, another branch, a recreated endpoint and another role are refused; mismatched URLs give GD2.
-3. Only if all of that passes do I write the entry (`--write`), commit locally and rebuild the QA package.
-4. After the owner approves, a single push deploys. Expected Vercel log:
-
+```json
+{ "label": "preview/personalization/cop-integration",
+  "fingerprint": "<recomputed: sha256 of <direct host>:<port>/<database>>",
+  "endpoint": "direct",
+  "contexts": ["preview"],
+  "roles": ["<dedicated development role>"],
+  "gitRefs": ["personalization/cop-integration"] }
 ```
-[migration-guard] (DATABASE_URL_UNPOOLED) GD11 → skip: isolated target without opt-in: build only (context: preview)
-[vercel-build] built without migration (guard skip)
+
+- **Before writing it**, `scripts/test-db/apply-preview-target.ts`:
+  - recomputes the fingerprint from the evidence's direct host, port and database;
+  - checks the entry's exact shape;
+  - simulates the guard: GD11 for the authorized build; refusals for an explicit migration, another branch, a recreated endpoint and another role; GD2 for mismatched URLs.
+
+## 3. Remaining evidence: credential isolation
+
+Pick one.
+
+**(a) Direct login test (recommended; smallest step).** On the operator's machine, read-only. Only the role and password of the development URL are used. No query runs and nothing is read:
+
+```bash
+vercel env pull /tmp/dev.env --environment=preview --git-branch=personalization/cop-integration
 ```
+
+```bash
+npx tsx scripts/test-db/credential-isolation-check.ts --env-file /tmp/dev.env --production-direct-host <Production direct host, without -pooler> --production-database neondb
+```
+
+```bash
+rm /tmp/dev.env
+```
+
+- **Pass:** `"result": "rejected"` (SQLSTATE `28P01`/`28000`).
+- **Fail:** `AUTHENTICATED` (a shared credential).
+- Anything else (DNS, TLS, timeout, `3D000`) is **inconclusive**, not a pass.
+- Production's database name is `neondb`. The earlier tool used the development database's name, which is now corrected.
+
+**(b) Control-plane evidence (owner-approved alternative).**
+- **Evidence:** the Neon Console or API roles list of Production's `production` branch, showing the dedicated role **absent**; plus the project, the branch and the inspection time.
+- **Argument:** Neon authenticates per role on each compute endpoint, so a role that does not exist on Production cannot log in there.
+- **Accepted only with an explicit approval reference:**
+
+```bash
+npx tsx scripts/test-db/apply-preview-target.ts --report report.json --control-plane-approval "<owner approval reference>"
+```
+
+  The reference is recorded in the output and the commit. The approval does not excuse any other failed check: data, endpoint, role or URL consistency.
+
+## 4. Schema initialization (separately authorized)
+
+The database is empty. An authorized Preview skips migrations (GD11), so its schema must be created **once**, by the target-bound procedure in `MIGRATION_INIT_PROCEDURE.md`:
+- 46 migrations, through `044_shadow_pricing.sql`;
+- only on that target;
+- with a temporary, single-purpose authorization that is removed afterwards.
+
+Until then, a deployed Preview would build but find no tables at runtime.
+
+## 5. Test data
+
+Synthetic only, created through the Preview's normal sign-up. No Production export and no copied rows.
+
+## 6. Later migrations (PR-1.2 onward)
+
+Each new migration for this database is applied by the same target-bound procedure, as a separate authorization, and only after BLK-16 and the PR's decisions. Normal deployments keep `MIGRATE_ALLOW_NON_PRODUCTION` unset.

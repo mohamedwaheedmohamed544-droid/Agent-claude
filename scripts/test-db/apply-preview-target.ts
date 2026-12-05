@@ -25,7 +25,17 @@ type Report = {
   checks?: Array<{ name: string; ok: boolean; detail: string }>;
   identity?: { directHost?: string; port?: number; database?: string; role?: string; fingerprint?: string };
   proposedEntry?: IsolatedTarget;
+  /** Alternative to the login test (owner-approved only): the dedicated role is absent from Production's roles. */
+  controlPlaneCredentialEvidence?: { roleAbsentFromProduction?: boolean; role?: string; productionProject?: string; productionBranch?: string; inspectedAt?: string; method?: string };
 };
+
+export interface VerifyOptions {
+  /**
+   * Owner approval reference for accepting control-plane evidence INSTEAD of the direct login test. Without it, the
+   * login test ("Preview credential is rejected by production") is required.
+   */
+  controlPlaneApproval?: string;
+}
 
 export interface Verification { ok: boolean; problems: string[]; entry?: IsolatedTarget; simulation: Array<{ case: string; code: number; rule: string; ok: boolean }> }
 
@@ -41,13 +51,27 @@ const REQUIRED_CHECKS = [
   "Preview credential is rejected by production",
 ];
 
-export function verifyReport(report: Report, config: TargetConfig): Verification {
+export function verifyReport(report: Report, config: TargetConfig, opts: VerifyOptions = {}): Verification {
   const problems: string[] = [];
   const simulation: Verification["simulation"] = [];
   if (report.tool !== "preview-target-evidence") problems.push("not a preview-target-evidence report");
-  if (report.verdict !== "PASS") problems.push(`verdict is ${report.verdict ?? "missing"}, not PASS`);
+  // A report whose only failed item is the login test may be completed by approved control-plane evidence.
+  const onlyLoginFailed = (report.checks ?? []).every((c) => c.ok || c.name === "Preview credential is rejected by production");
+  if (report.verdict !== "PASS" && !(opts.controlPlaneApproval && onlyLoginFailed)) problems.push(`verdict is ${report.verdict ?? "missing"}, not PASS`);
   const checks = new Map((report.checks ?? []).map((c) => [c.name, c]));
+  const LOGIN = "Preview credential is rejected by production";
+  const cp = report.controlPlaneCredentialEvidence;
+  const loginOk = checks.get(LOGIN)?.ok === true;
+  const cpOk = !!opts.controlPlaneApproval && cp?.roleAbsentFromProduction === true && cp.role === report.identity?.role
+    && !!cp.productionProject && !!cp.productionBranch && !!cp.inspectedAt;
   for (const name of REQUIRED_CHECKS) {
+    if (name === LOGIN && !loginOk) {
+      if (cpOk) continue; // owner-approved substitute, recorded with its approval reference
+      problems.push(opts.controlPlaneApproval
+        ? `check failed: ${LOGIN}, and the control-plane evidence is incomplete (role absent from Production, same role, project, branch, time)`
+        : `check failed or missing: ${LOGIN} (run scripts/test-db/credential-isolation-check.ts, or obtain owner approval for control-plane evidence)`);
+      continue;
+    }
     const c = checks.get(name);
     if (!c) problems.push(`check missing: ${name}`);
     else if (!c.ok) problems.push(`check failed: ${name} (${c.detail})`);
@@ -105,13 +129,15 @@ export function verifyReport(report: Report, config: TargetConfig): Verification
 
 if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
   const i = process.argv.indexOf("--report");
-  if (i < 0) { console.error("usage: --report <report.json> [--write]"); process.exit(2); }
+  if (i < 0) { console.error("usage: --report <report.json> [--write] [--control-plane-approval <owner approval reference>]"); process.exit(2); }
+  const a = process.argv.indexOf("--control-plane-approval");
+  const controlPlaneApproval = a > 0 ? process.argv[a + 1] : undefined;
   const raw = readFileSync(process.argv[i + 1], "utf8");
   const report = JSON.parse(raw.slice(raw.indexOf("{"))) as Report;
   const config = validateConfig(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
   if (!config) { console.error("the current configuration does not validate"); process.exit(1); }
-  const v = verifyReport(report, config);
-  console.log(JSON.stringify({ ok: v.ok, problems: v.problems, entry: v.entry, simulation: v.simulation }, null, 2));
+  const v = verifyReport(report, config, { controlPlaneApproval });
+  console.log(JSON.stringify({ ok: v.ok, credentialEvidence: controlPlaneApproval ? `control-plane (owner approval: ${controlPlaneApproval})` : "login test", problems: v.problems, entry: v.entry, simulation: v.simulation }, null, 2));
   if (!v.ok) process.exit(1);
   if (process.argv.includes("--write")) {
     const file = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));

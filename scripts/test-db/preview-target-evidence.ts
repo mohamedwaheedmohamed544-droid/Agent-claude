@@ -4,7 +4,8 @@
  *
  *   vercel env pull /tmp/preview.env --environment=preview --git-branch=personalization/cop-integration
  *   npx tsx scripts/test-db/preview-target-evidence.ts --env-file /tmp/preview.env \
- *     --git-ref personalization/cop-integration --production-direct-host <ep-…​.region.aws.neon.tech>
+ *     --git-ref personalization/cop-integration --production-direct-host <ep-…​.region.aws.neon.tech> \
+ *     [--production-database neondb]
  *   rm /tmp/preview.env
  *
  * What it does (read-only; it never prints a URL, password or customer record):
@@ -48,6 +49,9 @@ async function main() {
   const envFile = arg("env-file");
   const gitRef = arg("git-ref");
   const prodHost = arg("production-direct-host");
+  // Production's own database name (Neon default "neondb"), NOT the development database's name: logging in to a
+  // database that does not exist on that server would fail for the wrong reason and prove nothing.
+  const prodDatabase = arg("production-database") ?? "neondb";
   if (!envFile || !gitRef) {
     console.error("usage: --env-file <pulled preview env> --git-ref <exact branch> [--production-direct-host <host>]");
     process.exit(2);
@@ -118,7 +122,7 @@ async function main() {
   if (prodHost) {
     if (/-pooler/i.test(prodHost)) add("production host is the direct host", false, "pass the production DIRECT host");
     else {
-      const p = new Client({ host: prodHost, port: 5432, database, user: role, password: decodeURIComponent(u.password), ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 15_000 });
+      const p = new Client({ host: prodHost, port: 5432, database: prodDatabase, user: role, password: decodeURIComponent(u.password), ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 15_000 });
       // Only an authentication rejection proves isolation. A network or TLS error proves nothing (inconclusive = FAIL).
       let result: string;
       try { await p.connect(); result = "AUTHENTICATED"; } catch (e) { result = (e as { code?: string }).code ?? "error"; }
@@ -126,7 +130,7 @@ async function main() {
       const rejected = result === "28P01" || result === "28000";
       add("Preview credential is rejected by production", rejected,
         result === "AUTHENTICATED" ? "the Preview credential LOGS IN to production: shared credential"
-          : rejected ? `authentication rejected (${result})` : `inconclusive (${result}): no authentication answer from the production host`);
+          : rejected ? `authentication rejected (${result}) on database ${prodDatabase}` : `inconclusive (${result}): no authentication answer from the production host`);
     }
   } else {
     add("credential isolation tested", false, "pass --production-direct-host to test it");
@@ -140,7 +144,7 @@ async function main() {
     roles: [role],
     gitRefs: [gitRef],
   };
-  return finish(checks, { identity, entry }, { gitRef, productionDirectHost: prodHost ?? null });
+  return finish(checks, { identity, entry }, { gitRef, productionDirectHost: prodHost ?? null, productionDatabase: prodDatabase });
 }
 
 function finish(checks: Check[], result: { identity: Record<string, unknown>; entry: object } | null, run: Record<string, unknown> = {}) {
