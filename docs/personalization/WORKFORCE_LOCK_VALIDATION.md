@@ -10,7 +10,7 @@ The reviewed version (`b8bd3a1`) took a **session** advisory lock (`pg_advisory_
 
 **Why that fails.** In a transaction-mode pooler (PgBouncer, which serves Neon's `-pooler` endpoint), each statement outside a transaction may run on a different server session. A session lock is held by whichever server session ran the `SELECT pg_advisory_lock`. That session then goes back to the pool and can serve another client, which then acquires the "same" lock immediately, because advisory locks are re-entrant within a session.
 
-**Measured** with `scripts/test-db/pooler-lock-probe.cjs` through local PgBouncer 1.22.0 in transaction mode:
+**Measured** with `scripts/test-db/pooler-lock-probe.mjs` through local PgBouncer 1.22.0 in transaction mode:
 
 | Lock type | Direct PostgreSQL 16 | PgBouncer, transaction mode |
 |---|---|---|
@@ -57,9 +57,30 @@ Separate instances are simulated by separate **OS processes** (`tests/workforce-
 | 5 | Connection loss during a mutation | The server session holding the lock is terminated mid-mutation:<ul><li>the server releases the lock;</li><li>another process proceeds;</li><li>the holder's next workforce write is refused (`workforce_lock_lost`);</li><li>the holder fails;</li><li>the next holder works.</li></ul> | pass / pass | **fail / fail** (writes continued without the lock) |
 | 6 | Connection consumption | 6 workspaces at once with a 2-connection lock pool: at most 2 lock connections; the application pool never waits | pass / pass | pass / pass |
 
-**Counts:** new lock, 12/12 passed; reviewed lock, 6/12 failed (log `lockval/lock-tests-old.log` in the QA package).
+**Counts (section 3 cases):** new lock, 12/12 passed; reviewed lock, 6/12 failed (log `lockval/lock-tests-old.log` in the QA package).
 
 **Regression:** the existing suites `qa4-concurrency`, `qa3-workforce-safety` and `agent-management` pass with the new lock (45 tests together with the validation suite).
+
+## 3a. Commit boundaries when the lock connection is lost (checkpoint item 4)
+
+**Fence.** Every transaction started under the workforce lock (`transaction()` in `src/lib/db.ts`) runs a check **inside that transaction, immediately before `COMMIT`**:
+- the lock's server session (its `pg_backend_pid()`, recorded when the lock was taken) must still hold the lock in `pg_locks`;
+- if it does not, the transaction rolls back and the holder gets `workforce_lock_lost`.
+
+| State of a write when the lock connection is lost | Outcome | Test (direct / pooler) |
+|---|---|---|
+| Committed before the loss | Stays committed (it was individually checked) | "writes committed before the loss stay…": pass / pass |
+| In flight: open transaction that has already written | **Rolled back** at its commit boundary | "a write transaction in flight…": pass / pass |
+| In flight: real `createAgent` waiting inside its transaction after inserting the agent row | **Rolled back as a whole**: no agent row, no version | "a real agent creation in flight…": pass / pass |
+| Not started (next workforce write in the holder) | Refused before it starts | "writes committed before the loss stay…": pass / pass |
+
+- **Negative check:** with the fence disabled, both in-flight cases commit (2 failures), so the tests depend on the fence.
+- **Totals:** `tests/workforce-lock-pooler.test.ts` now has 18 tests, all passing (9 cases × 2 targets).
+
+**Residual windows (accepted, documented):**
+1. A loss between the in-transaction check and the `COMMIT` round trip itself is not fenced.
+2. Single statements issued outside `transaction()` are fenced only by the before-write check.
+3. After a loss, another instance may start; the steps already committed remain, the same as any partial failure mid-approval (section 5).
 
 ## 4. Connection consumption
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
 
 declare global {
@@ -54,11 +55,23 @@ export async function queryOne<T extends QueryResultRow = QueryResultRow>(
   return rows[0] ?? null;
 }
 
+/**
+ * Checks that must pass inside a transaction immediately before it commits, for every transaction started in the
+ * current async context (e.g. the workforce lock's fence: the lock must still be held). A failing check throws, and
+ * the transaction is rolled back. Outside such a context nothing runs.
+ */
+type PreCommitCheck = (client: PoolClient) => Promise<void>;
+const preCommitChecks = new AsyncLocalStorage<readonly PreCommitCheck[]>();
+export function withPreCommitCheck<T>(check: PreCommitCheck, fn: () => Promise<T>): Promise<T> {
+  return preCommitChecks.run([...(preCommitChecks.getStore() ?? []), check], fn);
+}
+
 export async function transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
     const result = await fn(client);
+    for (const check of preCommitChecks.getStore() ?? []) await check(client);
     await client.query("COMMIT");
     return result;
   } catch (e) {

@@ -13,7 +13,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { Pool } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
-import { getPool, query } from "@/lib/db";
+import { getPool, query, transaction } from "@/lib/db";
+import { createAgent, getAgentRecord, updateAgent } from "@/lib/agents/registry";
+import { makeUser } from "./helpers";
 import { holdsWorkforceLock, setWorkforceLockPoolForTesting, withWorkforceLock } from "@/lib/agents/workforce-lock";
 
 const run = promisify(execFile);
@@ -147,4 +149,79 @@ describe.each(targets)("workforce lock through %s", (_name, url) => {
     expect(peak).toBeLessThanOrEqual(2);
     expect(appWaiting).toBe(0);
   }, 60_000);
+
+  // ---- Commit boundaries when the lock connection is lost (owner item 4) ----
+  const killLockSession = async (ws: string) => {
+    const r = await query<{ pid: number }>(
+      `SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted
+         AND classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid AND objid = (hashtext($1)::bigint & 4294967295)::oid`, [`workforce:${ws}`]);
+    expect(r).toHaveLength(1);
+    await query("SELECT pg_terminate_backend($1)", [r[0].pid]);
+    await new Promise((res) => setTimeout(res, 300));
+  };
+  const marker = (ws: string, tag: string) => query("SELECT 1 FROM audit_logs WHERE workspace_id=$1 AND action=$2", [ws, tag]);
+
+  it("a write transaction in flight when the lock is lost does not commit (fenced at the commit boundary)", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock fence in flight");
+    let inside!: () => void; const reached = new Promise<void>((r) => { inside = r; });
+    let resume!: () => void; const gate = new Promise<void>((r) => { resume = r; });
+    const holder = withWorkforceLock(u.workspaceId, () => transaction(async (c) => {
+      await c.query("INSERT INTO audit_logs(workspace_id, actor_type, action) VALUES ($1,'system','lockfence.inflight')", [u.workspaceId]);
+      inside();
+      await gate; // the lock is lost while this transaction is open and has written
+    }));
+    await reached;
+    await killLockSession(u.workspaceId);
+    resume();
+    await expect(holder).rejects.toMatchObject({ code: "workforce_lock_lost" });
+    expect(await marker(u.workspaceId, "lockfence.inflight")).toHaveLength(0); // rolled back
+  }, 60_000);
+
+  it("writes committed before the loss stay; the next real workforce write is refused; nothing half-applied", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock fence boundary");
+    let resume!: () => void; const gate = new Promise<void>((r) => { resume = r; });
+    let ready!: () => void; const before = new Promise<void>((r) => { ready = r; });
+    let second: unknown = "unset";
+    const holder = withWorkforceLock(u.workspaceId, async () => {
+      await updateAgent(u.workspaceId, u.userId, "research", { description: "committed before loss" }, "edit"); // commits under the lock
+      ready();
+      await gate;
+      try { await updateAgent(u.workspaceId, u.userId, "research", { description: "after loss" }, "edit"); second = "applied"; }
+      catch (e) { second = (e as { code?: string }).code; }
+    });
+    await before;
+    await killLockSession(u.workspaceId);
+    resume();
+    await expect(holder).rejects.toMatchObject({ code: "workforce_lock_lost" });
+    expect(second).toBe("workforce_lock_lost");
+    expect((await getAgentRecord(u.workspaceId, "research"))!.description).toBe("committed before loss");
+  }, 60_000);
+
+  it("a real agent creation in flight is rolled back as a whole when the lock is lost before it commits", async () => {
+    lockPoolFor(url);
+    const u = await makeUser("Lock fence create");
+    const { defaultConfig } = await import("@/lib/agents/catalog");
+    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+    // Hold the agent creation's transaction open after its agent row is inserted: a test session takes the
+    // per-department desk lock that createAgent's transaction acquires next, so the workforce lock can be lost while
+    // that transaction is in flight.
+    const dept = await query<{ id: string }>("SELECT id FROM departments WHERE workspace_id=$1 AND key='research'", [u.workspaceId]);
+    const blocker = await getPool().connect();
+    await blocker.query("SELECT pg_advisory_lock(hashtext($1))", [`desk:${dept[0].id}`]);
+    const holder = withWorkforceLock(u.workspaceId, async () => {
+      const base = defaultConfig({ nameAr: "عميل", nameEn: "Fenced Agent" });
+      const p = createAgent(u.workspaceId, u.userId, { ...base, office: { ...base.office, departmentKey: "research" } });
+      await gate;
+      return p;
+    });
+    release();
+    await new Promise((r) => setTimeout(r, 400)); // createAgent is now waiting inside its transaction, or before it
+    await killLockSession(u.workspaceId);
+    await blocker.query("SELECT pg_advisory_unlock(hashtext($1))", [`desk:${dept[0].id}`]); blocker.release();
+    await expect(holder).rejects.toMatchObject({ code: "workforce_lock_lost" });
+    expect(await query("SELECT 1 FROM agents WHERE workspace_id=$1 AND name='Fenced Agent'", [u.workspaceId])).toHaveLength(0);
+  }, 60_000);
 });
+
