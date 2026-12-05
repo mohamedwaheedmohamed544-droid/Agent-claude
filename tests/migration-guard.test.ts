@@ -140,11 +140,12 @@ describe("the committed configuration (config/migration-targets.json)", () => {
     expect(cfg!.production.fingerprints).toEqual([]);
     expect(g({ ...PROD_ENV, DATABASE_URL_UNPOOLED: url(PROD_HOST) }, "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
   });
-  it("approves only loopback disposable databases, for local and CI, with the test runner role", () => {
-    for (const t of cfg!.isolated) {
+  it("its local/CI targets are only loopback disposable databases with the test runner role (no local/CI access elsewhere)", () => {
+    for (const t of cfg!.isolated.filter((x) => x.contexts.some((c) => c === "local" || c === "ci"))) {
       expect(t.contexts.every((c) => c === "local" || c === "ci")).toBe(true);
       expect(t.roles).toEqual(["nexus_test_runner"]);
     }
+    expect(cfg!.isolated.filter((x) => !x.contexts.every((c) => c === "local" || c === "ci")).map((x) => x.label)).toEqual(["preview/personalization/cop-integration"]);
     for (const db of ["nexus_test", "nexus_e2e", "nexus_scale_test", "nexus_signup_race_test", "nexus_dev"]) {
       expect(g({ ...LOCAL_ENV, DATABASE_URL: `postgres://nexus_test_runner@127.0.0.1:5432/${db}` }, "direct", cfg).code, db).toBe(0);
     }
@@ -333,7 +334,19 @@ describe("P2: statically authorized Preview target, migrations disabled (owner-a
   ])("a Preview target %s is rejected by the configuration (P2 requires both)", (_n, over) => {
     expect(validateConfig({ ...cfg, isolated: [{ ...cfg.isolated[0], ...over }] })).toBeNull();
   });
-  it("the committed configuration authorizes no Preview target until the operator evidence is reviewed", () => {
-    expect(loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"))).toEqual([]);
+  it("the committed configuration authorizes exactly one Preview target: the owner-approved cop-integration entry", () => {
+    const previews = loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"));
+    expect(previews).toHaveLength(1);
+    expect(previews[0]).toMatchObject({
+      label: "preview/personalization/cop-integration",
+      fingerprint: "93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe",
+      endpoint: "direct", contexts: ["preview"], roles: ["nexus_preview_runner"], gitRefs: ["personalization/cop-integration"],
+      authorization: {
+        // control-plane evidence, explicitly NOT an executed authentication-rejection test
+        credentialIsolation: "control-plane (owner-approved; NOT an executed authentication test)",
+        approvalReference: "NEXUS-P2-CP-20261205-01",
+        evidenceSha256: "58b3e864ab86c9521863b64ded40315f8f3762d403b71f2ab99f99ed84a24fde",
+      },
+    });
   });
 });

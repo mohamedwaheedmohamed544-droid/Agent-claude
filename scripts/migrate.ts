@@ -12,7 +12,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Client } from "pg";
-import { checkMigrationAuthorization, migrationUrl } from "./migration-guard";
+import { checkMigrationAuthorization, migrationUrl, parseTarget } from "./migration-guard";
 
 async function main() {
   // Pre-connection check. A build "skip" (78) is not a permission to run, so only 0 proceeds.
@@ -20,6 +20,9 @@ async function main() {
   // Exactly the connection the guard validated (MIG-D1 option B: DATABASE_URL_UNPOOLED on Vercel).
   const url = migrationUrl(process.env).url;
   if (!url) throw new Error("no migration URL is set");
+  // Optional pins for target-bound runs (docs/personalization/MIGRATION_INIT_PROCEDURE.md). They can only refuse.
+  const pinError = checkPins(process.env, url, migrationsDir());
+  if (pinError) throw new Error(pinError);
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
@@ -79,6 +82,28 @@ async function main() {
   }
 }
 
+/**
+ * Pins for a target-bound run, checked before any connection; each can only add a refusal:
+ *  MIGRATE_EXPECT_FINGERPRINT  the exact target fingerprint (sha256 of host:port/database) the owner authorized
+ *  MIGRATE_EXPECT_COUNT        the exact number of migration files in the repository
+ *  MIGRATE_EXPECT_LAST         the exact name of the last migration file
+ */
+export function checkPins(env: Record<string, string | undefined>, url: string, dir: string): string | null {
+  const fp = env.MIGRATE_EXPECT_FINGERPRINT?.trim();
+  if (fp) {
+    const t = parseTarget(url);
+    if (!t || t.fingerprint !== fp) return "the migration target is not the pinned, authorized target (MIGRATE_EXPECT_FINGERPRINT); nothing was applied";
+  }
+  const count = env.MIGRATE_EXPECT_COUNT?.trim();
+  const last = env.MIGRATE_EXPECT_LAST?.trim();
+  if (count || last) {
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    if (count && String(files.length) !== count) return `the repository has ${files.length} migrations, not the pinned ${count}; nothing was applied`;
+    if (last && files[files.length - 1] !== last) return `the last repository migration is ${files[files.length - 1]}, not the pinned ${last}; nothing was applied`;
+  }
+  return null;
+}
+
 /** db/migrations. Tests may use another directory only in a local or CI test context (DP3 failure fixtures). */
 function migrationsDir(): string {
   const o = process.env.NEXUS_MIGRATIONS_DIR;
@@ -86,7 +111,9 @@ function migrationsDir(): string {
   return path.join(process.cwd(), "db", "migrations");
 }
 
-main().catch((e) => {
-  console.error("[migrate] ERROR:", e.message);
-  process.exit(1);
-});
+if (process.argv[1]?.endsWith("migrate.ts")) {
+  main().catch((e) => {
+    console.error("[migrate] ERROR:", e.message);
+    process.exit(1);
+  });
+}

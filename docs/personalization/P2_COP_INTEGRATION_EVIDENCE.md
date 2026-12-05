@@ -1,6 +1,10 @@
 # P2 evidence record: `personalization/cop-integration` → `nexus-development`
 
-- **Status:** verified and simulated. **Not authorized yet:** the entry is applied only after the owner's explicit approval of the control-plane credential evidence. `config/migration-targets.json` is unchanged.
+- **Status: APPLIED locally** with owner approval **`NEXUS-P2-CP-20261205-01`**. The approval covers control-plane credential evidence exclusively for: Neon project `nexus-development`, database `nexus_development`, role `nexus_preview_runner`, Git branch `personalization/cop-integration`.
+- **Recorded in the entry** (`authorization`): `credentialIsolation: "control-plane (owner-approved; NOT an executed authentication test)"`, the approval reference, the evidence file's sha256 and the time.
+- **No authentication-rejection test was executed**, and nothing here represents one.
+- The apply tool refused to write until it received the approval **and** an approved scope (role, database, git ref) equal to the evidence.
+- **Not pushed, not deployed, no migration**; `MIGRATE_ALLOW_NON_PRODUCTION` stays unset.
 - **Disclosure:** host names, project and branch ids are withheld from this public repository (they are in the QA package). Only the fingerprint, which is a one-way hash, and the role and database names, which the entry needs, appear here.
 
 ## 1. Source

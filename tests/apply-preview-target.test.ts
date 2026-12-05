@@ -28,6 +28,7 @@ const report = () => ({
   proposedEntry: { label: `preview/${REF}`, fingerprint: FP, endpoint: "direct" as const, contexts: ["preview" as const], roles: [ROLE], gitRefs: [REF] },
 });
 const config = (): TargetConfig => structuredClone(loadConfig({})!);
+const SCOPE = { role: ROLE, database: "neondb", gitRef: REF };
 
 describe("apply-preview-target: verification", () => {
   it("accepts a complete PASS report, recomputes the fingerprint and simulates GD11 and the refusals", () => {
@@ -98,17 +99,17 @@ describe("apply-preview-target: owner-approved control-plane credential evidence
     expect(verifyReport(withoutLogin(), config()).problems.join()).toMatch(/obtain owner approval for control-plane evidence/);
   });
   it("with an approval reference and complete control-plane evidence: accepted, GD11 simulated", () => {
-    const v = verifyReport(withoutLogin(), config(), { controlPlaneApproval: "owner-msg-2026-12-05" });
+    const v = verifyReport(withoutLogin(), config(), { controlPlaneApproval: "owner-msg-2026-12-05", approvedScope: SCOPE });
     expect(v.problems).toEqual([]);
     expect(v.simulation[0]).toMatchObject({ rule: "GD11", code: 78, ok: true });
   });
   it("approval does not excuse incomplete evidence or any other failed check", () => {
     const a = withoutLogin(); (a.controlPlaneCredentialEvidence as Record<string, unknown>).roleAbsentFromProduction = false;
-    expect(verifyReport(a, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+    expect(verifyReport(a, config(), { controlPlaneApproval: "x", approvedScope: SCOPE }).ok).toBe(false);
     const b = withoutLogin(); (b.controlPlaneCredentialEvidence as Record<string, unknown>).role = "another_role";
-    expect(verifyReport(b, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+    expect(verifyReport(b, config(), { controlPlaneApproval: "x", approvedScope: SCOPE }).ok).toBe(false);
     const c = withoutLogin(); c.checks[7].ok = false; // customer data present
-    expect(verifyReport(c, config(), { controlPlaneApproval: "x" }).ok).toBe(false);
+    expect(verifyReport(c, config(), { controlPlaneApproval: "x", approvedScope: SCOPE }).ok).toBe(false);
   });
 });
 
@@ -138,7 +139,7 @@ describe("apply-preview-target: independently produced evidence (candidateEntry,
     expect(v.credentialEvidence).toBe("pending");
   });
   it("with an approval reference, the control-plane fields are accepted and labelled as NOT an executed test", () => {
-    const v = verifyReport(independent(), config(), { controlPlaneApproval: "owner-approval-ref" });
+    const v = verifyReport(independent(), config(), { controlPlaneApproval: "owner-approval-ref", approvedScope: SCOPE });
     expect(v.ok).toBe(true);
     expect(v.credentialEvidence).toBe("control-plane (owner-approved; NOT an executed authentication test)");
   });
@@ -148,7 +149,7 @@ describe("apply-preview-target: independently produced evidence (candidateEntry,
       if (drop === "productionRoleAbsent") (r.identity as Record<string, unknown>).productionRoleAbsent = false;
       if (drop === "generatedAt") delete (r as Record<string, unknown>).generatedAt;
       if (drop === "productionDirectHost") (r.run as Record<string, unknown>).productionDirectHost = null;
-      expect(verifyReport(r, config(), { controlPlaneApproval: "x" }).ok, drop).toBe(false);
+      expect(verifyReport(r, config(), { controlPlaneApproval: "x", approvedScope: SCOPE }).ok, drop).toBe(false);
     }
   });
   it("an executed rejection is labelled as such", () => {
@@ -159,3 +160,30 @@ describe("apply-preview-target: independently produced evidence (candidateEntry,
     expect(verifyReport(r, config(), { simulateOnly: true }).ok).toBe(false);
   });
 });
+
+describe("apply-preview-target: the approval is bound to its exact scope", () => {
+  const cpReport = () => {
+    const r = report() as ReturnType<typeof report> & Record<string, unknown>;
+    r.verdict = "FAIL";
+    r.checks[8] = { name: "Preview credential is rejected by production", ok: false, detail: "NOT EXECUTED" };
+    r.generatedAt = "2026-12-05";
+    (r.identity as Record<string, unknown>).productionRoleAbsent = true;
+    return r;
+  };
+  it.each([
+    ["no scope", undefined],
+    ["another role", { ...SCOPE, role: "other_role" }],
+    ["another database", { ...SCOPE, database: "other_db" }],
+    ["another branch", { ...SCOPE, gitRef: "personalization/other" }],
+  ])("an approval with %s is refused", (_n, scope) => {
+    const v = verifyReport(cpReport(), config(), { controlPlaneApproval: "REF", approvedScope: scope });
+    expect(v.ok).toBe(false);
+    expect(v.credentialEvidence).toBe("pending");
+  });
+  it("the exact scope is accepted and labelled as control-plane, not as an executed test", () => {
+    const v = verifyReport(cpReport(), config(), { controlPlaneApproval: "REF", approvedScope: SCOPE });
+    expect(v.ok).toBe(true);
+    expect(v.credentialEvidence).toBe("control-plane (owner-approved; NOT an executed authentication test)");
+  });
+});
+

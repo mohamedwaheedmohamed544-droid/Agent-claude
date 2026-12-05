@@ -43,6 +43,17 @@ export interface IsolatedTarget {
   roles?: string[];
   /** Preview/Development only: the Git branches (VERCEL_GIT_COMMIT_REF) this target is approved for. */
   gitRefs?: string[];
+  /**
+   * How this target was authorized (audit record; not used for decisions). credentialIsolation states the KIND of
+   * evidence: an executed authentication-rejection test, or owner-approved control-plane evidence (which is NOT an
+   * executed test).
+   */
+  authorization?: {
+    credentialIsolation: "authentication-rejection-test" | "control-plane (owner-approved; NOT an executed authentication test)";
+    approvalReference?: string;
+    evidenceSha256: string;
+    recordedAt: string;
+  };
 }
 export interface TargetConfig {
   version: 1;

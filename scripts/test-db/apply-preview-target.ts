@@ -15,6 +15,7 @@
  *  - the resulting configuration validates, and the guard simulation gives: authorized Preview build → GD11 (78, no
  *    migration), explicit migration → refused, other branch → GD8, recreated endpoint → GD8, other role → GD8.
  */
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { CONFIG_PATH, type IsolatedTarget, type TargetConfig, evaluateGuard, fingerprintOf, validateConfig } from "../migration-guard";
 
@@ -41,6 +42,8 @@ export interface VerifyOptions {
    * login test ("Preview credential is rejected by production") is required.
    */
   controlPlaneApproval?: string;
+  /** The exact scope the owner approved; required with controlPlaneApproval and compared with the report. */
+  approvedScope?: { role?: string; database?: string; gitRef?: string };
 }
 
 export interface Verification {
@@ -78,7 +81,10 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
   const cpExplicit = cp?.roleAbsentFromProduction === true && cp.role === report.identity?.role && !!cp.productionProject && !!cp.productionBranch && !!cp.inspectedAt;
   // Independent evidence files state it as identity.productionRoleAbsent, with the Production endpoint and the time.
   const cpIdentity = report.identity?.productionRoleAbsent === true && !!report.run?.productionDirectHost && !!report.generatedAt;
-  const cpOk = !!opts.controlPlaneApproval && (cpExplicit || cpIdentity);
+  const sc = opts.approvedScope;
+  const scopeOk = !!sc && sc.role === report.identity?.role && sc.database === report.identity?.database && sc.gitRef === report.run?.gitRef;
+  if (opts.controlPlaneApproval && !scopeOk) problems.push("the approval's scope (role, database, git ref) does not match the report exactly");
+  const cpOk = !!opts.controlPlaneApproval && scopeOk && (cpExplicit || cpIdentity);
   const credentialEvidence: Verification["credentialEvidence"] = loginOk ? "authentication-rejection-test" : cpOk ? "control-plane (owner-approved; NOT an executed authentication test)" : "pending";
   for (const name of REQUIRED_CHECKS) {
     if (name === LOGIN && !loginOk) {
@@ -145,16 +151,17 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
 
 if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
   const i = process.argv.indexOf("--report");
-  if (i < 0) { console.error("usage: --report <report.json> [--write] [--control-plane-approval <owner approval reference>]"); process.exit(2); }
-  const a = process.argv.indexOf("--control-plane-approval");
-  const controlPlaneApproval = a > 0 ? process.argv[a + 1] : undefined;
+  if (i < 0) { console.error("usage: --report <report.json> [--simulate-only | --write] [--control-plane-approval <reference> --approved-role <r> --approved-database <d> --approved-git-ref <g>]"); process.exit(2); }
+  const argOf = (n: string) => { const k = process.argv.indexOf(`--${n}`); return k > 0 ? process.argv[k + 1] : undefined; };
+  const controlPlaneApproval = argOf("control-plane-approval");
+  const approvedScope = { role: argOf("approved-role"), database: argOf("approved-database"), gitRef: argOf("approved-git-ref") };
   const raw = readFileSync(process.argv[i + 1], "utf8");
   const report = JSON.parse(raw.slice(raw.indexOf("{"))) as Report;
   const config = validateConfig(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
   if (!config) { console.error("the current configuration does not validate"); process.exit(1); }
   const simulateOnly = process.argv.includes("--simulate-only");
   if (simulateOnly && process.argv.includes("--write")) { console.error("--simulate-only never writes"); process.exit(2); }
-  const v = verifyReport(report, config, { controlPlaneApproval, simulateOnly });
+  const v = verifyReport(report, config, { controlPlaneApproval, simulateOnly, approvedScope });
   console.log(JSON.stringify({
     mode: simulateOnly ? "SIMULATION ONLY (not an authorization; nothing written)" : "verify",
     authorized: !simulateOnly && v.ok,
@@ -168,7 +175,15 @@ if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
   if (!v.ok || simulateOnly) process.exit(v.ok ? 0 : 1);
   if (process.argv.includes("--write")) {
     const file = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
-    file.isolated.push(v.entry);
+    file.isolated.push({
+      ...v.entry,
+      authorization: {
+        credentialIsolation: v.credentialEvidence,
+        ...(v.credentialEvidence.startsWith("control-plane") ? { approvalReference: controlPlaneApproval } : {}),
+        evidenceSha256: createHash("sha256").update(raw).digest("hex"),
+        recordedAt: new Date().toISOString(),
+      },
+    });
     writeFileSync(CONFIG_PATH, `${JSON.stringify(file, null, 2)}\n`);
     console.log(`entry written to ${CONFIG_PATH}`);
   }

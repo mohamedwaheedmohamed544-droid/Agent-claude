@@ -17,7 +17,7 @@
 
 ## 2. Authorization entry (P2)
 
-- **Status:** **pending the evidence file.** It did not arrive in the Claude Code workspace, so it must be attached again.
+- **Status:** **applied locally** with approval `NEXUS-P2-CP-20261205-01` (control-plane evidence, **not** an executed authentication test). Fingerprint `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe`. See `P2_COP_INTEGRATION_EVIDENCE.md`.
 - **Shape:** one entry in `config/migration-targets.json`, bound to that Preview branch, with migrations disabled:
 
 ```json

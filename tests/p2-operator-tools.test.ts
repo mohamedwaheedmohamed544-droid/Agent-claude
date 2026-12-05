@@ -61,3 +61,28 @@ describe("MIGRATION_INIT_PROCEDURE: the one-off local-context run is target-boun
     expect(evaluateGuard({ ...env, VERCEL_ENV: "preview" }, { ...base, isolated: [...base.isolated, init] }, "direct")).toMatchObject({ code: 1, rule: "GD3" });
   });
 });
+
+describe("target-bound initialization pins (runner and verifier)", async () => {
+  const { checkPins } = await import("../scripts/migrate");
+  const path = await import("node:path");
+  const DIR = path.join(process.cwd(), "db", "migrations");
+  const AUTHORIZED = "93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe"; // the P2 cop-integration target
+  const { fingerprintOf } = await import("../scripts/migration-guard");
+  const local = process.env.DATABASE_URL!;
+  it("no pins: no extra refusal (normal behaviour unchanged)", () => {
+    expect(checkPins({}, local, DIR)).toBeNull();
+  });
+  it("a target other than the pinned fingerprint is refused before connecting", () => {
+    expect(checkPins({ MIGRATE_EXPECT_FINGERPRINT: AUTHORIZED }, local, DIR)).toMatch(/not the pinned, authorized target/);
+  });
+  it("the pinned fingerprint is accepted for exactly that target", () => {
+    const u = new URL(local);
+    const fp = fingerprintOf(u.hostname, Number(u.port || 5432), u.pathname.slice(1));
+    expect(checkPins({ MIGRATE_EXPECT_FINGERPRINT: fp }, local, DIR)).toBeNull();
+  });
+  it("the inventory pins hold for this repository: 46 migrations through 044_shadow_pricing.sql", () => {
+    expect(checkPins({ MIGRATE_EXPECT_COUNT: "46", MIGRATE_EXPECT_LAST: "044_shadow_pricing.sql" }, local, DIR)).toBeNull();
+    expect(checkPins({ MIGRATE_EXPECT_COUNT: "47" }, local, DIR)).toMatch(/not the pinned 47/);
+    expect(checkPins({ MIGRATE_EXPECT_LAST: "045_cop_profiles.sql" }, local, DIR)).toMatch(/not the pinned 045_cop_profiles.sql/);
+  });
+});

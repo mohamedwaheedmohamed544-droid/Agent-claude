@@ -5,12 +5,14 @@
  *
  *   npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect empty      # before
  *   npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect complete   # after
+ * Optional pins (refuse before connecting): --expect-fingerprint <sha256>, --expect-count 46,
+ * --expect-last 044_shadow_pricing.sql.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { Client } from "pg";
-import { migrationUrl } from "../migration-guard";
+import { migrationUrl, parseTarget } from "../migration-guard";
 import { parseEnvFile } from "./preview-target-evidence";
 
 export interface RepoMigration { name: string; checksum: string }
@@ -35,6 +37,12 @@ async function main() {
   const env = parseEnvFile(readFileSync(envFile, "utf8"));
   const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
   if (sel.error || !sel.url) { console.error(sel.error ?? "DATABASE_URL_UNPOOLED missing"); process.exit(2); }
+  const repo = repoMigrations();
+  const pinFp = arg("expect-fingerprint"), pinCount = arg("expect-count"), pinLast = arg("expect-last");
+  const fp = parseTarget(sel.url)?.fingerprint;
+  if (pinFp && fp !== pinFp) { console.error("the target is not the pinned fingerprint; nothing was read"); process.exit(1); }
+  if (pinCount && String(repo.length) !== pinCount) { console.error(`the repository has ${repo.length} migrations, not ${pinCount}`); process.exit(1); }
+  if (pinLast && repo.at(-1)?.name !== pinLast) { console.error(`the last repository migration is ${repo.at(-1)?.name}, not ${pinLast}`); process.exit(1); }
   const c = new Client({ connectionString: sel.url, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
   await c.connect();
   try {
@@ -44,9 +52,9 @@ async function main() {
     const hasTable = (await c.query<{ ok: boolean }>("SELECT to_regclass('public.schema_migrations') IS NOT NULL AS ok")).rows[0].ok;
     const applied = hasTable ? (await c.query<RepoMigration>("SELECT name, checksum FROM schema_migrations ORDER BY name")).rows : [];
     await c.query("ROLLBACK");
-    const state = compareState(repoMigrations(), applied);
+    const state = compareState(repo, applied);
     const ok = expect === "empty" ? tables === 0 && !applied.length : state.complete;
-    console.log(JSON.stringify({ check: "migration-state", expect, ok, database: id.db, role: id.usr, serverVersion: id.v, publicTables: tables, ...state }, null, 2));
+    console.log(JSON.stringify({ check: "migration-state", expect, ok, targetFingerprint: fp, database: id.db, role: id.usr, serverVersion: id.v, publicTables: tables, ...state }, null, 2));
     process.exit(ok ? 0 : 1);
   } finally {
     await c.end().catch(() => {});

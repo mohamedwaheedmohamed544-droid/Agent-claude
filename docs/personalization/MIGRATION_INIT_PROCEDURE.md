@@ -2,6 +2,9 @@
 
 - **Status:** procedure only. **Running it requires a separate, explicit owner authorization** naming the target fingerprint. It is not part of any deployment.
 - **Scope:** the 46 repository migrations, `001…` through `044_shadow_pricing.sql`, applied once to the empty `nexus-development` database. Nothing else.
+- **Pinned target:** fingerprint `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe` (database `nexus_development`, role `nexus_preview_runner`), the target authorized for P2 (approval `NEXUS-P2-CP-20261205-01`).
+  - Initialization itself needs its **own, separate** authorization.
+  - The pins below make every step refuse any other target or migration inventory **before connecting**.
 - **Safeguards that stay in force:**
   - the shared migration guard, unchanged;
   - MIG-D1 B: the direct URL only;
@@ -20,16 +23,16 @@
 
 **1. Preconditions**
 - The P2 evidence is accepted (credential isolation by (a) or approved (b), see `DEV_DATABASE_INIT_PLAN.md` §3).
-- The owner has authorized initialization of `<fingerprint>`.
+- The owner has separately authorized initialization of `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe` (not yet given).
 
-**2. Check the target is empty** (read-only):
+**2. Check the target is empty** (read-only; pinned to the exact target and inventory):
 
 ```bash
 vercel env pull /tmp/dev.env --environment=preview --git-branch=personalization/cop-integration
 ```
 
 ```bash
-npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect empty
+npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect empty --expect-fingerprint 93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe --expect-count 46 --expect-last 044_shadow_pricing.sql
 ```
 
 Expected: `"ok": true`, `"publicTables": 0`, `"appliedCount": 0`. Stop if not.
@@ -38,16 +41,16 @@ Expected: `"ok": true`, `"publicTables": 0`, `"appliedCount": 0`. Stop if not.
 
 ```json
 { "label": "INIT-ONLY nexus-development (remove after initialization)",
-  "fingerprint": "<same fingerprint as the P2 entry>",
+  "fingerprint": "93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe",
   "endpoint": "direct",
   "contexts": ["local"],
-  "roles": ["<dedicated development role>"] }
+  "roles": ["nexus_preview_runner"] }
 ```
 
 **4. Run the runner once**, from the operator's machine with Vercel variables loaded only into this process. `VERCEL` must be unset. The guard validates exactly `DATABASE_URL_UNPOOLED`, and the runner connects to exactly that:
 
 ```bash
-set -a && . /tmp/dev.env && set +a && unset VERCEL VERCEL_ENV && MIGRATION_CONTEXT=local MIGRATE_ALLOW_NON_PRODUCTION=1 npx tsx scripts/migrate.ts
+set -a && . /tmp/dev.env && set +a && unset VERCEL VERCEL_ENV && MIGRATION_CONTEXT=local MIGRATE_ALLOW_NON_PRODUCTION=1 MIGRATE_EXPECT_FINGERPRINT=93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe MIGRATE_EXPECT_COUNT=46 MIGRATE_EXPECT_LAST=044_shadow_pricing.sql npx tsx scripts/migrate.ts
 ```
 
 Expected output:
@@ -63,7 +66,7 @@ Expected output:
 **5. Verify** (read-only):
 
 ```bash
-npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect complete
+npx tsx scripts/test-db/verify-migration-state.ts --env-file /tmp/dev.env --expect complete --expect-fingerprint 93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe --expect-count 46 --expect-last 044_shadow_pricing.sql
 ```
 
 Expected: `"complete": true`, `appliedCount: 46`, `last: "044_shadow_pricing.sql"`, and no missing, extra or mismatched checksums.
@@ -79,6 +82,12 @@ rm /tmp/dev.env
 - the commits of steps 3 and 6.
 
 ## Refusals built in
+
+- **Runner pins** (`MIGRATE_EXPECT_FINGERPRINT`, `MIGRATE_EXPECT_COUNT`, `MIGRATE_EXPECT_LAST`), checked after the guard and before connecting:
+  - any other target is refused;
+  - a repository with more or fewer than 46 migrations is refused;
+  - a last migration other than `044_shadow_pricing.sql` is refused.
+  In every case nothing is applied (tested). The verifier applies the same pins before it reads anything.
 
 - Run against Production (direct or pooled) → GD1 refusal.
 - A pooled host as the "unpooled" URL → refusal.

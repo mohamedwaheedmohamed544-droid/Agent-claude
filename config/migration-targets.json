@@ -125,6 +125,26 @@
       "roles": [
         "nexus_test_runner"
       ]
+    },
+    {
+      "label": "preview/personalization/cop-integration",
+      "fingerprint": "93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe",
+      "endpoint": "direct",
+      "contexts": [
+        "preview"
+      ],
+      "roles": [
+        "nexus_preview_runner"
+      ],
+      "gitRefs": [
+        "personalization/cop-integration"
+      ],
+      "authorization": {
+        "credentialIsolation": "control-plane (owner-approved; NOT an executed authentication test)",
+        "approvalReference": "NEXUS-P2-CP-20261205-01",
+        "evidenceSha256": "58b3e864ab86c9521863b64ded40315f8f3762d403b71f2ab99f99ed84a24fde",
+        "recordedAt": "2026-12-05T19:24:30.491Z"
+      }
     }
   ]
 }

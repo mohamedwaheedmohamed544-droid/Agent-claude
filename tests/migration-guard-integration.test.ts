@@ -221,3 +221,19 @@ describe("P2 end to end: GD11 skip continues to the build, never to the runner",
     expect(readFileSync(f, "utf8").trim().split("\n")).toEqual(["guard", "build"]);
   });
 });
+
+describe("the runner honours target-bound pins before connecting", () => {
+  it("a wrong fingerprint pin refuses with nothing applied; correct pins run", async () => {
+    const before = await schemaDigest();
+    const bad = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL, MIGRATE_EXPECT_FINGERPRINT: "93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe" });
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain("not the pinned, authorized target");
+    expect(bad.out).not.toContain("[migrate] applying");
+    expect(await schemaDigest()).toBe(before);
+    const { fingerprintOf } = await import("../scripts/migration-guard");
+    const u = new URL(TEST_URL);
+    const ok = await runMigrate({ ...LOCAL, DATABASE_URL: TEST_URL, MIGRATE_EXPECT_FINGERPRINT: fingerprintOf(u.hostname, Number(u.port || 5432), u.pathname.slice(1)), MIGRATE_EXPECT_COUNT: "46", MIGRATE_EXPECT_LAST: "044_shadow_pricing.sql" });
+    expect(ok.code).toBe(0);
+    expect(ok.out).toMatch(/\[migrate\] done — 0 applied, 46 already up to date/);
+  }, 60_000);
+});
