@@ -8,10 +8,10 @@
 
 | ID | Decision | Owner's source | Consequence in the code and plan |
 |---|---|---|---|
-| P1-D6 | Deny inherited org-admin Facts writes | Handover V2 §7.1 | COP PR-1.5 (not implemented yet) |
-| P1-D16 | Refresh status policy `failing > degraded > pending > ok`; class OPS, no error details | Handover §7.1 | COP PR-1.1 / 1.5 |
-| P1-D24 | Option C: inherited org-admin view limited to A/B/BT/C/F/OPS; D/E excluded; F diffs filtered | Handover §7.1 | COP PR-1.1 |
-| P1-D32 | Option C: environment isolation **and** fail-closed migration guards; release evidence still required | Handover §7.1 | PR-0.11 (its mechanism scope is still open, see C) |
+| P1-D6 | Deny inherited org-admin Facts writes | Handover V2 §7.1 | `WRITE_POLICY` in PR-1.1 (implemented); enforced by routes in PR-1.5 (not started) |
+| P1-D16 | Refresh status policy `failing > degraded > pending > ok`; class OPS, no error details | Handover §7.1 | Status function implemented in PR-1.1; served from PR-1.5 |
+| P1-D24 | Option C: inherited org-admin view limited to A/B/BT/C/F/OPS; D/E excluded; F diffs filtered | Handover §7.1 | Implemented in PR-1.1 (`CLASS_POLICY`) |
+| P1-D32 | Option C: environment isolation **and** fail-closed migration guards; release evidence still required | Handover §7.1 | PR-0.11 implemented (mechanism approved); environment evidence still open (BLK-16) |
 | P1-D33 | Timing budgets, conditional on measured runtime validation | Handover §7.1 | COP PR-1.3 / 1.3b |
 | P1-D34 | Fresh READ COMMITTED L3 re-authorization before mutation; R2 ∩ R3 projection | Handover §7.1 | COP PR-1.5; reused in plan §9.3 |
 | P1-D35 | Reclaim-based lease fencing | Handover §7.1 | COP PR-1.3 / 1.3b |
@@ -39,7 +39,8 @@ D-R1, D-A1 and D-I1 were decided by the owner on 2026-12-04 (section A).
 |---|---|---|---|
 | **D-A1-ON** | Turn live AI interpretation of custom requirements on, once its cost and security tests pass | (a) on, at most 2,000 tokens per workspace per day; (b) keep off | Live interpretation only |
 | **MERGE-n** | Merge each pushed branch into main | Per branch, after QA | Release |
-| **MIG-D1** | How Production migrations reach a **direct** endpoint (the runner's session lock does not serialize through a transaction pooler; the guard refuses pooled targets) | (a) the build's `DATABASE_URL` is the direct URL; (b) the orchestrator passes a separately named direct URL to the runner only; (c) approve a pooler-safe serialization (per-file transaction holding `pg_advisory_xact_lock`, `schema_migrations` re-read under it) | Every Production migration (PR-1.2 onward) |
+| **MIG-D1** | How Production migrations reach a **direct** endpoint. **Option B is implemented for approval** (on Vercel only `DATABASE_URL_UNPOOLED` is used to migrate; the guard validates exactly that connection) (the runner's session lock does not serialize through a transaction pooler; the guard refuses pooled targets) | (a) the build's `DATABASE_URL` is the direct URL; (b) the orchestrator passes a separately named direct URL to the runner only; (c) approve a pooler-safe serialization (per-file transaction holding `pg_advisory_xact_lock`, `schema_migrations` re-read under it) | Every Production migration (PR-1.2 onward) |
+| **PV-D1** | Automatic (dynamic) verification of Preview databases via a project-scoped, read-only Neon API key in the migration step only | (a) not now: explicit static targets bound to Git branches (implemented); (b) design and approve the attested mode (`PREVIEW_DATABASE_AUTHORIZATION.md` §2.5) | Automatic Preview migrations |
 | **CI-ON** | Allow the manual test workflow to run on GitHub (it must be on main to be dispatched) | (a) allow after merge; (b) keep local only | Remote CI evidence |
 
 ## C. Open COP decisions (Appendix A §11; not changed by this register)
@@ -58,4 +59,4 @@ The first COP package (PR-1.1) needed D2, D2a, D10, D17, D21, D22, D26 and D28; 
 
 ## D. Environment evidence (not decisions; needs production-side evidence)
 
-BLK-8 (PostgreSQL version), BLK-9 (cron headroom), BLK-10 (single primary), BLK-13 (`DATABASE_URL` in production builds), BLK-14 (test server of the production major version), BLK-15 (MG5/MG23 before PR-1.2), BLK-16 (Preview and Development isolated from production). None can be verified from this workspace.
+BLK-8 (PostgreSQL version: **18**, per the owner's verified finding; local PostgreSQL 18 regression added), BLK-9 (cron headroom), BLK-10 (single primary), BLK-13 (`DATABASE_URL` in production builds), BLK-14 (test server of the production major version), BLK-15 (MG5/MG23 before PR-1.2), BLK-16 (Preview and Development isolated from production). None can be verified from this workspace.

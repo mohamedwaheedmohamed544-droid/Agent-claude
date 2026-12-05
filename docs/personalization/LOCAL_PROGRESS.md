@@ -2,9 +2,10 @@
 
 "Local" means Claude Code's hosted checkout (`/home/user/agent-claude`), not the owner's computer.
 
-- **Updated:** 2026-12-05.
-- **Branch:** `personalization/hosted-integration`. Base: `main` `b55a1b2`. **No merge, no pull request, no deployment, no migrations.**
-- **Packages delivered in this round** (each on its own pushed branch, each stacked on the previous):
+- **Updated:** 2026-12-05 (Vercel/Neon compatibility checkpoint).
+- **Common development branch:** `personalization/cop-integration` (accepted checkpoint `567918a`). Each package keeps its own branch and history; the integration branch merges them with `--no-ff`. `personalization/hosted-integration` stays at the earlier reviewed checkpoint `2aa8b36`.
+- **No merge to main, no pull request, no deployment, no migration file in any branch.**
+- **Packages** (one branch each; the integration branch contains all of them):
 
 | Package | Branch | Code commit | Full regression |
 |---|---|---|---|
@@ -18,18 +19,29 @@
 | PR-0.11 migration authorization guard | `personalization/pr-0.11-migration-guard` | `a301412` | unit 1,430 · E2E 84 · scale 5 · self-test 23 |
 | **COP development integration** (the three packages + checkpoint follow-ups, merged with --no-ff) | `personalization/cop-integration` | `15c204c` | unit 1,651 · skills 22 · E2E 84 (re-run; 1 flake) · scale 5 · self-test 23 |
 
-- **Decisions:** `DECISION_REGISTER.md`. Approved: D-P1, D-P2, D-C1 (principle; contracts subject to review), D-R1 (planner → runtime → NSIP), D-A1 (live interpretation off by default), D-I1.
+- **Decisions:** `DECISION_REGISTER.md`. Open for the owner: the PR-1.2 to PR-1.5 decisions (`COP_DECISION_PACKAGE.md`), MIG-D1 option B (prepared), PV-D1 (dynamic Preview verification, not implemented), and the operator actions O-1 to O-7 (`PREVIEW_DATABASE_AUTHORIZATION.md` §5).
+- **Implemented and on branches:**
+  - COP PR-1.1;
+  - PR-0.11 migration guard, with: direct-endpoint rule, bounded lock wait, MIG-D1 option B (awaiting approval), Git-bound static Preview targets;
+  - workforce lock with one commit for the lock and every write under it;
+  - test run lock and the `admin-skills` race fix.
 - **Blocked:**
-  - the COP foundation (D2, D2a, D10, D17, D21, D22, D26, D28 for PR-1.1; PR-0.11 mechanism scope). Not treated as approved. Execution plans are ready: `PR-1_1_EXECUTION.md`, `PR-0_11_EXECUTION.md`.
-  - runtime personalization: the full chain in `CTX1_CONTEXT_CONTRACTS.md` §5, including the new CTX-D1 (COP data in prompts, Phase 2).
+  - **PR-1.2 and every migration-bearing PR:** until their decisions are answered **and** BLK-16 (Preview isolation, credentials, copied data) is verified by the operator. Every Preview build fails at GD8 today; that is intended.
+  - **Runtime personalization (CTX-1, RT-1 to RT-3):** the full chain in `CTX1_CONTEXT_CONTRACTS.md` §5.
 - **Next, in order:**
-  1. Owner decisions on the PR-1.1 set and the PR-0.11 mechanism; then PR-1.1 (pure code, no migration). CTX-1 revision 2 is ready for review. RT-1 waits for the whole prerequisite chain, not PR-1.1 alone. No flag stands in for that.
-  2. RT-1 after PR-1.1;
-  3. RT-2, RT-3;
-  4. UX and 3D office;
-  5. continuous adaptation;
-  6. final acceptance.
-- **Environment:** local PostgreSQL 16.15 + pgvector 0.6.0, Node 22.23.5, mock LLM. No production access.
+  1. owner decisions on MIG-D1 B and the PR-1.2 group;
+  2. operator evidence (`OPERATOR_ISOLATION_CHECKLIST.md`);
+  3. PR-1.2;
+  4. PR-1.3 to PR-1.5;
+  5. CTX-1;
+  6. RT-1, RT-2, RT-3;
+  7. UX and 3D office;
+  8. continuous adaptation;
+  9. final acceptance.
+- **Environment:**
+  - local PostgreSQL 16.15 + pgvector 0.6.0 (the default suites);
+  - **PostgreSQL 18 + pgvector** in Docker (`scripts/test-db/pg18-docker.sh`), matching Neon's major version;
+  - Node 22.23.5, mock LLM. No production access.
 
 ## Reproduce
 
