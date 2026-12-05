@@ -14,6 +14,7 @@
 | Third QA review fixes (QA-19 to QA-24) | `personalization/qa3-workforce-safety` | `2688213` | unit 1,322 · E2E 84 · scale 5 · self-test 23 |
 | Fourth QA review: workforce lock, atomic department removal, COP reconciliation | `personalization/qa4-cop-transition` | `b8bd3a1` | unit 1,340 · E2E 84 · scale 5 · self-test 23 |
 | COP PR-1.1 (pure model, registry, projector) | `personalization/cop-pr-1.1` | `6b9b892` | unit 1,530 · skills 22 · E2E 84 · scale 5 |
+| Workforce lock: Neon/Vercel validation and pooler-safe lock | `personalization/workforce-lock-pooler` | `2bdd051` | unit 1,352 · E2E 84 · scale 5 · lock 12/12 |
 
 - **Decisions:** `DECISION_REGISTER.md`. Approved: D-P1, D-P2, D-C1 (principle; contracts subject to review), D-R1 (planner → runtime → NSIP), D-A1 (live interpretation off by default), D-I1.
 - **Blocked:**
