@@ -47,10 +47,13 @@ Expected: `"ok": true`, `"publicTables": 0`, `"appliedCount": 0`. Stop if not.
   "roles": ["nexus_preview_runner"] }
 ```
 
-**4. Run the runner once**, from the operator's machine with Vercel variables loaded only into this process. `VERCEL` must be unset. The guard validates exactly `DATABASE_URL_UNPOOLED`, and the runner connects to exactly that:
+**4. Run the runner once**, from the operator's machine with Vercel variables loaded only into this process. `VERCEL` must be unset.
+- The pulled file holds both the dedicated pair and the integration-managed `DATABASE_URL*`. Off Vercel, the resolver refuses the dedicated variables as ambiguous and would otherwise read the integration's values.
+- So the command copies the dedicated pair into `DATABASE_URL` / `DATABASE_URL_UNPOOLED` for this process only, then unsets the dedicated variables.
+- The guard validates exactly the resulting `DATABASE_URL_UNPOOLED`, and the runner connects to exactly that.
 
 ```bash
-set -a && . /tmp/dev.env && set +a && unset VERCEL VERCEL_ENV && MIGRATION_CONTEXT=local MIGRATE_ALLOW_NON_PRODUCTION=1 MIGRATE_EXPECT_FINGERPRINT=93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe MIGRATE_EXPECT_COUNT=46 MIGRATE_EXPECT_LAST=044_shadow_pricing.sql npx tsx scripts/migrate.ts
+set -a && . /tmp/dev.env && set +a && unset VERCEL VERCEL_ENV && export DATABASE_URL="$NEXUS_PREVIEW_DATABASE_URL" DATABASE_URL_UNPOOLED="$NEXUS_PREVIEW_DATABASE_URL_UNPOOLED" && unset NEXUS_PREVIEW_DATABASE_URL NEXUS_PREVIEW_DATABASE_URL_UNPOOLED && MIGRATION_CONTEXT=local MIGRATE_ALLOW_NON_PRODUCTION=1 MIGRATE_EXPECT_FINGERPRINT=93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe MIGRATE_EXPECT_COUNT=46 MIGRATE_EXPECT_LAST=044_shadow_pricing.sql npx tsx scripts/migrate.ts
 ```
 
 Expected output:

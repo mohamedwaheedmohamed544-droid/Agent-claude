@@ -18,7 +18,7 @@ The guard correctly refused the injected identity. The approved P2 fingerprint i
 |---|---|---|---|
 | **Vercel Preview, branch authorized by a Preview entry** (today: `personalization/cop-integration`) | `NEXUS_PREVIEW_DATABASE_URL` | `NEXUS_PREVIEW_DATABASE_URL_UNPOOLED` | **Never read**, whatever the integration writes into them |
 | Vercel Preview, any other branch | `DATABASE_URL` (unchanged) | `DATABASE_URL_UNPOOLED` (unchanged) | as before; setting the dedicated variables there is refused as ambiguous |
-| Production, Development, local, CI | unchanged | unchanged | unchanged; the dedicated variables are ignored |
+| Production, Development, local, CI | unchanged | unchanged | unchanged; setting the dedicated variables there is refused as ambiguous |
 
 **One strict parser** (`parseConnectionString`) is used for every runtime and migration connection; the guard's `parseTarget` delegates to it. It requires:
 - protocol `postgres` or `postgresql`;
@@ -91,7 +91,7 @@ The integration-managed `DATABASE_URL*` can stay; this branch never reads them.
 
 | File | What |
 |---|---|
-| `tests/db-env.test.ts` (24) | Simulated integration overrides, including production-derived identities in `DATABASE_URL*`; every fail-closed case; unchanged Production, local and CI behaviour; the guard on the dedicated pair; the static consumer audit |
+| `tests/db-env.test.ts` (85) | Simulated integration overrides, including production-derived identities in `DATABASE_URL*`; every fail-closed case; unchanged Production, local and CI behaviour; the guard on the dedicated pair; the static consumer audit |
 | Updated guard suites | The authorized-branch cases now use the dedicated variables. The apply tool's simulation includes the integration override and a "dedicated variables missing" case (GD8). |
 
 A real-host reproduction (in the QA package, not in this public repository) shows:
