@@ -17,7 +17,7 @@
 | COP PR-1.1 (pure model, registry, projector) | `personalization/cop-pr-1.1` | `6b9b892` | unit 1,530 · skills 22 · E2E 84 · scale 5 |
 | Workforce lock: Neon/Vercel validation and pooler-safe lock | `personalization/workforce-lock-pooler` | `2bdd051` | unit 1,352 · E2E 84 · scale 5 · lock 12/12 |
 | PR-0.11 migration authorization guard | `personalization/pr-0.11-migration-guard` | `a301412` | unit 1,430 · E2E 84 · scale 5 · self-test 23 |
-| **COP development integration** (the three packages + checkpoint follow-ups, merged with --no-ff) | `personalization/cop-integration` | `15c204c` | unit 1,651 · skills 22 · E2E 84 (re-run; 1 flake) · scale 5 · self-test 23 |
+| **COP development integration** (all packages and follow-ups, merged with --no-ff) | `personalization/cop-integration` | `209afea` | PostgreSQL 18 **and** 16: unit 1,692 · skills 22 · E2E 84 · scale 5 · self-test 23 |
 
 - **Decisions:** `DECISION_REGISTER.md`. Open for the owner: the PR-1.2 to PR-1.5 decisions (`COP_DECISION_PACKAGE.md`), MIG-D1 option B (prepared), PV-D1 (dynamic Preview verification, not implemented), and the operator actions O-1 to O-7 (`PREVIEW_DATABASE_AUTHORIZATION.md` §5).
 - **Implemented and on branches:**
