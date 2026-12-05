@@ -13,6 +13,7 @@
  */
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
+import { operatorPair } from "../../src/lib/db-env";
 import { migrationUrl } from "../migration-guard";
 import { parseEnvFile } from "./preview-target-evidence";
 
@@ -28,7 +29,7 @@ async function main() {
   if (!envFile || !prodHost) { console.error("usage: --env-file <pulled env> --production-direct-host <host> [--production-database neondb]"); process.exit(2); }
   if (/-pooler/i.test(prodHost)) { console.error("pass Production's DIRECT host (without -pooler)"); process.exit(2); }
   const env = parseEnvFile(readFileSync(envFile, "utf8"));
-  const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
+  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
   if (sel.error || !sel.url) { console.error(sel.error ?? "DATABASE_URL_UNPOOLED missing"); process.exit(2); }
   const u = new URL(sel.url);
   const role = decodeURIComponent(u.username);

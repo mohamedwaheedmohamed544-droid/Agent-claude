@@ -128,18 +128,23 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
   const host = id.directHost!;
   const pooledHost = host.replace(/^(ep-[^.]+)/, "$1-pooler");
   const url = (h: string, role = id.role!) => `postgresql://${role}:placeholder@${h}:${port}/${id.database}?sslmode=require`;
+  // The authorized Preview reads ONLY the dedicated variables. DATABASE_URL* carry a simulated Neon-integration override
+  // (a production-derived identity) to prove they are never used.
+  const OVERRIDE = `postgresql://neondb_owner:placeholder@ep-integration-override-pooler.example.neon.tech/neondb?sslmode=require`;
   const env = (over: Record<string, string | undefined> = {}) => ({
     VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: gitRef, VERCEL_GIT_COMMIT_SHA: "simulated", VERCEL_GIT_PROVIDER: "github",
-    DATABASE_URL: url(pooledHost), DATABASE_URL_UNPOOLED: url(host), ...over,
+    DATABASE_URL: OVERRIDE, DATABASE_URL_UNPOOLED: OVERRIDE.replace("-pooler", ""),
+    NEXUS_PREVIEW_DATABASE_URL: url(pooledHost), NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: url(host), ...over,
   });
   const recreated = host.replace(/^ep-([^.]+)/, "ep-$1-recreated");
   const cases: Array<[string, Record<string, string | undefined>, "build" | "direct", number, string]> = [
     ["authorized Preview build: skip migrations, continue to the build", env(), "build", 78, "GD11"],
     ["explicit migration on the authorized Preview: refused", env(), "direct", 1, "GD11"],
     ["another branch reusing the variables", env({ VERCEL_GIT_COMMIT_REF: `${gitRef}-other` }), "build", 1, "GD8"],
-    ["recreated endpoint", env({ DATABASE_URL: url(recreated.replace(/^(ep-[^.]+)/, "$1-pooler")), DATABASE_URL_UNPOOLED: url(recreated) }), "build", 1, "GD8"],
-    ["another role on the same endpoint", env({ DATABASE_URL: url(pooledHost, "neondb_owner"), DATABASE_URL_UNPOOLED: url(host, "neondb_owner") }), "build", 1, "GD8"],
-    ["runtime and migration URLs on different endpoints", env({ DATABASE_URL: url(recreated) }), "build", 1, "GD2"],
+    ["recreated endpoint", env({ NEXUS_PREVIEW_DATABASE_URL: url(recreated.replace(/^(ep-[^.]+)/, "$1-pooler")), NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: url(recreated) }), "build", 1, "GD8"],
+    ["another role on the same endpoint", env({ NEXUS_PREVIEW_DATABASE_URL: url(pooledHost, "neondb_owner"), NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: url(host, "neondb_owner") }), "build", 1, "GD8"],
+    ["runtime and migration URLs on different endpoints", env({ NEXUS_PREVIEW_DATABASE_URL: url(recreated) }), "build", 1, "GD2"],
+    ["dedicated variables missing (integration values only): fail, never fall back", env({ NEXUS_PREVIEW_DATABASE_URL: undefined, NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: undefined }), "build", 1, "GD8"],
   ];
   for (const [name, en, inv, code, rule] of cases) {
     const d = evaluateGuard(en, next, inv);

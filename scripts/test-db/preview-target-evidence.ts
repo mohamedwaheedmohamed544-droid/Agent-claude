@@ -21,6 +21,7 @@
  */
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
+import { operatorPair } from "../../src/lib/db-env";
 import { fingerprintOf, migrationUrl, parseTarget } from "../migration-guard";
 
 type Check = { name: string; ok: boolean; detail: string };
@@ -61,8 +62,9 @@ async function main() {
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
 
   // 1. MIG-D1 option B on the Vercel side (VERCEL set, so only DATABASE_URL_UNPOOLED is a migration URL)
-  const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
-  add("both variables present", Boolean(env.DATABASE_URL && env.DATABASE_URL_UNPOOLED), "DATABASE_URL (runtime) and DATABASE_URL_UNPOOLED (migrations)");
+  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
+  const pair = operatorPair(env);
+  add("both variables present", Boolean(pair.DATABASE_URL && pair.DATABASE_URL_UNPOOLED), `inspected: ${pair.pair} (runtime, migrations)`);
   add("pooled and direct URLs name the same database, role and endpoint", !sel.error, sel.error ?? "consistent");
   const target = sel.url ? parseTarget(sel.url) : null;
   add("direct URL parses strictly", Boolean(target), target ? "ok" : "malformed or ambiguous");
@@ -144,7 +146,7 @@ async function main() {
     roles: [role],
     gitRefs: [gitRef],
   };
-  return finish(checks, { identity, entry }, { gitRef, productionDirectHost: prodHost ?? null, productionDatabase: prodDatabase });
+  return finish(checks, { identity, entry }, { gitRef, productionDirectHost: prodHost ?? null, productionDatabase: prodDatabase, variables: operatorPair(env).pair });
 }
 
 function finish(checks: Check[], result: { identity: Record<string, unknown>; entry: object } | null, run: Record<string, unknown> = {}) {

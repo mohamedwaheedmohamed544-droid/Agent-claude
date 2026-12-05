@@ -54,7 +54,7 @@ describe("MIGRATION_INIT_PROCEDURE: the one-off local-context run is target-boun
     const cfg = { ...base, isolated: [...base.isolated, preview, init] };
     expect(evaluateGuard({ ...env, DATABASE_URL: u(HOST.replace(/^(ep-[^.]+)/, "$1-pooler"), "other"), DATABASE_URL_UNPOOLED: u(HOST, "other") }, cfg, "direct").code).toBe(1);
     expect(evaluateGuard({ ...env, DATABASE_URL: u(HOST.replace(/^(ep-[^.]+)/, "$1-pooler"), ROLE, "neondb"), DATABASE_URL_UNPOOLED: u(HOST, ROLE, "neondb") }, cfg, "direct").code).toBe(1);
-    const vercelBuild = { VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "personalization/cop-integration", VERCEL_GIT_COMMIT_SHA: "x", VERCEL_GIT_PROVIDER: "github", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED };
+    const vercelBuild = { VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "personalization/cop-integration", VERCEL_GIT_COMMIT_SHA: "x", VERCEL_GIT_PROVIDER: "github", NEXUS_PREVIEW_DATABASE_URL: env.DATABASE_URL, NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED };
     expect(evaluateGuard(vercelBuild, cfg, "build")).toMatchObject({ code: 78, rule: "GD11" }); // still no migration in deployments
   });
   it("a pulled env file that still carries VERCEL_ENV without VERCEL is refused (GD3), hence the unset in the procedure", () => {

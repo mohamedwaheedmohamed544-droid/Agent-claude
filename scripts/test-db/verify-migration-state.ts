@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { Client } from "pg";
+import { operatorPair } from "../../src/lib/db-env";
 import { migrationUrl, parseTarget } from "../migration-guard";
 import { parseEnvFile } from "./preview-target-evidence";
 
@@ -35,7 +36,7 @@ async function main() {
   const envFile = arg("env-file"), expect = arg("expect");
   if (!envFile || (expect !== "empty" && expect !== "complete")) { console.error("usage: --env-file <pulled env> --expect empty|complete"); process.exit(2); }
   const env = parseEnvFile(readFileSync(envFile, "utf8"));
-  const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
+  const sel = migrationUrl({ VERCEL: "1", ...operatorPair(env) });
   if (sel.error || !sel.url) { console.error(sel.error ?? "DATABASE_URL_UNPOOLED missing"); process.exit(2); }
   const repo = repoMigrations();
   const pinFp = arg("expect-fingerprint"), pinCount = arg("expect-count"), pinLast = arg("expect-last");

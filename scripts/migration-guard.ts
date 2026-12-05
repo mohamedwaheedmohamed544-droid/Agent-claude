@@ -27,6 +27,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { type DbConnection, type DbVariable, resolveDatabaseConnection } from "../src/lib/db-env";
 
 export type GuardCode = 0 | 1 | 78;
 export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11";
@@ -90,27 +91,21 @@ export function parseTarget(raw: string): ParsedTarget | null {
   return { fingerprint: fingerprintOf(host, port, database), user, pooledHost: /-pooler[.-]/i.test(host) };
 }
 
-export type UrlSource = "DATABASE_URL_UNPOOLED" | "DATABASE_URL";
-export type MigrationUrl = { url?: string; source?: UrlSource; error?: string };
+export type UrlSource = DbVariable;
+export type MigrationUrl = { url?: string; source?: UrlSource; error?: string; errorKind?: DbConnection["errorKind"]; mode?: DbConnection["mode"] };
 
-/** Host of a Neon pooled endpoint, mapped to its direct host ("ep-x-pooler.region…" → "ep-x.region…"). */
-const directHostOf = (host: string) => host.toLowerCase().replace(/-pooler(?=[.-])/, "");
-
-/** The single selection of the connection migrations use (guard and runner alike). Never returns a URL in errors. */
-export function migrationUrl(env: Env): MigrationUrl {
-  const unpooled = env.DATABASE_URL_UNPOOLED?.trim() || undefined;
-  const pooled = env.DATABASE_URL?.trim() || undefined;
-  if (unpooled && pooled) {
-    let a: URL, b: URL;
-    try { a = new URL(unpooled); b = new URL(pooled); } catch { return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED cannot both be parsed" }; }
-    const same = directHostOf(a.hostname) === directHostOf(b.hostname)
-      && decodeURIComponent(a.pathname) === decodeURIComponent(b.pathname)
-      && decodeURIComponent(a.username) === decodeURIComponent(b.username);
-    if (!same) return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED do not name the same database, endpoint and role" };
-  }
-  if (env.VERCEL) return unpooled ? { url: unpooled, source: "DATABASE_URL_UNPOOLED" } : {};
-  if (unpooled) return { url: unpooled, source: "DATABASE_URL_UNPOOLED" };
-  return pooled ? { url: pooled, source: "DATABASE_URL" } : {};
+/**
+ * The single selection of the connection migrations use (guard and runner alike), from the shared resolver
+ * (src/lib/db-env.ts). On the authorized Vercel Preview branch: only NEXUS_PREVIEW_DATABASE_URL_UNPOOLED, checked
+ * against NEXUS_PREVIEW_DATABASE_URL; DATABASE_URL* are never read there. Elsewhere unchanged (MIG-D1 option B).
+ * `config` supplies the authorized Preview targets (the guard's loaded configuration); default: the committed one.
+ * Never returns a URL in errors.
+ */
+export function migrationUrl(env: Env, config?: TargetConfig | null): MigrationUrl {
+  const previewTargets = config ? config.isolated.filter((t) => t.contexts.includes("preview")) : undefined;
+  const c = resolveDatabaseConnection(env, previewTargets);
+  if (c.error) return { error: c.error, errorKind: c.errorKind, mode: c.mode };
+  return c.direct ? { url: c.direct.url, source: c.direct.variable, mode: c.mode } : { mode: c.mode };
 }
 
 export function validateConfig(c: unknown): TargetConfig | null {
@@ -141,8 +136,10 @@ const fail = (rule: Rule, reason: string, context?: Context): GuardDecision => (
 export function evaluateGuard(env: Env, config: TargetConfig | null, invocation: Invocation): GuardDecision {
   // ---- common validation
   if (!config) return fail("GD2", "required target identity configuration is absent or malformed");
-  const sel = migrationUrl(env);
-  if (sel.error) return fail("GD2", sel.error);
+  const sel = migrationUrl(env, config);
+  // Inconsistent pairs keep GD2. Dedicated-Preview misconfiguration (missing, pooled, unauthorized, ambiguous) FAILS
+  // as GD8: never the GD9 build-only skip, because that Preview could not run correctly either.
+  if (sel.error) return fail(sel.errorKind === "inconsistent" ? "GD2" : "GD8", sel.error, env.VERCEL_ENV === "preview" ? "preview" : undefined);
   const rawUrl = sel.url;
   const target = rawUrl ? parseTarget(rawUrl) : null;
   if (rawUrl && !target) return fail("GD2", `${sel.source} is malformed or ambiguous`);
@@ -221,7 +218,7 @@ export function loadConfig(env: Env = process.env): TargetConfig | null {
 /** Evaluates the guard for this process. Logs the rule and reason only (never the URL). */
 export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env): GuardDecision {
   const d = evaluateGuard(env, loadConfig(env), invocation);
-  const src = migrationUrl(env).source;
+  const src = migrationUrl(env, loadConfig(env)).source;
   const line = `[migration-guard]${src ? ` (${src})` : ""} ${d.rule} → ${d.code === 0 ? "run" : d.code === 78 ? "skip" : "FAIL"}: ${d.reason}${d.context ? ` (context: ${d.context})` : ""}`;
   if (d.code === 1) console.error(line); else console.log(line);
   return d;
@@ -230,14 +227,14 @@ export function checkMigrationAuthorization(invocation: Invocation, env: Env = p
 if (process.argv[1]?.endsWith("migration-guard.ts") && process.argv.includes("--fingerprint")) {
   // Operator helper for DP13/DP15: prints fingerprints (never URLs) to record verified identities.
   let printed = 0;
-  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"] as const) {
+  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED", "NEXUS_PREVIEW_DATABASE_URL", "NEXUS_PREVIEW_DATABASE_URL_UNPOOLED"] as const) {
     const raw = process.env[name];
     if (!raw) continue;
     const t = parseTarget(raw);
     console.log(`${name}\t${t ? `${t.fingerprint}\t${t.pooledHost ? "pooled" : "direct"}\trole=${t.user}` : "malformed or ambiguous"}`);
     printed++;
   }
-  if (!printed) { console.error("[migration-guard] neither DATABASE_URL nor DATABASE_URL_UNPOOLED is set"); process.exit(1); }
+  if (!printed) { console.error("[migration-guard] no database variable is set"); process.exit(1); }
   process.exit(0);
 } else if (process.argv[1]?.endsWith("migration-guard.ts")) {
   const inv = process.argv.includes("--direct") ? "direct" : "build";

@@ -42,6 +42,7 @@ describe("apply-preview-target: verification", () => {
       ["recreated endpoint", "GD8", 1],
       ["another role on the same endpoint", "GD8", 1],
       ["runtime and migration URLs on different endpoints", "GD2", 1],
+      ["dedicated variables missing (integration values only): fail, never fall back", "GD8", 1],
     ]);
   });
 
