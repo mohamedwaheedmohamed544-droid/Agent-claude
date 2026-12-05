@@ -18,10 +18,11 @@ const url = (host: string, db = "neondb", user = "app") => `postgresql://${user}
 
 const CONFIG: TargetConfig = {
   version: 1,
-  production: { fingerprints: [fingerprintOf(PROD_HOST, 5432, "neondb"), fingerprintOf(PROD_POOLER, 5432, "neondb")] },
+  production: { fingerprints: [fingerprintOf(PROD_HOST, 5432, "neondb")], pooledFingerprints: [fingerprintOf(PROD_POOLER, 5432, "neondb")] },
   isolated: [
-    { label: "preview branch", fingerprint: fingerprintOf(PREVIEW_HOST, 5432, "neondb"), contexts: ["preview", "development"], roles: ["preview_migrator"] },
-    { label: "local test", fingerprint: fingerprintOf("127.0.0.1", 5432, "nexus_test"), contexts: ["local", "ci"], roles: ["nexus_test_runner"] },
+    { label: "preview branch", fingerprint: fingerprintOf(PREVIEW_HOST, 5432, "neondb"), endpoint: "direct", contexts: ["preview", "development"], roles: ["preview_migrator"] },
+    { label: "local test", fingerprint: fingerprintOf("127.0.0.1", 5432, "nexus_test"), endpoint: "direct", contexts: ["local", "ci"], roles: ["nexus_test_runner"] },
+    { label: "local pooler", fingerprint: fingerprintOf("127.0.0.1", 6433, "nexus_test"), endpoint: "pooled", contexts: ["local", "ci", "preview"], roles: ["nexus_test_runner"] },
   ],
 };
 const PROD_ENV = { VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", VERCEL_GIT_COMMIT_SHA: "abc123", VERCEL_GIT_PROVIDER: "github" };
@@ -57,7 +58,7 @@ describe("DP1 guard decision table GD1–GD11 (§6.5 point 4)", () => {
     ["GD5 Production without Git provider metadata (CLI)", { ...PROD_ENV, VERCEL_GIT_PROVIDER: undefined, DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD5"],
     ["GD6 Production, unverified target", { ...PROD_ENV, DATABASE_URL: url(PREVIEW_HOST) }, "build", 1, "GD6"],
     ["GD7 Production, authorized main deployment, verified target (direct)", { ...PROD_ENV, DATABASE_URL: url(PROD_HOST) }, "build", 0, "GD7"],
-    ["GD7 Production, verified pooled variant", { ...PROD_ENV, DATABASE_URL: url(PROD_POOLER) }, "build", 0, "GD7"],
+    ["GD6 Production via its pooled endpoint: recognized, never runnable", { ...PROD_ENV, DATABASE_URL: url(PROD_POOLER) }, "build", 1, "GD6"],
     ["GD8 Preview pointing at Production", { ...PREVIEW_ENV, DATABASE_URL: url(PROD_HOST) }, "build", 1, "GD8"],
     ["GD8 Preview pointing at the Production pooler", { ...PREVIEW_ENV, DATABASE_URL: url(PROD_POOLER), MIGRATE_ALLOW_NON_PRODUCTION: "1" }, "build", 1, "GD8"],
     ["GD8 Preview, unknown target", { ...PREVIEW_ENV, DATABASE_URL: url("ep-unknown.neon.tech") }, "build", 1, "GD8"],
@@ -176,5 +177,34 @@ describe("DP5 static entry-point review", () => {
   it("the orchestrator runs the guard first and the runner only after it", () => {
     const src = readFileSync(path.join(root, "scripts", "vercel-build.ts"), "utf8");
     expect(src.indexOf("cmds.guard")).toBeLessThan(src.indexOf("cmds.runner"));
+  });
+});
+
+describe("migration runner endpoint: direct only (owner item 3)", () => {
+  const POOLER_LOCAL = "postgres://nexus_test_runner@127.0.0.1:6433/nexus_test";
+  it("a declared pooled isolated target is refused for local and CI runs", () => {
+    expect(g({ ...LOCAL_ENV, DATABASE_URL: POOLER_LOCAL }, "direct")).toMatchObject({ code: 1, rule: "GD1", reason: expect.stringContaining("direct endpoint") });
+  });
+  it("a declared pooled isolated target is refused for an opted-in Preview run, and only skipped without opt-in", () => {
+    expect(g({ ...PREVIEW_ENV, MIGRATE_ALLOW_NON_PRODUCTION: "1", DATABASE_URL: POOLER_LOCAL }, "build")).toMatchObject({ code: 1, rule: "GD10" });
+    expect(g({ ...PREVIEW_ENV, DATABASE_URL: POOLER_LOCAL }, "build")).toMatchObject({ code: 78, rule: "GD11" });
+  });
+  it("any '-pooler' host is refused even if its fingerprint was (wrongly) listed as a direct Production identity", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: [fingerprintOf(PROD_POOLER, 5432, "neondb")] } };
+    expect(g({ ...PROD_ENV, DATABASE_URL: url(PROD_POOLER) }, "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
+  });
+  it("Preview pointing at Production's pooled endpoint is recognized as Production (GD8)", () => {
+    expect(g({ ...PREVIEW_ENV, DATABASE_URL: url(PROD_POOLER) }, "build")).toMatchObject({ code: 1, rule: "GD8", reason: expect.stringContaining("Production") });
+  });
+  it.each([
+    ["an isolated target without an endpoint type", { ...CONFIG, isolated: [{ ...CONFIG.isolated[0], endpoint: undefined }] }],
+    ["a pooled identity that is also a direct one", { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, pooledFingerprints: CONFIG.production.fingerprints } }],
+    ["an isolated target that is Production's pooled identity", { ...CONFIG, isolated: [{ ...CONFIG.isolated[0], fingerprint: CONFIG.production.pooledFingerprints![0] }] }],
+  ])("validateConfig rejects %s", (_n, c) => {
+    expect(validateConfig(c)).toBeNull();
+  });
+  it("the committed configuration declares every isolated target as a direct endpoint", () => {
+    for (const t of loadConfig({})!.isolated) expect(t.endpoint).toBe("direct");
+    expect(loadConfig({})!.production.pooledFingerprints).toEqual([]);
   });
 });

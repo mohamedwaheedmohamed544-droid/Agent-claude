@@ -44,6 +44,35 @@ The runner's own semantics are unchanged:
 DATABASE_URL='…' npx tsx scripts/migration-guard.ts --fingerprint
 ```
 
+## The runner needs the verified direct endpoint (checkpoint item 3)
+
+The runner serializes with a **session** advisory lock and runs every file on one session. Through a transaction pooler (Neon's `-pooler` endpoint, PgBouncer) that is unsafe.
+
+**Measured locally** through PgBouncer 1.22, transaction mode:
+
+| Situation | Result |
+|---|---|
+| Pooler wrongly declared as a direct target, quiet pooler | The runner ran: the in-run session check saw no change, because one client kept the same server session. **Not detected.** |
+| Same, with concurrent pooler traffic | The runner stopped itself before applying anything: "the migration session is not stable" |
+| The aborted run above | **Leaked the runner lock on a pooled server session**: its unlock went to another session. Every later run, even direct, then waited indefinitely. |
+
+**Controls now in the code:**
+1. **The guard refuses pooled targets (primary control).** It refuses:
+   - any `-pooler` host;
+   - Production's `pooledFingerprints`, which are recognized as Production for GD8 but never runnable;
+   - isolated targets declared `"endpoint": "pooled"`.
+   Every isolated target must declare its endpoint.
+2. **Session stability check (backstop only).** Before the first and before each file, the runner checks that its backend pid is unchanged and that its own session still holds the lock. It is not proof, as the quiet case shows.
+3. **Bounded lock wait.** `MIGRATE_LOCK_WAIT_MS`, default 120 s; after it the runner fails with "the migration lock was not acquired …; nothing was applied" instead of hanging (tested).
+
+**Consequence for Vercel.**
+- On a Neon integration, the build's `DATABASE_URL` is normally the **pooled** URL, so a Production build fails closed (GD6) until migrations get the direct URL.
+- How they get it is an owner decision (**MIG-D1**):
+  - (a) the build's `DATABASE_URL` is the direct URL;
+  - (b) the orchestrator passes a separately named direct URL to the runner only;
+  - (c) an approved serialization that works through a pooler: for example, each file in one transaction holding `pg_advisory_xact_lock` and re-reading `schema_migrations` under it.
+- None of these is implemented.
+
 ## Before merging (required; not done from this workspace)
 
 1. **Production fails closed by design until its identity is recorded.**
@@ -52,7 +81,7 @@ DATABASE_URL='…' npx tsx scripts/migration-guard.ts --fingerprint
 2. **Preview builds.**
    - A Preview with a `DATABASE_URL` that is not an approved isolated target fails (GD8). If Preview currently shares a database with Production, every Preview build fails until an isolated Preview database is configured (BLK-16).
    - A Preview without `DATABASE_URL` builds without migrating (GD9).
-3. **Operator evidence:**
+3. **Operator evidence** (step-by-step: `docs/personalization/OPERATOR_ISOLATION_CHECKLIST.md`):
    - **DP6:** Vercel environment variables per environment, credential isolation, Production Branch, CLI practice.
    - **DP7:** a promotion gate that verifies the migration record before promotion.
    - **DP13, DP15:** verified target identities, roles and privileges.
