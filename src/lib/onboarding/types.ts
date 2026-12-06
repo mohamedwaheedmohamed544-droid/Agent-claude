@@ -123,7 +123,9 @@ export interface GenerationReport {
   departmentsCreated: string[];
   departmentsReused: string[];
   departmentsRemoved: string[];
-  agents: Array<{ key: string; slug: string; action: "created" | "reconfigured"; name: string }>;
+  /** QA-23: departments shown for removal in the change set the customer approved (hash-verified). */
+  approvedRemovals?: Array<{ id?: string; key: string; name: string }>;
+  agents: Array<{ key: string; slug: string; action: "created" | "reconfigured" | "kept_customized"; name: string }>;
   deactivated: Array<{ slug: string; name: string }>;
   integrationsToConnect: Array<{ key: string; name: Bi }>;
   settings: { autoApproveLevel3: boolean; autoApproveAgentMemories: boolean };

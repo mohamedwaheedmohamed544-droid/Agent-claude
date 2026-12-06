@@ -29,6 +29,9 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
 
   // Step 2 — company (4 questions); missing answers are caught before moving on
   await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Choose who this workspace is for.")).toBeVisible();
+  await page.getByRole("radio", { name: /An organization/ }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText("Enter your company name.")).toBeVisible();
   await page.getByLabel("Company name").fill("Masar Advisory");
   await page.getByRole("radio", { name: "Consulting & professional services" }).click();
@@ -38,7 +41,7 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
 
   // Step 3 — what the digital team should handle + email provider
   for (const name of ["Proposals & tenders", "Reports & KPIs", "Market & competitor research", "Meetings, scheduling & email follow-up", "Finding clients & sales follow-up"]) {
-    await page.getByRole("button", { name }).click();
+    await page.locator("[data-help-areas]").getByRole("button", { name }).click();
   }
   await page.getByRole("radio", { name: "Microsoft 365 (Outlook)" }).click();
   await page.getByRole("button", { name: "Create account & propose my team" }).click();
@@ -83,7 +86,9 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
   await expect(dialog).toContainText("Create this workforce?");
   await expect(dialog.locator('[data-impact="onb.bp.willCreate"]')).toContainText("لينا");
   await expect(dialog.locator('[data-impact="onb.bp.willCreate"]')).toContainText("خالد");
-  await expect(dialog.locator('[data-impact="onb.bp.willDeactivate"]')).toContainText("قلم");
+  // WF-1: a new workspace has no generic starter agents, so approving deactivates nothing and reuses nothing.
+  await expect(dialog.locator('[data-impact="onb.bp.willDeactivate"] dt')).toContainText("(0)");
+  await expect(dialog.locator('[data-impact="onb.bp.willReconfigure"] dt')).toContainText("(0)");
   await dialog.getByRole("button", { name: "Approve & create workforce" }).click();
 
   await expect(page.getByRole("heading", { name: "Your digital workforce is ready" })).toBeVisible({ timeout: 60_000 });
@@ -140,6 +145,7 @@ test("3-step sign-up (account → company → team needs) → proposal → edit 
 test("Arabic interface renders the questionnaire right-to-left", async ({ page, context }) => {
   await context.addCookies([{ name: "nexus_locale", value: "ar", url: "http://localhost:3100" }]);
   const r = await page.request.post("/api/auth/signup", { data: { name: "Arabic User", email: `onb-ar-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD, locale: "ar" } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status()).toBe(200);
   await page.goto("/onboarding");
   await expect(page.getByRole("heading", { name: "أعدّ القوى العاملة الرقمية" })).toBeVisible();
@@ -153,12 +159,14 @@ test("Arabic interface renders the questionnaire right-to-left", async ({ page, 
 test("sign-up with incomplete company details is refused and creates no account", async ({ request }) => {
   const email = `onb-bad-${randomUUID().slice(0, 8)}@example.com`;
   const r = await request.post("/api/auth/signup", { data: { name: "Bad", email, password: PASSWORD, onboarding: { companyName: "X", industry: "consulting", size: "10-24", language: "en", help: [], email: "none" } } });
+  await request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status()).toBe(400);
   expect((await request.post("/api/auth/login", { data: { email, password: PASSWORD } })).status()).toBe(401);
 });
 
 test("invite a colleague: link → colleague creates account from it → joins the workspace (no company questions)", async ({ page, browser }) => {
   const owner = await page.request.post("/api/auth/signup", { data: { name: "Team Owner", email: `own-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(owner.status()).toBe(200);
   const colleagueEmail = `col-${randomUUID().slice(0, 8)}@example.com`;
   await page.goto("/settings");

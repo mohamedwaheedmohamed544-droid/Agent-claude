@@ -10,7 +10,7 @@ import { useApp } from "@/components/providers";
 import { AgentAvatar, Card, CardHeader, EmptyState, ErrorState, RiskBadge, Skeleton, Stat, StatusBadge, cx } from "@/components/ui";
 import { Composer, type ComposerHandle } from "@/components/chat/composer";
 import { SendErrorAlert } from "@/components/chat/chat-workspace";
-import { SUGGESTED_PROMPTS } from "@/components/chat/suggested-prompts";
+import { useSuggestedPrompts } from "@/components/chat/suggested-prompts";
 import type { ChatResponse } from "@/components/chat/types";
 import { DeliverableChip } from "@/components/tasks/deliverables";
 import { ProgressBar } from "@/components/tasks/execution";
@@ -20,7 +20,8 @@ import { formatNumber } from "@/components/tasks/utils";
 import { OnboardingCard } from "@/components/onboarding/onboarding-view";
 
 interface AgentRow {
-  slug: string; name: string; nameAr: string | null; description: string; active: boolean;
+  /** The API returns the lifecycle ("active", "inactive", …); there is no `active` boolean on agent records. */
+  slug: string; name: string; nameAr: string | null; description: string; lifecycle: string;
   stats: { runs: number; completed: number; failed: number; lastRun: string | null };
 }
 interface Analytics {
@@ -48,8 +49,36 @@ function Greeting() {
   );
 }
 
+/**
+ * WF-1: a workspace starts with the orchestrator only. Admins choose how their team is built: from their company
+ * profile (a proposal they review and approve) or, explicitly, the general-purpose starter team.
+ */
+function TeamChoice({ onDone }: { onDone: () => void }) {
+  const { t } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const start = async () => {
+    setBusy(true); setError(null);
+    try { await api("/api/workforce/starter", { method: "POST" }); onDone(); } catch (e) { setError(e as Error); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-2 rounded-xl border border-dashed border-border p-3 text-[13px]" data-team-choice>
+      <p className="font-medium text-fg">{t("dashboard.team.title")}</p>
+      <p className="mt-1 text-fg-3">{t("dashboard.team.body")}</p>
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        <Link href="/onboarding" className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:opacity-90">{t("dashboard.team.fromProfile")}</Link>
+        <button type="button" onClick={start} disabled={busy} className="rounded-lg border border-border px-3 py-1.5 font-medium text-fg-2 hover:bg-surface-2 disabled:opacity-50">
+          {busy ? t("dashboard.team.starting") : t("dashboard.team.starter")}
+        </button>
+      </div>
+      {error && <p className="mt-2 text-danger" role="alert">{error.message}</p>}
+    </div>
+  );
+}
+
 function AskNexus() {
   const { t, can } = useApp();
+  const prompts = useSuggestedPrompts();
   const router = useRouter();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -84,8 +113,8 @@ function AskNexus() {
             <Composer ref={ref} value={draft} onChange={setDraft} onSend={(text) => send(text)} sending={sending} attachments={false} placeholder={t("dashboard.askPlaceholder")} />
             {sending && <p className="mt-2 flex items-center gap-1.5 text-[12.5px] text-fg-3" role="status"><Loader className="size-3.5 animate-spin" />{t("chat.planning")}</p>}
             {error && <div className="mt-3"><SendErrorAlert error={error} onDismiss={() => setError(null)} /></div>}
-            <div className="mt-3 flex flex-wrap gap-2">
-              {SUGGESTED_PROMPTS.map((p) => {
+            <div className="mt-3 flex flex-wrap gap-2" data-suggested-prompts>
+              {(prompts ?? []).map((p) => {
                 const Icon = p.icon;
                 return (
                   <button key={p.id} type="button" onClick={() => { setDraft(t(`chat.prompt.${p.id}.text`)); ref.current?.focus(); }}
@@ -113,7 +142,7 @@ function SectionLink({ href, children }: { href: string; children: React.ReactNo
 }
 
 export function Dashboard() {
-  const { t, locale } = useApp();
+  const { t, locale, can } = useApp();
   const tasks = useApi<TaskListResponse>("/api/tasks?limit=6", { intervalMs: 15_000 });
   const approvals = useApi<{ approvals: Approval[] }>("/api/approvals?status=pending", { intervalMs: 15_000 });
   const analytics = useApi<Analytics>("/api/analytics?days=30", { intervalMs: 60_000 });
@@ -227,10 +256,10 @@ export function Dashboard() {
                 <ul className="flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-0.5 lg:overflow-visible">
                   {agents.data.agents.map((a) => (
                     <li key={a.slug} className="shrink-0">
-                      <Link href="/agents" className={cx("flex items-center gap-2.5 rounded-xl border border-border px-2.5 py-2 transition-colors hover:bg-surface-2 lg:border-transparent", !a.active && "opacity-55")}>
+                      <Link href="/agents" className={cx("flex items-center gap-2.5 rounded-xl border border-border px-2.5 py-2 transition-colors hover:bg-surface-2 lg:border-transparent", a.lifecycle !== "active" && "opacity-55")}>
                         <span className="relative">
                           <AgentAvatar slug={a.slug} size="sm" />
-                          <span className={cx("absolute -bottom-0.5 -end-0.5 size-2 rounded-full ring-2 ring-surface", a.active ? "bg-success" : "bg-fg-3")} />
+                          <span className={cx("absolute -bottom-0.5 -end-0.5 size-2 rounded-full ring-2 ring-surface", a.lifecycle === "active" ? "bg-success" : "bg-fg-3")} />
                         </span>
                         {/* In the horizontal (small-screen) list the name needs its own width, or flex-1 collapses it to nothing. */}
                         <span className="min-w-0 max-w-[10rem] truncate whitespace-nowrap text-[13px] font-medium text-fg lg:max-w-none lg:flex-1" dir="auto">
@@ -242,6 +271,7 @@ export function Dashboard() {
                   ))}
                 </ul>
               )}
+              {agents.data && can("admin") && agents.data.agents.filter((a) => a.slug !== "orchestrator" && a.lifecycle === "active").length === 0 && <TeamChoice onDone={agents.reload} />}
             </div>
           </Card>
 

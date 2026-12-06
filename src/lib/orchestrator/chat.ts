@@ -3,6 +3,7 @@ import { badRequest, notFound } from "../errors";
 import { searchMemory } from "../memory/store";
 import { publicError } from "../public-errors";
 import { redactSecrets } from "../security/crypto";
+import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import { createTaskFromPlan, kickTask } from "./engine";
 import { assignableAgents } from "../agents/store";
 import { planRequest, validatePlan, PlanValidationError, type Plan } from "./planner";
@@ -50,10 +51,13 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
   }
 
   let attachments: Array<{ id: string; filename: string }> = [];
+  let attachmentLevels: string[] = [];
   if (input.fileIds?.length) {
-    attachments = await query<{ id: string; filename: string }>(
-      "SELECT id, filename FROM knowledge_files WHERE workspace_id=$1 AND id = ANY($2::uuid[])", [input.workspaceId, input.fileIds],
+    const files = await query<{ id: string; filename: string; classification: string }>(
+      "SELECT id, filename, classification FROM knowledge_files WHERE workspace_id=$1 AND id = ANY($2::uuid[])", [input.workspaceId, input.fileIds],
     );
+    attachments = files.map((f) => ({ id: f.id, filename: f.filename }));
+    attachmentLevels = files.map((f) => f.classification);
   }
 
   // Load history BEFORE inserting the new message.
@@ -68,7 +72,8 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
   ))!;
 
   const [memories, assignable] = await Promise.all([
-    searchMemory(input.workspaceId, input.userId, text, { limit: 5 }).catch(() => []),
+    // Like agents, the planner only sees memory up to the default clearance; restricted memory never reaches it.
+    searchMemory(input.workspaceId, input.userId, text, { limit: 5, clearance: DEFAULT_CLEARANCE }).catch(() => []),
     assignableAgents(input.workspaceId),
   ]);
   const activeAgents = assignable.map((a) => a.slug);
@@ -93,6 +98,8 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
     } else plan = await planRequest({
       workspaceId: input.workspaceId, userId: input.userId, request: objective, history, attachments,
       memoryContext: memories.map((m) => m.content), roster, locale: input.locale,
+      // The planner sees this memory and these attachments, so its call carries their highest classification.
+      classification: maxLevel(...memories.map((m) => m.classification), ...attachmentLevels),
     });
   } catch (e) {
     const pub = e instanceof PlanValidationError ? { code: "plan_invalid", message: e.message } : publicError(e);

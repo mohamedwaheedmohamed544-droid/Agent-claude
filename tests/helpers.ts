@@ -2,14 +2,20 @@ import { randomUUID } from "node:crypto";
 import { query, queryOne } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
 import { createWorkspace } from "@/lib/auth/session";
+import { applyStarterWorkforce } from "@/lib/agents/registry";
 
-export async function makeUser(name = "Test User") {
+/**
+ * A user with their own workspace. Since WF-1 a new workspace has only the orchestrator; most tests exercise the
+ * general-purpose starter team, so the fixture makes that explicit customer choice unless `starter: false`.
+ */
+export async function makeUser(name = "Test User", opts: { starter?: boolean } = {}) {
   const email = `${randomUUID()}@test.local`;
   const u = await queryOne<{ id: string }>(
     "INSERT INTO users(email, name, password_hash) VALUES ($1,$2,$3) RETURNING id",
     [email, name, await hashPassword("password12345")],
   );
   const workspaceId = await createWorkspace(u!.id, `${name}'s workspace`);
+  if (opts.starter !== false) await applyStarterWorkforce(workspaceId, null);
   return { userId: u!.id, email, workspaceId };
 }
 

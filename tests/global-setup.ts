@@ -1,13 +1,17 @@
-import { execFileSync } from "node:child_process";
-import { Client } from "pg";
+import { acquireRunLock, resetAndMigrate, UNIT_TEST_DATABASES } from "./db-reset-guard";
 
-/** Resets the TEST database schema and applies all migrations. Refuses to touch non-test databases. */
+/**
+ * Resets the disposable unit-test database and applies all migrations. Every check lives in db-reset-guard.ts.
+ * Holds the database's run lock for the whole run, so a second concurrent run refuses instead of resetting under it.
+ */
 export default async function setup() {
-  const url = process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_test";
-  if (!/test/i.test(new URL(url).pathname)) throw new Error("Refusing to reset a database whose name does not contain 'test'");
-  const c = new Client({ connectionString: url });
-  await c.connect();
-  await c.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  await c.end();
-  execFileSync("npx", ["tsx", "scripts/migrate.ts"], { env: { ...process.env, DATABASE_URL: url }, stdio: "inherit" });
+  const url = process.env.TEST_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_test";
+  const release = acquireRunLock(new URL(url).pathname.slice(1));
+  try {
+    await resetAndMigrate(url, UNIT_TEST_DATABASES);
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return release; // teardown
 }

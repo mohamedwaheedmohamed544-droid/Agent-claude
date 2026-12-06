@@ -17,6 +17,7 @@ import { createTaskFromPlan, kickTask } from "../orchestrator/engine";
 import type { Plan } from "../orchestrator/planner";
 import { INPUT_REF, WorkflowDefinitionSchema, fillInputs, type WorkflowDefinition, type WorkflowRecord } from "./schema";
 import { WORKFLOW_TEMPLATES, resolveTemplate } from "./templates";
+import { CAPABILITY_BY_KEY } from "../capabilities/registry";
 
 const isAdmin = (r: Role) => ROLE_RANK[r] >= ROLE_RANK.admin;
 const isMember = (r: Role) => ROLE_RANK[r] >= ROLE_RANK.member;
@@ -211,6 +212,15 @@ export async function listRuns(workspaceId: string, workflowId: string) {
        FROM tasks t LEFT JOIN users u ON u.id=t.created_by WHERE t.workspace_id=$1 AND t.workflow_id=$2 ORDER BY t.created_at DESC LIMIT 50`, [workspaceId, workflowId]);
 }
 
-export function listTemplates() {
-  return WORKFLOW_TEMPLATES.map((t) => ({ key: t.key, name: t.name, description: t.description, steps: t.steps.length, inputs: t.inputs }));
+/**
+ * The template library, ordered for the workspace: templates serving a capability its active agents have come first;
+ * the rest follow by general usefulness (the registry baseline), so no business-development template leads by
+ * default; ties keep catalogue order. Every template is always listed; `relevant` only marks the order.
+ */
+export function listTemplates(activeCapabilities: readonly string[] = []) {
+  const has = new Set(activeCapabilities);
+  const general = (caps: readonly string[]) => Math.max(0, ...caps.map((c) => CAPABILITY_BY_KEY.get(c)?.meta.baseline ?? 0));
+  const rows = WORKFLOW_TEMPLATES.map((t, i) => ({ t, i, relevant: t.capabilities.some((c) => has.has(c)), g: general(t.capabilities) }));
+  rows.sort((a, b) => Number(b.relevant) - Number(a.relevant) || (a.relevant ? 0 : b.g - a.g) || a.i - b.i);
+  return rows.map(({ t, relevant }) => ({ key: t.key, name: t.name, description: t.description, steps: t.steps.length, inputs: t.inputs, relevant }));
 }

@@ -5,7 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
  * Postgres database and the deterministic mock LLM. Build first: `npm run build`.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
+const DB = process.env.E2E_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_e2e";
 
 export default defineConfig({
   testDir: "e2e",
@@ -29,6 +29,8 @@ export default defineConfig({
     { name: "data", testMatch: /data\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "learning", testMatch: /learning\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "workflows", testMatch: /workflows\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "onboarding-universal", testMatch: /onboarding-universal\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "onboarding-relevance", testMatch: /onboarding-relevance\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "onboarding", testMatch: /onboarding\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "desktop", testMatch: /ui\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
     { name: "mobile", testMatch: /mobile\.spec\.ts/, use: { ...devices["Pixel 7"] } },

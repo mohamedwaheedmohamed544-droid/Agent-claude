@@ -39,7 +39,9 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     expect((await request.post("/api/auth/login", { data: { email: u.email, password: "wrong-password-1" } })).status()).toBe(401);
     expect((await request.post("/api/auth/login", { data: { email: u.email, password: PASSWORD } })).status()).toBe(200);
     expect((await request.post("/api/auth/signup", { data: { name: "x", email: u.email, password: PASSWORD } })).status()).toBe(409);
+    await request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     expect((await request.post("/api/auth/signup", { data: { name: "x", email: "weak@example.com", password: "short" } })).status()).toBe(400);
+    await request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   });
 
   test("cross-origin mutations are rejected (CSRF)", async ({ request }) => {

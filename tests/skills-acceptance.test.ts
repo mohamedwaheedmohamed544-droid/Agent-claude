@@ -56,12 +56,14 @@ async function released(over: Record<string, unknown> = {}, opts: { contract?: u
 
 /**
  * Leave the shared test database as we found it: the global skills this file created (and their evidence) would
- * otherwise be discovered and analysed by the files that run after it.
+ * otherwise be discovered and analysed by the files that run after it. Only skills this suite authored, imported or
+ * generated are cleaned up: built-in skills share the global scope, and `syncCatalog()` can (re)insert them after
+ * `suiteStart`, so a time window alone would disable platform skills that later files depend on.
  */
 let suiteStart = new Date();
 beforeAll(async () => { suiteStart = (await queryOne<{ now: Date }>("SELECT now() AS now"))!.now; });
 afterAll(async () => {
-  const keys = (await query<{ key: string }>("SELECT key FROM skills WHERE workspace_id IS NULL AND created_at >= $1", [suiteStart])).map((r) => r.key);
+  const keys = (await query<{ key: string }>("SELECT key FROM skills WHERE workspace_id IS NULL AND created_at >= $1 AND source->>'kind' IN ('authored','imported','generated','external')", [suiteStart])).map((r) => r.key);
   if (!keys.length) return;
   for (const t of ["skill_runs", "skill_step_usage", "skill_evaluations", "skill_access_rules"]) await query(`DELETE FROM ${t} WHERE skill_key = ANY($1)`, [keys]);
   await query("UPDATE skills SET enabled=false, lifecycle='deprecated' WHERE workspace_id IS NULL AND key = ANY($1)", [keys]);

@@ -1,11 +1,12 @@
 import { readJson, workspaceRoute } from "@/lib/api";
 import { createWorkflow, listTemplates, listWorkflows } from "@/lib/workflows/store";
+import { activeCapabilities } from "@/lib/capabilities/workspace";
 
 export const dynamic = "force-dynamic";
 
 export const GET = workspaceRoute(async ({ req, workspaceId }) => ({
   workflows: await listWorkflows(workspaceId, new URL(req.url).searchParams.get("archived") === "1"),
-  templates: listTemplates(),
+  templates: listTemplates((await activeCapabilities(workspaceId)).capabilities),
 }));
 
 export const POST = workspaceRoute(async ({ req, workspaceId, user, role, ip }) => {

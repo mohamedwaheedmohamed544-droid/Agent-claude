@@ -18,7 +18,7 @@ import { BUILTIN_SKILLS } from "../agents/catalog";
 import {
   APPROVAL_AREAS, CHALLENGES, COUNTRIES, FOLLOWUPS, FUNCTIONS, HUMAN_ONLY, INDUSTRIES, LANGUAGES, OBJECTIVES, PRIORITIES,
   REPORTING_NEEDS, RESEARCH_NEEDS, REVENUE_CHANNELS, SENSITIVE_DATA, SIZES, SYSTEM_CATEGORIES, TASKS, BUSINESS_TYPES,
-  HELP_AREAS, relevantFunctions, type Answers, type Bi, type FunctionKey, type Option, type SystemCategory,
+  HELP_AREAS, PROFESSION_BY_KEY, relevantFunctions, type Answers, type Bi, type FunctionKey, type Option, type SystemCategory,
 } from "./schema";
 import { FUNCTION_DEPARTMENTS, ROLES, ROLE_BY_KEY, WORKFLOWS, type RoleDef } from "./catalog";
 import type {
@@ -108,6 +108,16 @@ export function buildOperatingProfile(a: Answers): OperatingProfile {
   fact("language", bi(`Work language: ${lbl(LANGUAGES, id.language).en}`, `لغة العمل: ${lbl(LANGUAGES, id.language).ar}`), "provided");
   if (a.business.offerings.length) fact("offerings", bi(`Offers: ${a.business.offerings.join(", ")}`, `الخدمات والمنتجات: ${a.business.offerings.join("، ")}`), "provided");
   if (a.business.targetCustomers) fact("customers", bi(`Target customers: ${a.business.targetCustomers}`, `العملاء المستهدفون: ${a.business.targetCustomers}`), "provided");
+  if (id.workspaceType) {
+    const wt = { individual: bi("Workspace for: you personally", "المساحة: لك شخصيًا"), team: bi("Workspace for: a team", "المساحة: لفريق"), organization: bi("Workspace for: an organization", "المساحة: لجهة") }[id.workspaceType];
+    fact("workspace_type", wt, "provided");
+  }
+  if (id.profession) {
+    const pl = PROFESSION_BY_KEY.get(id.profession)!.label;
+    const own = id.profession === "other" && id.professionOther ? id.professionOther : "";
+    fact("profession", bi(`Your role: ${own || pl.en}`, `دورك: ${own || pl.ar}`), "provided");
+  }
+  if (a.business.otherChallenges) fact("custom_needs", bi(`You also mentioned: ${a.business.otherChallenges}`, `ذكرتم أيضًا: ${a.business.otherChallenges}`), "provided");
   if (a.work.helpAreas.length) fact("help", bi(`You want help with: ${a.work.helpAreas.map((k) => lbl(HELP_AREAS, k).en).join(", ")}`, `تريدون المساعدة في: ${a.work.helpAreas.map((k) => lbl(HELP_AREAS, k).ar).join("، ")}`), "provided", a.work.helpAreas.map((k) => basis("help", k)));
   if (id.website) fact("website", bi(`Website: ${id.website} (recorded, not visited)`, `الموقع: ${id.website} (مسجّل ولم تتم زيارته)`), "provided");
 
@@ -221,6 +231,20 @@ export function generateBlueprint(a: Answers): WorkforceBlueprint {
         ? bi(`You told us you need ${lbl(FUNCTIONS, fn).en} but don't have it; this department fills that gap.`, `ذكرتم أنكم تحتاجون ${lbl(FUNCTIONS, fn).ar} وليست لديكم؛ هذا القسم يسد هذه الفجوة.`)
         : bi(`Your ${lbl(FUNCTIONS, fn).en} team has work that agents can prepare (see each agent).`, `لدى فريق ${lbl(FUNCTIONS, fn).ar} أعمال يمكن للوكلاء تجهيزها (انظر كل وكيل).`),
       basis: [basis("function", fn, STATUS_TEXT[st])], origin: "provided" });
+  }
+
+  // QA-24: needs no capability covers yet go to a controlled review: shown in the proposal, never mapped to an
+  // invented capability or agent. The customer can add agents for them during review or later.
+  if (a.business.otherChallenges) {
+    openQuestions.push({ key: "custom_requirements", origin: "provided",
+      text: bi(`Not yet covered by a ready-made capability, so no agent was added for it: "${a.business.otherChallenges}". You can add an agent for it during review, or ask us to cover it.`,
+        `غير مشمول بقدرة جاهزة بعد، لذلك لم يُضف وكيل له: "${a.business.otherChallenges}". يمكنك إضافة وكيل له أثناء المراجعة أو طلب تغطيته.`) });
+  }
+
+  // An individual's workspace has no departments: agents sit with the orchestrator (owner directive §9).
+  if (a.identity.workspaceType === "individual") {
+    for (const ag of agents) ag.departmentKey = "executive";
+    departments.length = 0;
   }
 
   // Integrations from the systems the customer actually named.

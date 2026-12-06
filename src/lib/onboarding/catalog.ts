@@ -169,7 +169,7 @@ export const ROLES: RoleDef[] = [
     persona: { nameEn: "Noura", nameAr: "نورة" }, title: b("HR Coordinator", "منسّقة الموارد البشرية"),
     summary: b("Drafts job descriptions, onboarding documents and HR policies.", "تصوغ الأوصاف الوظيفية ووثائق الانضمام وسياسات الموارد البشرية."),
     duties: [b("Job descriptions and interview guides", "الأوصاف الوظيفية وأدلة المقابلات"), b("Onboarding checklists", "قوائم انضمام الموظفين الجدد"), b("HR policy drafts", "مسودات سياسات الموارد البشرية")],
-    triggers: ["objective:hire_faster", "followup:candidates"],
+    triggers: ["objective:hire_faster", "followup:candidates", "followup:employees"],
     tools: ["knowledge_search", "memory_search", "create_document", "create_work_item"], skills: ["business_writing", "task_coordination"],
     risk: 2, tier: "standard", rank: 1,
   },

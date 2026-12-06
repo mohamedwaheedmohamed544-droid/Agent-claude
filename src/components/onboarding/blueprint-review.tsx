@@ -14,6 +14,12 @@ export interface Impact {
   reconfigure: Array<{ key: string; slug: string; name: string }>;
   create: Array<{ key: string; name: string }>;
   deactivate: Array<{ slug: string; name: string }>;
+  /** UP-4: agents a person customized; never reconfigured or deactivated by a new proposal. */
+  keepCustomized?: Array<{ slug: string; name: string }>;
+  /** QA-23: unused system departments that approval will remove (shown, then re-verified). */
+  removeDepartments?: Array<{ key: string; name: string }>;
+  /** QA-21: binds the approval to exactly this change set and configuration revision. */
+  impactHash: string;
   newDepartments: string[];
 }
 
@@ -159,7 +165,7 @@ export function BlueprintReview({ record, profile, impact, canManage, onChanged,
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ blueprint: BlueprintRecord }>(`/api/onboarding/blueprints/${record.id}/approve`, { body: { hash: record.hash } });
+      const r = await api<{ blueprint: BlueprintRecord }>(`/api/onboarding/blueprints/${record.id}/approve`, { body: { hash: record.hash, impactHash: impact?.impactHash } });
       setConfirm(false);
       onApproved(r.blueprint);
     } catch (err) {
@@ -365,7 +371,7 @@ export function BlueprintReview({ record, profile, impact, canManage, onChanged,
         {impact && (
           <dl className="grid gap-3 text-[13px] sm:grid-cols-2">
             {([["onb.bp.willCreate", impact.create.map((x) => x.name)], ["onb.bp.willReconfigure", impact.reconfigure.map((x) => x.name)],
-              ["onb.bp.willDeactivate", impact.deactivate.map((x) => x.name)], ["onb.bp.willDepartments", impact.newDepartments.map((k) => bi(bp.departments.find((d) => d.key === k)?.name) || k)]] as const).map(([k, list]) => (
+              ["onb.bp.willDeactivate", impact.deactivate.map((x) => x.name)], ["onb.bp.willKeep", (impact.keepCustomized ?? []).map((x) => x.name)], ["onb.bp.willRemoveDepts", (impact.removeDepartments ?? []).map((x) => x.name)], ["onb.bp.willDepartments", impact.newDepartments.map((k) => bi(bp.departments.find((d) => d.key === k)?.name) || k)]] as const).map(([k, list]) => (
               <div key={k} className="rounded-xl border border-border p-3" data-impact={k}>
                 <dt className="font-medium text-fg">{t(k)} ({list.length})</dt>
                 <dd className="mt-1 text-fg-2" dir="auto">{list.length ? list.join("، ") : t("onb.bp.nothing")}</dd>

@@ -19,6 +19,8 @@ interface TemplateStep {
 }
 export interface WorkflowTemplate {
   key: string; name: Bi; description: Bi;
+  /** Capabilities it serves (registry keys). Used only to ORDER the library for a workspace, never to hide. */
+  capabilities: readonly string[];
   inputs: WorkflowDefinition["inputs"];
   steps: TemplateStep[];
 }
@@ -26,7 +28,7 @@ const b = (en: string, ar: string): Bi => ({ en, ar });
 
 export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
   {
-    key: "tender_response", name: b("Tender response", "الرد على مناقصة"),
+    key: "tender_response", capabilities: ["proposals"], name: b("Tender response", "الرد على مناقصة"),
     description: b("Analyse a tender, research the client, draft the proposal, quality-check it, then a person approves it.", "تحليل المناقصة، والبحث عن الجهة، وصياغة العرض، ومراجعة جودته، ثم اعتماد شخص له."),
     inputs: [{ key: "tender", label: "Tender name or file", required: true }, { key: "client", label: "Client / entity", required: true }],
     steps: [
@@ -38,7 +40,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     ],
   },
   {
-    key: "weekly_kpi", name: b("Weekly KPI report", "تقرير مؤشرات الأداء الأسبوعي"),
+    key: "weekly_kpi", capabilities: ["reports", "finance"], name: b("Weekly KPI report", "تقرير مؤشرات الأداء الأسبوعي"),
     description: b("Compute KPIs from your latest spreadsheet, write a management summary, and a person approves it.", "حساب المؤشرات من أحدث جدول، وكتابة ملخص للإدارة، واعتماد شخص له."),
     inputs: [{ key: "period", label: "Period (e.g. week 48)", required: true }],
     steps: [
@@ -48,7 +50,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     ],
   },
   {
-    key: "lead_pipeline", name: b("Lead pipeline", "قائمة العملاء المحتملين"),
+    key: "lead_pipeline", capabilities: ["sales"], name: b("Lead pipeline", "قائمة العملاء المحتملين"),
     description: b("Find and qualify prospects, prepare a CRM-ready list and outreach drafts; a person approves before any contact.", "البحث عن العملاء وتأهيلهم، وإعداد قائمة جاهزة ومسودات تواصل؛ ويعتمدها شخص قبل أي تواصل."),
     inputs: [{ key: "segment", label: "Target segment", required: true }, { key: "city", label: "City", required: false }],
     steps: [
@@ -59,7 +61,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     ],
   },
   {
-    key: "content_calendar", name: b("Monthly content plan", "خطة المحتوى الشهرية"),
+    key: "content_calendar", capabilities: ["marketing"], name: b("Monthly content plan", "خطة المحتوى الشهرية"),
     description: b("Research the market angle, draft a month of posts, and a person approves before anything is published.", "دراسة زاوية السوق، وصياغة منشورات الشهر، واعتماد شخص لها قبل أي نشر."),
     inputs: [{ key: "month", label: "Month", required: true }, { key: "theme", label: "Theme or campaign", required: false }],
     steps: [

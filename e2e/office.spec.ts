@@ -36,6 +36,7 @@ test.describe("Nexus Office acceptance (real backend → live 3D scene)", () => 
     await page.addInitScript(() => { try { localStorage.setItem("nexus-office-quality", "low"); } catch { /* ignore */ } });
     const email = `office-${randomUUID().slice(0, 8)}@example.com`;
     const r = await page.request.post("/api/auth/signup", { data: { name: "Office Owner", email, password: PASSWORD } });
+    await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     expect(r.status()).toBe(200);
     await page.goto("/office");
     await until(page, (s) => Object.keys(s.characters).length === 8, 60_000, "8 characters");

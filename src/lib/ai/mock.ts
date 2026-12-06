@@ -82,6 +82,42 @@ function planFor(objective: string) {
   return { mode: "single", title: objective.slice(0, 60), reply: null, steps: [step("s1", agent, `Handle: ${objective.slice(0, 40)}`, objective)] };
 }
 
+/**
+ * The mock planner's templates name the starter agents, but a workspace's roster is whatever its owner approved
+ * (WF-1). Like a real model bound by the plan schema, the mock may only use the roster's slugs: each starter slug is
+ * mapped to the roster agent whose description best matches that kind of work, else the first specialist. A meeting
+ * that cannot get two meeting-capable participants becomes an ordinary step.
+ */
+const KIND_HINTS: Record<string, RegExp> = {
+  research: /research|analyst|competitor|market|intelligence/i, writing: /writ|content|draft|copy|document/i,
+  documents: /document|proposal|tender|rfp|contract|review|quality/i, analytics: /analy|data|kpi|report|financ/i,
+  operations: /operation|coordinat|assistant|schedul|project|admin/i, marketing: /market|brand|campaign|content|position/i,
+  business_development: /business development|lead|prospect|sales|client/i,
+};
+function fitPlanToRoster(plan: ReturnType<typeof planFor>, req: ChatRequest) {
+  const schema = req.jsonSchema?.schema as { properties?: { steps?: { items?: { properties?: { agent?: { enum?: string[] } } } } } } | undefined;
+  const slugs = (schema?.properties?.steps?.items?.properties?.agent?.enum ?? []).filter((s) => s !== "none");
+  if (!slugs.length || !plan.steps.length) return plan;
+  const lines = new Map(slugs.map((s) => [s, (req.system ?? "").split("\n").find((l) => l.startsWith(`- ${s} — `)) ?? ""]));
+  const meetingCapable = slugs.filter((s) => !/does not join meetings/.test(lines.get(s) ?? ""));
+  const pick = (wanted: string) => {
+    if (slugs.includes(wanted)) return wanted;
+    const hint = KIND_HINTS[wanted];
+    return (hint && slugs.find((s) => hint.test(lines.get(s) ?? ""))) || slugs[0];
+  };
+  return {
+    ...plan,
+    steps: plan.steps.map((st) => {
+      if (st.kind === "meeting") {
+        const people = [...new Set(st.participants.map(pick))].filter((s) => meetingCapable.includes(s));
+        if (people.length < 2) return { ...st, kind: "agent", agent: pick(st.agent), participants: [] };
+        return { ...st, agent: people[0], participants: people };
+      }
+      return { ...st, agent: pick(st.agent) };
+    }),
+  };
+}
+
 export function mockChat(req: ChatRequest): { content: string | null; toolCalls: ToolCall[]; promptTokens: number; completionTokens: number } {
   const allText = [req.system, ...req.messages.map((m) => textOf(m.content))].join("\n");
   const promptTokens = estimateTokens(allText);
@@ -93,7 +129,7 @@ export function mockChat(req: ChatRequest): { content: string | null; toolCalls:
 
   if (req.jsonSchema?.name === "task_plan") {
     const m = userText.match(/<user_request>([\s\S]*?)<\/user_request>/);
-    return done(JSON.stringify(planFor((m?.[1] ?? userText).trim())));
+    return done(JSON.stringify(fitPlanToRoster(planFor((m?.[1] ?? userText).trim()), req)));
   }
   if (req.jsonSchema?.name === "skill_output") {
     // Test hooks: "[invalid-once]" breaks the contract on the first attempt only; "[invalid-always]" on every attempt.

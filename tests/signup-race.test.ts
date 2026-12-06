@@ -3,22 +3,15 @@
  * sign-in), and 10 simultaneous sign-ups with the same email produce one account and clean conflicts.
  * Runs in a separate process against a dedicated, freshly migrated database.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { Client } from "pg";
+import { resetAndMigrate, SIGNUP_RACE_TEST_DATABASES } from "./db-reset-guard";
 
-const ADMIN_URL = (process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_test").replace(/\/[^/]+$/, "/postgres");
-const DB = "nexus_signup_race_test";
-const URL_ = ADMIN_URL.replace(/\/postgres$/, `/${DB}`);
+// A separate disposable database (provisioned by scripts/test-db/provision-local.sh), reset through the guard.
+const DB = SIGNUP_RACE_TEST_DATABASES[0];
+const URL_ = (process.env.TEST_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_test").replace(/\/[^/?#]+$/, `/${DB}`);
 
-async function admin(sql: string) { const c = new Client({ connectionString: ADMIN_URL }); await c.connect(); await c.query(sql); await c.end(); }
-
-beforeAll(async () => {
-  await admin(`DROP DATABASE IF EXISTS ${DB}`);
-  await admin(`CREATE DATABASE ${DB}`);
-  execFileSync("npx", ["tsx", "scripts/migrate.ts"], { env: { ...process.env, DATABASE_URL: URL_ }, stdio: "pipe" });
-}, 120_000);
-afterAll(async () => { await admin(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`); });
+beforeAll(async () => { await resetAndMigrate(URL_, SIGNUP_RACE_TEST_DATABASES); }, 120_000);
 
 describe("Concurrent sign-ups", () => {
   it("never grant platform access (the admin panel has its own sign-in); duplicate emails conflict cleanly", () => {

@@ -11,6 +11,7 @@ async function signupViaUi(page: Page) {
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("radio", { name: /An organization/ }).click();
   await page.getByLabel("Company name").fill("Mona Co");
   await page.getByRole("radio", { name: "Technology & digital services" }).click();
   await page.getByRole("radio", { name: "1–9 employees" }).click();
@@ -21,6 +22,8 @@ async function signupViaUi(page: Page) {
   await page.getByRole("button", { name: "Create account & propose my team" }).click();
   // New accounts land on their workforce proposal; these tests exercise the rest of the app.
   await page.waitForURL((u) => u.pathname === "/onboarding");
+  // WF-1: these tests exercise the general-purpose team, chosen explicitly instead of approving the proposal.
+  expect((await page.request.post("/api/workforce/starter")).status()).toBe(200);
   await page.goto("/");
   return email;
 }

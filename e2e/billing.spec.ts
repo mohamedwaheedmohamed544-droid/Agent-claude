@@ -66,6 +66,7 @@ test("plans, packages, settings and a customer's subscription and credits", asyn
   // A customer.
   const ctx = await browser.newContext({ baseURL: `http://localhost:${PORT}` });
   const r = await ctx.request.post("/api/auth/signup", { data: { name: `Billing ${suffix}`, email: `bill-${suffix}@example.com`, password: PASSWORD } });
+  await ctx.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status(), await r.text()).toBe(200);
   const workspaceId = (await r.json()).workspaceId as string;
   await ctx.close();
@@ -141,6 +142,7 @@ test("rate cards: review the seeded draft, publish it, and price a call in the c
   // A customer uses AI: the calls are priced as they happen, the preview shows what they would be charged, nobody is charged.
   const ctx = await page.context().browser()!.newContext({ baseURL: `http://localhost:${PORT}` });
   const r = await ctx.request.post("/api/auth/signup", { data: { name: `Preview ${suffix}`, email: `prev-${suffix}@example.com`, password: PASSWORD } });
+  await ctx.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   const ws = (await r.json()).workspaceId as string;
   expect((await ctx.request.post("/api/chat", { headers: { origin: `http://localhost:${PORT}` }, data: { message: "Summarize our sales pipeline" } })).status()).toBeLessThan(300);
   await ctx.close();

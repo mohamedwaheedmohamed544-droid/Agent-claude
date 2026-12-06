@@ -28,5 +28,11 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     const e = (data as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
     throw new ApiError(res.status, e?.code ?? "http_error", e?.message ?? `Request failed (${res.status})`, e?.details);
   }
+  const method = (init.method ?? (init.body !== undefined ? "POST" : "GET")).toUpperCase();
+  if (method !== "GET" && WORKFORCE_PATHS.test(path) && typeof window !== "undefined") window.dispatchEvent(new Event(WORKFORCE_CHANGED));
   return data as T;
 }
+
+/** Fired after any successful change that can alter a workspace's active agents or the current workspace. */
+export const WORKFORCE_CHANGED = "nexus:workforce-changed";
+const WORKFORCE_PATHS = /^\/api\/(agents|onboarding|workspaces|organizations|agent-templates)(\/|\?|$)/;

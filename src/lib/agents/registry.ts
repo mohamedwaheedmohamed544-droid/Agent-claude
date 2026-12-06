@@ -1,4 +1,7 @@
 import { integrationAllowed } from "../tools/policy";
+import { ROLES, ROLE_BY_KEY } from "../onboarding/catalog";
+import { withWorkforceLock } from "./workforce-lock";
+import { CAPABILITY_BY_KEY } from "../capabilities/registry";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { query, queryOne, transaction, type Queryable } from "../db";
@@ -76,6 +79,10 @@ export const AgentConfigSchema = z.object({
     visible: z.boolean(),
   }),
   skills: z.array(z.object({ key: z.string().max(80), mandatory: z.boolean() })).max(40),
+  workforce: z.object({
+    role: z.string().max(60).refine((r) => ROLE_BY_KEY.has(r), "Unknown workforce role").nullable(),
+    capabilities: z.array(z.string().max(40).refine((k) => CAPABILITY_BY_KEY.has(k), "Unknown capability")).max(20).default([]),
+  }).optional(),
 });
 
 /** Deep-merges a partial update into a full configuration (arrays replace). */
@@ -146,6 +153,13 @@ export async function ensureWorkspaceSeeded(workspaceId: string): Promise<void> 
   return p;
 }
 
+/**
+ * WF-1 (decision D-P1): a new workspace starts with the orchestrator, the Executive department and the office zones
+ * only. Specialist agents and departments come from an approved workforce proposal, from the admin, or from the
+ * explicit, audited "general-purpose starter team" choice (applyStarterWorkforce) — never automatically.
+ * Workspaces seeded before WF-1 are never touched (agents_seeded_at is already set). A legacy workspace that has
+ * agent rows from before database-driven agents keeps them: they are upgraded in place, never removed.
+ */
 async function seedWorkspace(workspaceId: string): Promise<void> {
   const done = await queryOne<{ agents_seeded_at: string | null }>("SELECT agents_seeded_at FROM workspaces WHERE id=$1", [workspaceId]);
   if (done?.agents_seeded_at) { seeded.add(workspaceId); return; }
@@ -154,7 +168,11 @@ async function seedWorkspace(workspaceId: string): Promise<void> {
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`seed:${workspaceId}`]);
     const ws = await queryOne<{ agents_seeded_at: string | null }>("SELECT agents_seeded_at FROM workspaces WHERE id=$1", [workspaceId], c);
     if (!ws || ws.agents_seeded_at) return;
+    const legacy = new Set((await query<{ slug: string }>("SELECT slug FROM agents WHERE workspace_id=$1", [workspaceId], c)).map((r) => r.slug));
+    const starters = starterWorkforce().filter((a) => a.isOrchestrator || legacy.has(a.slug));
+    const neededDepts = new Set(["executive", ...starters.map((a) => a.config.office.departmentKey)]);
     for (const [i, d] of SEED_DEPARTMENTS.entries()) {
+      if (!neededDepts.has(d.key)) continue;
       await query(
         `INSERT INTO departments(workspace_id, key, name, name_ar, color, kind, sort) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
         [workspaceId, d.key, d.name, d.nameAr, d.color, d.kind, i], c,
@@ -165,23 +183,59 @@ async function seedWorkspace(workspaceId: string): Promise<void> {
          ($1,'meeting_room','meeting_room','Main meeting room','قاعة الاجتماعات الرئيسية',0,9), ($1,'lounge','lounge','Lounge','الاستراحة',0,6)
        ON CONFLICT DO NOTHING`, [workspaceId], c,
     );
-    for (const a of starterWorkforce()) {
-      const existing = await queryOne<{ id: string }>("SELECT id FROM agents WHERE workspace_id=$1 AND slug=$2", [workspaceId, a.slug], c);
-      let config = a.config;
-      if (existing) {
-        // Preserve a previous workspace customisation of the prompt/tools.
-        const v = await queryOne<{ system_prompt: string; allowed_tools: string[]; model_tier: "fast" | "standard" | "advanced"; model_override: string | null; active: boolean }>(
-          `SELECT v.system_prompt, v.allowed_tools, v.model_tier, v.model_override, a.active FROM agents a JOIN agent_versions v ON v.id=a.current_version_id WHERE a.id=$1`, [existing.id], c,
-        );
-        if (v) config = mergeConfig(config, { tools: v.allowed_tools, responsibilities: { ...config.responsibilities, instructions: v.system_prompt }, ai: { ...config.ai, tier: v.model_tier, model: v.model_override } });
-        await writeAgent(c, workspaceId, null, { slug: a.slug, config, isOrchestrator: a.isOrchestrator, lifecycle: v && !v.active ? "inactive" : "active", existingId: existing.id, note: "Upgraded to database-driven configuration" });
-      } else {
-        await writeAgent(c, workspaceId, null, { slug: a.slug, config, isOrchestrator: a.isOrchestrator, lifecycle: "active", note: "Starter workforce" });
-      }
-    }
+    for (const a of starters) await writeStarter(c, workspaceId, a);
     await query("UPDATE workspaces SET agents_seeded_at=now() WHERE id=$1", [workspaceId], c);
   });
   seeded.add(workspaceId);
+}
+
+type StarterAgent = ReturnType<typeof starterWorkforce>[number];
+async function writeStarter(c: PoolClient, workspaceId: string, a: StarterAgent): Promise<void> {
+  const existing = await queryOne<{ id: string }>("SELECT id FROM agents WHERE workspace_id=$1 AND slug=$2", [workspaceId, a.slug], c);
+  let config = a.config;
+  if (existing) {
+    // Preserve a previous workspace customisation of the prompt/tools.
+    const v = await queryOne<{ system_prompt: string; allowed_tools: string[]; model_tier: "fast" | "standard" | "advanced"; model_override: string | null; active: boolean }>(
+      `SELECT v.system_prompt, v.allowed_tools, v.model_tier, v.model_override, a.active FROM agents a JOIN agent_versions v ON v.id=a.current_version_id WHERE a.id=$1`, [existing.id], c,
+    );
+    if (v) config = mergeConfig(config, { tools: v.allowed_tools, responsibilities: { ...config.responsibilities, instructions: v.system_prompt }, ai: { ...config.ai, tier: v.model_tier, model: v.model_override } });
+    await writeAgent(c, workspaceId, null, { slug: a.slug, config, isOrchestrator: a.isOrchestrator, lifecycle: v && !v.active ? "inactive" : "active", existingId: existing.id, note: "Upgraded to database-driven configuration", source: "seed" });
+  } else {
+    await writeAgent(c, workspaceId, null, { slug: a.slug, config, isOrchestrator: a.isOrchestrator, lifecycle: "active", note: "Starter workforce", source: "seed" });
+  }
+}
+
+/**
+ * The explicit, audited "general-purpose starter team" choice (WF-1). Adds the starter departments and specialist
+ * agents a workspace does not already have. Never changes, reactivates or replaces an existing agent or department
+ * (a slug that exists, even archived or deleted, is skipped), so manual customisations are preserved. Idempotent.
+ */
+async function applyStarterWorkforceUnlocked(workspaceId: string, userId: string | null, opts: { ip?: string } = {}): Promise<{ added: string[]; skipped: string[] }> {
+  await ensureWorkspaceSeeded(workspaceId);
+  const added: string[] = [];
+  const skipped: string[] = [];
+  await transaction(async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`seed:${workspaceId}`]);
+    for (const [i, d] of SEED_DEPARTMENTS.entries()) {
+      await query(
+        `INSERT INTO departments(workspace_id, key, name, name_ar, color, kind, sort) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+        [workspaceId, d.key, d.name, d.nameAr, d.color, d.kind, i], c,
+      );
+    }
+    for (const a of starterWorkforce()) {
+      if (a.isOrchestrator) continue;
+      if (await queryOne("SELECT 1 FROM agents WHERE workspace_id=$1 AND slug=$2", [workspaceId, a.slug], c)) { skipped.push(a.slug); continue; }
+      // Record which catalogue role the starter agent fills, so capability resolution uses declared metadata.
+      const role = ROLES.find((r) => r.reuse === a.slug)?.key ?? null;
+      const config = { ...a.config, workforce: { role, capabilities: [] } };
+      await writeAgent(c, workspaceId, userId, { slug: a.slug, config, isOrchestrator: false, lifecycle: "active", note: "General-purpose starter team (chosen by the customer)", source: "starter" });
+      added.push(a.slug);
+    }
+  });
+  await audit({ workspaceId, userId, actorType: userId ? "user" : "system", action: "workforce.starter_applied", targetType: "workspace", targetId: workspaceId, metadata: { added, skipped }, ip: opts.ip });
+  // A person's choice shows up live in the office; system-initiated fixtures stay silent like the old seeding.
+  if (userId) for (const slug of added) await emitWorkforce(workspaceId, slug, "agent_created", slug);
+  return { added, skipped };
 }
 
 // ───────────────────────── Low-level write ─────────────────────────
@@ -218,7 +272,12 @@ async function releaseWorkstation(c: Queryable, agentId: string) {
   await query("UPDATE office_workstations SET agent_id=NULL WHERE agent_id=$1", [agentId], c);
 }
 
-interface WriteOpts { slug: string; config: AgentDefinitionInput; isOrchestrator?: boolean; lifecycle: AgentLifecycle; existingId?: string; note?: string | null; templateKey?: string | null }
+/**
+ * Who produced an agent version (QA-22): written by the server only. AgentConfigSchema does not accept
+ * `provenance`, so client input can never set or forge it; every write sets it explicitly.
+ */
+export type VersionSource = "user" | "blueprint" | "seed" | "starter";
+interface WriteOpts { slug: string; config: AgentDefinitionInput; isOrchestrator?: boolean; lifecycle: AgentLifecycle; existingId?: string; note?: string | null; templateKey?: string | null; source?: VersionSource }
 
 async function writeAgent(c: PoolClient, workspaceId: string, userId: string | null, o: WriteOpts): Promise<string> {
   const cfg = o.config;
@@ -243,7 +302,7 @@ async function writeAgent(c: PoolClient, workspaceId: string, userId: string | n
     );
   }
   const wsId = o.lifecycle === "archived" ? null : await allocateWorkstation(c, workspaceId, agentId, deptId);
-  const stored: AgentDefinitionInput = { ...cfg, office: { ...cfg.office, workstationId: wsId } };
+  const stored = { ...cfg, office: { ...cfg.office, workstationId: wsId }, provenance: { source: o.source ?? "user" } } as AgentDefinitionInput;
   await query("UPDATE agents SET office=$2 WHERE id=$1", [agentId, stored.office], c);
   const next = await queryOne<{ n: number }>("SELECT COALESCE(MAX(version),0)+1 AS n FROM agent_versions WHERE agent_id=$1", [agentId], c);
   const v = await queryOne<{ id: string }>(
@@ -409,17 +468,17 @@ async function emitWorkforce(workspaceId: string, slug: string, type: "agent_cre
   await refreshPresence(workspaceId).catch(() => {});
 }
 
-export async function createAgent(workspaceId: string, userId: string, raw: unknown, opts: { lifecycle?: "draft" | "active"; templateKey?: string | null; ip?: string } = {}): Promise<AgentRecord> {
+async function createAgentUnlocked(workspaceId: string, userId: string, raw: unknown, opts: { lifecycle?: "draft" | "active"; templateKey?: string | null; ip?: string; source?: VersionSource } = {}): Promise<AgentRecord> {
   const { config, validation } = await validateAgentConfig(workspaceId, raw, null);
   throwIfInvalid(validation);
   const slug = await uniqueSlug(workspaceId, config!.nameEn);
-  await transaction((c) => writeAgent(c, workspaceId, userId, { slug, config: config!, lifecycle: opts.lifecycle ?? "active", note: "Created", templateKey: opts.templateKey }));
+  await transaction((c) => writeAgent(c, workspaceId, userId, { slug, config: config!, lifecycle: opts.lifecycle ?? "active", note: "Created", source: opts.source ?? "user", templateKey: opts.templateKey }));
   await audit({ workspaceId, userId, actorType: "user", action: "agent.created", targetType: "agent", targetId: slug, metadata: { lifecycle: opts.lifecycle ?? "active", template: opts.templateKey ?? null }, ip: opts.ip });
   await emitWorkforce(workspaceId, slug, "agent_created", config!.nameAr);
   return (await getAgentRecord(workspaceId, slug))!;
 }
 
-export async function updateAgent(workspaceId: string, userId: string, slug: string, patch: Partial<AgentDefinitionInput>, note?: string | null, ip?: string): Promise<AgentRecord> {
+async function updateAgentUnlocked(workspaceId: string, userId: string, slug: string, patch: Partial<AgentDefinitionInput>, note?: string | null, ip?: string, source: VersionSource = "user"): Promise<AgentRecord> {
   const current = await getAgentRecord(workspaceId, slug);
   if (!current) throw notFound("Agent not found");
   const base: AgentDefinitionInput = stripRecord(current);
@@ -427,7 +486,7 @@ export async function updateAgent(workspaceId: string, userId: string, slug: str
   const { config, validation } = await validateAgentConfig(workspaceId, merged, slug);
   throwIfInvalid(validation);
   const moved = config!.office.departmentKey !== current.office.departmentKey;
-  await transaction((c) => writeAgent(c, workspaceId, userId, { slug, config: config!, isOrchestrator: current.isOrchestrator, lifecycle: current.lifecycle, existingId: current.id, note: note ?? "Updated" }));
+  await transaction((c) => writeAgent(c, workspaceId, userId, { slug, config: config!, isOrchestrator: current.isOrchestrator, lifecycle: current.lifecycle, existingId: current.id, note: note ?? "Updated", source }));
   invalidateRuntime(workspaceId, slug);
   await audit({ workspaceId, userId, actorType: "user", action: "agent.updated", targetType: "agent", targetId: slug, metadata: { fields: Object.keys(patch ?? {}), note: note ?? null }, ip });
   await emitWorkforce(workspaceId, slug, moved ? "agent_moved" : "agent_updated", config!.nameAr);
@@ -448,7 +507,7 @@ export async function activeTasksFor(workspaceId: string, slug: string) {
   );
 }
 
-export async function setLifecycle(
+async function setLifecycleUnlocked(
   workspaceId: string, userId: string, slug: string, action: "activate" | "deactivate" | "archive" | "restore", opts: { force?: boolean; ip?: string } = {},
 ): Promise<{ agent: AgentRecord; affectedTasks: Array<{ id: string; title: string; status: string }> }> {
   const a = await getAgentRecord(workspaceId, slug);
@@ -492,7 +551,7 @@ export async function setLifecycle(
 }
 
 /** Soft delete: the row stays as a tombstone so task/message history and the slug remain valid. */
-export async function deleteAgent(workspaceId: string, userId: string, slug: string, confirm: string, ip?: string): Promise<void> {
+async function deleteAgentUnlocked(workspaceId: string, userId: string, slug: string, confirm: string, ip?: string): Promise<void> {
   const a = await getAgentRecord(workspaceId, slug);
   if (!a) throw notFound("Agent not found");
   if (a.isOrchestrator) throw forbidden("The main orchestrator cannot be deleted");
@@ -511,7 +570,7 @@ export async function deleteAgent(workspaceId: string, userId: string, slug: str
   await emitWorkforce(workspaceId, slug, "agent_deleted", a.nameAr);
 }
 
-export async function duplicateAgent(workspaceId: string, userId: string, slug: string, names: { nameAr?: string; nameEn?: string } = {}, ip?: string): Promise<AgentRecord> {
+async function duplicateAgentUnlocked(workspaceId: string, userId: string, slug: string, names: { nameAr?: string; nameEn?: string } = {}, ip?: string): Promise<AgentRecord> {
   const a = await getAgentRecord(workspaceId, slug);
   if (!a) throw notFound("Agent not found");
   const cfg = stripRecord(a);
@@ -629,7 +688,7 @@ async function checkDeptRefs(workspaceId: string, d: { managerSlug?: string | nu
   if (d.meetingRoomKey && !(await queryOne("SELECT 1 FROM office_zones WHERE workspace_id=$1 AND key=$2 AND kind='meeting_room'", [workspaceId, d.meetingRoomKey]))) throw badRequest("Unknown meeting room");
 }
 
-export async function createDepartment(workspaceId: string, userId: string, raw: unknown): Promise<DepartmentRecord> {
+async function createDepartmentUnlocked(workspaceId: string, userId: string, raw: unknown): Promise<DepartmentRecord> {
   await ensureWorkspaceSeeded(workspaceId);
   const d = DepartmentSchema.parse(raw);
   await checkDeptRefs(workspaceId, d);
@@ -645,7 +704,7 @@ export async function createDepartment(workspaceId: string, userId: string, raw:
   return (await listDepartments(workspaceId)).find((x) => x.key === key)!;
 }
 
-export async function updateDepartment(workspaceId: string, userId: string, key: string, raw: unknown): Promise<DepartmentRecord> {
+async function updateDepartmentUnlocked(workspaceId: string, userId: string, key: string, raw: unknown, opts: { source?: "user" | "blueprint" } = {}): Promise<DepartmentRecord> {
   const d = DepartmentSchema.partial().parse(raw);
   await checkDeptRefs(workspaceId, d);
   const r = await queryOne(
@@ -655,12 +714,12 @@ export async function updateDepartment(workspaceId: string, userId: string, key:
     [workspaceId, key, d.name ?? null, d.nameAr ?? null, d.color ?? null, d.managerSlug ?? null, d.meetingRoomKey ?? null, d.managerSlug !== undefined, d.meetingRoomKey !== undefined, d.sort ?? null],
   );
   if (!r) throw notFound("Department not found");
-  await audit({ workspaceId, userId, actorType: "user", action: "department.updated", targetType: "department", targetId: key, metadata: { fields: Object.keys(d) } });
+  await audit({ workspaceId, userId, actorType: "user", action: "department.updated", targetType: "department", targetId: key, metadata: { fields: Object.keys(d), source: opts.source ?? "user" } });
   await emitEvent({ workspaceId, agent: "orchestrator", type: "office_layout_changed", summary: `Department updated: ${key}`, payload: { department: key } });
   return (await listDepartments(workspaceId)).find((x) => x.key === key)!;
 }
 
-export async function deleteDepartment(workspaceId: string, userId: string, key: string): Promise<void> {
+async function deleteDepartmentUnlocked(workspaceId: string, userId: string, key: string): Promise<void> {
   const d = (await listDepartments(workspaceId)).find((x) => x.key === key);
   if (!d) throw notFound("Department not found");
   if (d.kind === "executive") throw forbidden("The executive department cannot be deleted");
@@ -670,3 +729,15 @@ export async function deleteDepartment(workspaceId: string, userId: string, key:
   await audit({ workspaceId, userId, actorType: "user", action: "department.deleted", targetType: "department", targetId: key });
   await emitEvent({ workspaceId, agent: "orchestrator", type: "office_layout_changed", summary: `Department deleted: ${key}`, payload: { department: key } });
 }
+
+// ───────────────────────── Workforce mutations: serialized with approval ─────────────────────────
+// Every exported change to agents and departments runs under the workspace workforce lock (workforce-lock.ts).
+export const applyStarterWorkforce = (...a: Parameters<typeof applyStarterWorkforceUnlocked>): ReturnType<typeof applyStarterWorkforceUnlocked> => withWorkforceLock(a[0], () => applyStarterWorkforceUnlocked(...a));
+export const createAgent = (...a: Parameters<typeof createAgentUnlocked>): ReturnType<typeof createAgentUnlocked> => withWorkforceLock(a[0], () => createAgentUnlocked(...a));
+export const updateAgent = (...a: Parameters<typeof updateAgentUnlocked>): ReturnType<typeof updateAgentUnlocked> => withWorkforceLock(a[0], () => updateAgentUnlocked(...a));
+export const setLifecycle = (...a: Parameters<typeof setLifecycleUnlocked>): ReturnType<typeof setLifecycleUnlocked> => withWorkforceLock(a[0], () => setLifecycleUnlocked(...a));
+export const deleteAgent = (...a: Parameters<typeof deleteAgentUnlocked>): ReturnType<typeof deleteAgentUnlocked> => withWorkforceLock(a[0], () => deleteAgentUnlocked(...a));
+export const duplicateAgent = (...a: Parameters<typeof duplicateAgentUnlocked>): ReturnType<typeof duplicateAgentUnlocked> => withWorkforceLock(a[0], () => duplicateAgentUnlocked(...a));
+export const createDepartment = (...a: Parameters<typeof createDepartmentUnlocked>): ReturnType<typeof createDepartmentUnlocked> => withWorkforceLock(a[0], () => createDepartmentUnlocked(...a));
+export const updateDepartment = (...a: Parameters<typeof updateDepartmentUnlocked>): ReturnType<typeof updateDepartmentUnlocked> => withWorkforceLock(a[0], () => updateDepartmentUnlocked(...a));
+export const deleteDepartment = (...a: Parameters<typeof deleteDepartmentUnlocked>): ReturnType<typeof deleteDepartmentUnlocked> => withWorkforceLock(a[0], () => deleteDepartmentUnlocked(...a));

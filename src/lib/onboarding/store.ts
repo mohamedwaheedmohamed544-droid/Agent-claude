@@ -11,7 +11,9 @@ import { AppError, badRequest, conflict, forbidden, notFound } from "../errors";
 import { audit } from "../audit";
 import { emitEvent, refreshPresence } from "../office/events";
 import { AVATAR_BY_KEY } from "../office/avatars";
-import { BUILTIN_TEMPLATES, defaultConfig } from "../agents/catalog";
+import { BUILTIN_TEMPLATES, SEED_DEPARTMENTS, defaultConfig } from "../agents/catalog";
+import { createHash } from "node:crypto";
+import { withWorkforceLock } from "../agents/workforce-lock";
 import { createAgent, ensureWorkspaceSeeded, getAgentRecord, listAgentRecords, listDepartments, setLifecycle, stripRecord, updateAgent, updateDepartment, validateAgentConfig } from "../agents/registry";
 import type { AgentDefinitionInput } from "../agents/types";
 import { getWorkspaceSettings } from "../settings";
@@ -117,7 +119,9 @@ export async function createProposal(p: { workspaceId: string; userId: string; r
   });
   await query("UPDATE workspaces SET onboarding_status='proposed' WHERE id=$1 AND onboarding_status <> 'active'", [p.workspaceId]);
   await audit({ workspaceId: p.workspaceId, userId: p.userId, actorType: "user", action: "blueprint.proposed", targetType: "blueprint", targetId: row!.id,
-    metadata: { version: row!.version, agents: bp.agents.length, departments: bp.departments.length, revision: Boolean(p.revisionNote) }, ip: p.ip });
+    metadata: { version: row!.version, agents: bp.agents.length, departments: bp.departments.length, revision: Boolean(p.revisionNote),
+      // QA-24: flags (never copies) a custom requirement awaiting review, so the team can follow up.
+      customRequirementForReview: Boolean(v.answers.business.otherChallenges) }, ip: p.ip });
   return toRecord(row!);
 }
 
@@ -168,8 +172,26 @@ export async function rejectBlueprint(p: { workspaceId: string; userId: string; 
  * Approves the exact proposal the customer reviewed (bound by hash) and generates the workforce.
  * Safe to retry: a failed generation can be approved again and continues where it stopped.
  */
-export async function approveAndGenerate(p: { workspaceId: string; userId: string; role: Role; id: string; hash: string; ip?: string }): Promise<BlueprintRecord> {
+/**
+ * Approval runs entirely under the workspace workforce lock (workforce-lock.ts): re-validating the reviewed change set,
+ * claiming the proposal and applying it are serialized with every customer edit to agents and departments.
+ */
+export async function approveAndGenerate(p: { workspaceId: string; userId: string; role: Role; id: string; hash: string; impactHash?: string; ip?: string }): Promise<BlueprintRecord> {
+  return withWorkforceLock(p.workspaceId, () => approveAndGenerateLocked(p));
+}
+
+async function approveAndGenerateLocked(p: { workspaceId: string; userId: string; role: Role; id: string; hash: string; impactHash?: string; ip?: string }): Promise<BlueprintRecord> {
   requireManager(p.role);
+  let approvedRemovals: Array<{ id: string; key: string; name: string }> = [];
+  if (p.impactHash !== undefined) {
+    // QA-21: the workforce or its departments changed since the change set was reviewed → review again.
+    const r = await getProposed(p.workspaceId, p.id);
+    if (r.status === "proposed" || r.status === "failed") {
+      const now = await previewImpact(p.workspaceId, r.blueprint);
+      if (now.impactHash !== p.impactHash) throw new AppError(409, "workforce_changed", "Your agents or departments changed since you reviewed this proposal. Please review the changes again.");
+      approvedRemovals = now.removeDepartments;
+    }
+  }
   const claimed = await queryOne<Row>(
     `UPDATE workforce_blueprints SET status='applying', decided_by=$3, decided_at=COALESCE(decided_at, now()), updated_at=now()
       WHERE id=$1 AND workspace_id=$2 AND status IN ('proposed','failed') AND blueprint_hash=$4 RETURNING ${COLS}`,
@@ -186,6 +208,7 @@ export async function approveAndGenerate(p: { workspaceId: string; userId: strin
     departmentsCreated: [], departmentsReused: [], departmentsRemoved: [], agents: [], deactivated: [], integrationsToConnect: [],
     settings: claimed.blueprint.settings, validation: [],
   };
+  if (!report.approvedRemovals?.length) report.approvedRemovals = approvedRemovals; // a retry keeps what was approved
   delete report.error;
   const save = () => query("UPDATE workforce_blueprints SET generation_report=$2, updated_at=now() WHERE id=$1", [p.id, report]);
   try {
@@ -210,13 +233,72 @@ export async function approveAndGenerate(p: { workspaceId: string; userId: strin
 
 const STARTER_SLUGS = new Set(["research", "business_development", "documents", "writing", "analytics", "operations", "marketing"]);
 
+/**
+ * UP-4 / QA-22: an agent is "customized" when any version after its first was not written by the system. The
+ * authoritative signal is the server-written `provenance.source` on each version (never client-settable). Versions
+ * written before provenance existed are treated conservatively as customized (preserved, never overwritten).
+ */
+export async function customizedSlugs(workspaceId: string): Promise<Set<string>> {
+  const rows = await query<{ slug: string }>(
+    `SELECT DISTINCT a.slug FROM agents a JOIN agent_versions v ON v.agent_id = a.id
+      WHERE a.workspace_id=$1 AND a.deleted_at IS NULL AND v.version > 1
+        AND COALESCE(v.config->'provenance'->>'source', 'unknown') NOT IN ('blueprint', 'seed', 'starter')`, [workspaceId]);
+  return new Set(rows.map((r) => r.slug));
+}
+
+/** QA-20: departments a person changed (authoritative: server-written audit entries not tagged as blueprint). */
+export async function customizedDepartments(workspaceId: string): Promise<Set<string>> {
+  const rows = await query<{ key: string }>(
+    `SELECT DISTINCT target_id AS key FROM audit_logs
+      WHERE workspace_id=$1 AND action='department.updated' AND COALESCE(metadata->>'source', 'user') <> 'blueprint'`, [workspaceId]);
+  return new Set(rows.map((r) => r.key));
+}
+
+/**
+ * QA-23: system-created departments the new blueprint does not use and that nothing depends on: no agent rows at all
+ * (including inactive, archived or deleted tombstones) and no occupied desks; never Executive, never customized.
+ * The same predicate is evaluated again, atomically, inside the deleting transaction (removeDepartmentIfStillSafe).
+ */
+const REMOVABLE_SQL = `
+  d.key <> 'executive'
+  AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.department_id = d.id)
+  AND NOT EXISTS (SELECT 1 FROM office_workstations w WHERE w.department_id = d.id AND w.agent_id IS NOT NULL)
+  -- customer-created or customer-changed departments are never removable (uncertain provenance is preserved)
+  AND NOT EXISTS (SELECT 1 FROM audit_logs l WHERE l.workspace_id = d.workspace_id AND l.target_id = d.key
+                    AND ((l.action = 'department.updated' AND COALESCE(l.metadata->>'source', 'user') <> 'blueprint')
+                      OR (l.action = 'department.created' AND COALESCE(l.metadata->>'source', 'user') <> 'blueprint')))
+  -- system-created: a seed department, or one an approved blueprint created
+  AND (d.key = ANY($2::text[]) OR EXISTS (SELECT 1 FROM audit_logs l WHERE l.workspace_id = d.workspace_id AND l.target_id = d.key
+                    AND l.action = 'department.created' AND l.metadata->>'source' = 'blueprint'))`;
+
+async function removableDepartments(workspaceId: string, keepKeys: Set<string>): Promise<Array<{ id: string; key: string; name: string }>> {
+  const rows = await query<{ id: string; key: string; name: string }>(
+    `SELECT d.id, d.key, d.name FROM departments d WHERE d.workspace_id=$1 AND ${REMOVABLE_SQL} ORDER BY d.sort, d.key`,
+    [workspaceId, SEED_DEPARTMENTS.map((d) => d.key)]);
+  return rows.filter((d) => !keepKeys.has(d.key));
+}
+
+/** Deletes the exact reviewed department (same id and key) only if it is still removable; true only if deleted. */
+export async function removeDepartmentIfStillSafe(workspaceId: string, d: { id: string; key: string }): Promise<boolean> {
+  return transaction(async (c) => {
+    const locked = await queryOne<{ id: string }>(
+      `SELECT d.id FROM departments d WHERE d.workspace_id=$1 AND d.id=$3 AND d.key=$4 AND ${REMOVABLE_SQL} FOR UPDATE`,
+      [workspaceId, SEED_DEPARTMENTS.map((x) => x.key), d.id, d.key], c);
+    if (!locked) return false; // identity, provenance or dependencies changed: keep it
+    await query("DELETE FROM office_workstations WHERE department_id=$1 AND agent_id IS NULL", [d.id], c);
+    const del = await c.query("DELETE FROM departments WHERE id=$1 AND workspace_id=$2", [d.id, workspaceId]);
+    return del.rowCount === 1;
+  });
+}
+
 /** Active agents a new blueprint may deactivate: starter agents and agents generated by earlier blueprints. */
 async function replaceableAgents(workspaceId: string, keep: Set<string>): Promise<Array<{ slug: string; name: string }>> {
+  const customized = await customizedSlugs(workspaceId);
   const earlier = new Set((await query<{ slug: string }>(
     `SELECT DISTINCT a->>'slug' AS slug FROM workforce_blueprints b, jsonb_array_elements(COALESCE(b.generation_report->'agents','[]'::jsonb)) a
       WHERE b.workspace_id=$1 AND b.status IN ('applied','superseded')`, [workspaceId])).map((r) => r.slug));
   return (await listAgentRecords(workspaceId, { lifecycle: "active" }))
-    .filter((a) => !a.isOrchestrator && !keep.has(a.slug) && (STARTER_SLUGS.has(a.slug) || earlier.has(a.slug)))
+    .filter((a) => !a.isOrchestrator && !keep.has(a.slug) && !customized.has(a.slug) && (STARTER_SLUGS.has(a.slug) || earlier.has(a.slug)))
     .map((a) => ({ slug: a.slug, name: a.nameAr }));
 }
 
@@ -225,14 +307,36 @@ export async function previewImpact(workspaceId: string, bp: WorkforceBlueprint)
   await ensureWorkspaceSeeded(workspaceId);
   const reuse: Array<{ key: string; slug: string; name: string }> = [];
   const create: Array<{ key: string; name: string }> = [];
+  const customized = await customizedSlugs(workspaceId);
+  const keepCustomized: Array<{ slug: string; name: string }> = [];
   for (const ag of bp.agents) {
     const r = ag.reuse ? await getAgentRecord(workspaceId, ag.reuse) : null;
-    if (r) reuse.push({ key: ag.key, slug: r.slug, name: ag.nameAr });
+    if (r && customized.has(r.slug)) keepCustomized.push({ slug: r.slug, name: r.nameAr });
+    else if (r) reuse.push({ key: ag.key, slug: r.slug, name: ag.nameAr });
     else create.push({ key: ag.key, name: ag.nameAr });
   }
   const deactivate = await replaceableAgents(workspaceId, new Set(reuse.map((r) => r.slug)));
+  // Customized agents a replacement would otherwise have deactivated are kept too, and shown as kept.
+  for (const a of await listAgentRecords(workspaceId, { lifecycle: "active" }))
+    if (!a.isOrchestrator && customized.has(a.slug) && !keepCustomized.some((k) => k.slug === a.slug)) keepCustomized.push({ slug: a.slug, name: a.nameAr });
   const depts = new Set((await listDepartments(workspaceId)).map((d) => d.key));
-  return { reconfigure: reuse, create, deactivate, newDepartments: bp.departments.filter((d) => !depts.has(d.key)).map((d) => d.key) };
+  const removeDepartments = await removableDepartments(workspaceId, new Set(bp.departments.map((d) => d.key)));
+  const change = { reconfigure: reuse, create, deactivate, keepCustomized, removeDepartments, newDepartments: bp.departments.filter((d) => !depts.has(d.key)).map((d) => d.key) };
+  return { ...change, impactHash: await impactHash(workspaceId, bp, change) };
+}
+
+/**
+ * QA-21: the exact reviewed change set AND the configuration revisions it was computed from (every agent's current
+ * version and lifecycle, every department's name and colour, the blueprint hash). Approval must present this hash;
+ * any relevant change in between makes it stale.
+ */
+async function impactHash(workspaceId: string, bp: WorkforceBlueprint, change: unknown): Promise<string> {
+  const agents = await query<{ v: string }>(
+    `SELECT a.slug || ':' || a.lifecycle || ':' || COALESCE(a.current_version_id::text,'') || ':' || (a.deleted_at IS NOT NULL)::text AS v
+       FROM agents a WHERE a.workspace_id=$1 ORDER BY a.slug`, [workspaceId]);
+  const depts = await query<{ v: string }>(
+    `SELECT d.key || ':' || d.name || ':' || d.name_ar || ':' || COALESCE(d.color,'') AS v FROM departments d WHERE d.workspace_id=$1 ORDER BY d.key`, [workspaceId]);
+  return createHash("sha256").update(JSON.stringify({ bp: blueprintHash(bp), change, agents: agents.map((r) => r.v), depts: depts.map((r) => r.v) })).digest("hex");
 }
 
 const ROLE_AVATAR: Record<string, string> = {
@@ -262,6 +366,8 @@ function agentConfig(bp: WorkforceBlueprint, key: string, base: AgentDefinitionI
       canJoinMeetings: true, canInitiateCollaboration: true,
     },
     office: { ...base.office, departmentKey: ag.departmentKey, workstationId: null },
+    // Recorded on the agent itself, so capability resolution never depends on blueprint history.
+    workforce: { role: ag.roleKey, capabilities: [] },
   };
 }
 
@@ -276,12 +382,14 @@ function baseConfigFor(ag: WorkforceBlueprint["agents"][number]): AgentDefinitio
 async function generateWorkforce(workspaceId: string, userId: string, bp: WorkforceBlueprint, report: GenerationReport, save: () => Promise<unknown>, ip?: string) {
   await ensureWorkspaceSeeded(workspaceId);
 
-  // 1. Departments (fixed keys; reuse seeded ones, aligning their names with the approved blueprint).
+  // 1. Departments (fixed keys; reuse existing ones, aligning names only when nobody customized them).
+  const customizedDepts = await customizedDepartments(workspaceId);
   const existing = new Map((await listDepartments(workspaceId)).map((d) => [d.key, d]));
   for (const [i, d] of bp.departments.entries()) {
     if (existing.has(d.key)) {
       const cur = existing.get(d.key)!;
-      if (cur.name !== d.name.en || cur.nameAr !== d.name.ar) await updateDepartment(workspaceId, userId, d.key, { name: d.name.en, nameAr: d.name.ar });
+      // QA-20: never rename a department a person changed.
+      if ((cur.name !== d.name.en || cur.nameAr !== d.name.ar) && !customizedDepts.has(d.key)) await updateDepartment(workspaceId, userId, d.key, { name: d.name.en, nameAr: d.name.ar }, { source: "blueprint" });
       if (!report.departmentsReused.includes(d.key)) report.departmentsReused.push(d.key);
     } else {
       await query(`INSERT INTO departments(workspace_id, key, name, name_ar, color, kind, sort) VALUES ($1,$2,$3,$4,$5,'department',$6) ON CONFLICT (workspace_id, key) DO NOTHING`,
@@ -294,21 +402,26 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   await save();
 
   // 2. Agents — first pass without relationships (targets may not exist yet), leads first.
+  const customizedNow = await customizedSlugs(workspaceId);
   const slugOf = new Map(report.agents.map((x) => [x.key, x.slug]));
   const ordered = [...bp.agents].sort((x, y) => Number(x.supervisorKey !== "orchestrator") - Number(y.supervisorKey !== "orchestrator"));
   for (const ag of ordered) {
     if (slugOf.has(ag.key)) continue;
     const reused = ag.reuse ? await getAgentRecord(workspaceId, ag.reuse) : null;
-    if (reused) {
+    if (reused && customizedNow.has(reused.slug)) {
+      // UP-4: never overwrite a person's changes; the customized agent keeps serving this role as it is.
+      report.agents.push({ key: ag.key, slug: reused.slug, action: "kept_customized", name: reused.nameAr });
+      slugOf.set(ag.key, reused.slug);
+    } else if (reused) {
       if (reused.lifecycle === "archived") await setLifecycle(workspaceId, userId, reused.slug, "restore", { ip });
       const cfg = agentConfig(bp, ag.key, stripRecord(reused), slugOf, false);
-      await updateAgent(workspaceId, userId, reused.slug, cfg, `Reconfigured by approved workforce blueprint`, ip);
+      await updateAgent(workspaceId, userId, reused.slug, cfg, `Reconfigured by approved workforce blueprint`, ip, "blueprint");
       if ((await getAgentRecord(workspaceId, reused.slug))!.lifecycle !== "active") await setLifecycle(workspaceId, userId, reused.slug, "activate", { ip });
       report.agents.push({ key: ag.key, slug: reused.slug, action: "reconfigured", name: ag.nameAr });
       slugOf.set(ag.key, reused.slug);
     } else {
       const cfg = agentConfig(bp, ag.key, baseConfigFor(ag), slugOf, false);
-      const rec = await createAgent(workspaceId, userId, cfg, { lifecycle: "active", templateKey: ag.templateKey, ip });
+      const rec = await createAgent(workspaceId, userId, cfg, { lifecycle: "active", templateKey: ag.templateKey, ip, source: "blueprint" });
       report.agents.push({ key: ag.key, slug: rec.slug, action: "created", name: ag.nameAr });
       slugOf.set(ag.key, rec.slug);
     }
@@ -323,7 +436,8 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
     const same = cfg.relationships.supervisor === cur.relationships.supervisor
       && JSON.stringify(cfg.relationships.delegatesTo) === JSON.stringify(cur.relationships.delegatesTo)
       && JSON.stringify(cfg.relationships.collaboratesWith) === JSON.stringify(cur.relationships.collaboratesWith);
-    if (!same) await updateAgent(workspaceId, userId, slug, { relationships: cfg.relationships }, "Reporting lines from approved workforce blueprint", ip);
+    // QA-19: a customized agent keeps its own reporting lines and collaboration settings.
+    if (!same && !customizedNow.has(slug)) await updateAgent(workspaceId, userId, slug, { relationships: cfg.relationships }, "Reporting lines from approved workforce blueprint", ip, "blueprint");
   }
 
   // 4. Starter agents and agents from an earlier blueprint that are not in the approved workforce are
@@ -331,6 +445,16 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   for (const a of await replaceableAgents(workspaceId, new Set(slugOf.values()))) {
     await setLifecycle(workspaceId, userId, a.slug, "deactivate", { ip });
     if (!report.deactivated.some((d) => d.slug === a.slug)) report.deactivated.push({ slug: a.slug, name: a.name });
+  }
+  await save();
+
+  // QA-23: remove only departments that were in the approved change set (same id and key) AND are still removable
+  // inside the deleting transaction. Report and audit only what was actually deleted.
+  for (const d of report.approvedRemovals ?? []) {
+    if (bp.departments.some((x) => x.key === d.key)) continue;
+    if (!d.id || !(await removeDepartmentIfStillSafe(workspaceId, { id: d.id, key: d.key }))) continue;
+    await audit({ workspaceId, userId, actorType: "user", action: "department.removed", targetType: "department", targetId: d.key, metadata: { source: "blueprint", id: d.id } });
+    if (!report.departmentsRemoved.includes(d.key)) report.departmentsRemoved.push(d.key);
   }
   await save();
 

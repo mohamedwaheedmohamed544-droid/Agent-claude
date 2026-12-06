@@ -7,6 +7,7 @@ const SECTIONS = ["/", "/chat", "/tasks", "/approvals", "/agents", "/knowledge",
 test("mobile: navigation drawer works and no section scrolls horizontally (EN + AR)", async ({ page }) => {
   const email = `m-${randomUUID().slice(0, 8)}@example.com`;
   const r = await page.request.post("/api/auth/signup", { data: { name: "Mobile User", email, password: PASSWORD } });
+  await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
   expect(r.status()).toBe(200);
   for (const locale of ["en", "ar"]) {
     await page.context().addCookies([{ name: "nexus_locale", value: locale, url: "http://localhost" }]);

@@ -11,7 +11,7 @@ import { PASSWORD } from "./helpers";
 const SECTIONS = ["/", "/activity", "/agents", "/agents/new", "/analytics", "/approvals", "/chat", "/files", "/integrations", "/knowledge",
   "/memory", "/organizations", "/schedules", "/settings", "/tasks", "/workflows"];
 const ADMIN_PAGES = ["/admin-panel", "/admin-panel/customers", "/admin-panel/usage", "/admin-panel/health", "/admin-panel/registry", "/admin-panel/audit", "/admin-panel/security"];
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
+const DB = process.env.E2E_DATABASE_URL ?? "postgres://nexus_test_runner@127.0.0.1:5432/nexus_e2e";
 const VIEWPORTS = [{ name: "phone", width: 390, height: 844 }, { name: "tablet", width: 820, height: 1180 }];
 
 async function sql(text: string, params: unknown[] = []) {
@@ -34,6 +34,7 @@ for (const vp of VIEWPORTS) {
     page.on("pageerror", (e) => errors.push(`${page.url()}: ${e.message}`));
     await page.setViewportSize(vp);
     const r = await page.request.post("/api/auth/signup", { data: { name: "Responsive User", email: `r-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+    await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     expect(r.status()).toBe(200);
     const bad: string[] = [];
     for (const locale of ["en", "ar"]) {
@@ -58,6 +59,7 @@ for (const vp of VIEWPORTS) {
     await sql("DELETE FROM login_failures WHERE email LIKE 'admin-panel:%'");
     // Wide tables (long tool and model names, every outcome column) must scroll inside their cards, not widen the page.
     const r = await page.request.post("/api/auth/signup", { data: { name: "Data owner", email: `d-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD } });
+    await page.request.post("/api/workforce/starter"); // WF-1: this fixture explicitly chooses the general-purpose team
     const ws = (await r.json()).workspaceId as string;
     await sql("INSERT INTO usage_records(workspace_id, model, purpose, prompt_tokens, completion_tokens, cost_usd, provider) VALUES ($1,'claude-opus-5-5','step',100,20,3.5,'anthropic')", [ws]);
     for (const t of ["web_search", "send_webhook_notification_to_external_system"]) {

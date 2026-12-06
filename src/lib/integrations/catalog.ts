@@ -5,6 +5,7 @@ import { getTool } from "../tools/registry";
 import { listIntegrationRows } from "./store";
 import { apiKeyProviderName } from "./apikey";
 import { OAUTH_PROVIDERS, isProviderConfigured, missingEnv, providerConfig, redirectUri, type OAuthProviderId } from "./providers";
+import { PREVIEW_POOLED_VAR, resolveDatabaseConnection } from "../db-env";
 
 /**
  * Integration catalogue for GET /api/integrations. Contains configuration PRESENCE and connection state only —
@@ -136,15 +137,19 @@ async function databaseEntry(): Promise<IntegrationInfo> {
     migrations = r?.n ?? 0;
     pgvector = Boolean(r?.v);
   } catch { ok = false; }
+  // The same resolver as the application pool (dedicated Preview variables on the authorized Preview branch).
+  const conn = resolveDatabaseConnection(process.env);
+  const dbVar = conn.mode === "dedicated-preview" ? PREVIEW_POOLED_VAR : "DATABASE_URL";
+  const configured = Boolean(conn.pooled && !conn.error);
   let host = "";
-  try { host = new URL(process.env.DATABASE_URL ?? "").hostname; } catch { /* ignore */ }
+  try { host = new URL(conn.pooled?.url ?? "").hostname; } catch { /* ignore */ }
   return {
     provider: "neon", kind: "builtin", name: host.endsWith("neon.tech") ? "Neon PostgreSQL" : "PostgreSQL",
     description: "Primary database: workspaces, tasks, approvals, audit log and vector knowledge index.",
-    configured: Boolean(process.env.DATABASE_URL), status: ok ? "connected" : "error", accountLabel: null, scopes: [], connectedAt: null,
+    configured, status: ok ? "connected" : "error", accountLabel: null, scopes: [], connectedAt: null,
     lastError: ok ? null : "Database is unreachable",
     capabilities: ["storage", "vector_search"], tools: [],
-    setup: { envVars: ["DATABASE_URL"], missingEnv: process.env.DATABASE_URL ? [] : ["DATABASE_URL"], optionalEnv: [] },
+    setup: { envVars: [dbVar], missingEnv: configured ? [] : [dbVar], optionalEnv: [] },
     details: { latencyMs: Date.now() - started, migrationsApplied: migrations, pgvector, managed: host.endsWith("neon.tech") },
   };
 }
