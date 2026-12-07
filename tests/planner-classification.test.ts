@@ -65,6 +65,25 @@ describe("Planner classification (KM-3)", () => {
     expect(await planLevels(u.workspaceId)).toEqual(["confidential"]);
   });
 
+  it("does not downgrade a later turn once an earlier turn in the same conversation carried confidential memory, even after that memory is gone", async () => {
+    const u = await makeUser();
+    await remember(u.workspaceId, "confidential");
+    const first = await handleChatMessage({ workspaceId: u.workspaceId, userId: u.userId, locale: "en", text: TEXT });
+    // Remove the memory entirely: the second turn cannot re-retrieve it. Any "confidential" classification on the
+    // second turn's planning call can only come from the conversation history this fix now carries forward.
+    await query("DELETE FROM memory_items WHERE workspace_id=$1", [u.workspaceId]);
+    await handleChatMessage({ workspaceId: u.workspaceId, userId: u.userId, locale: "en", conversationId: first.conversationId, text: "What's the latest status on that?" });
+    expect((await planLevels(u.workspaceId)).sort()).toEqual(["confidential", "confidential"]);
+  });
+
+  it("stores the turn's classification on the user message and the reply, not only the cache row", async () => {
+    const u = await makeUser();
+    await remember(u.workspaceId, "confidential");
+    const r = await handleChatMessage({ workspaceId: u.workspaceId, userId: u.userId, locale: "en", text: TEXT });
+    expect(r.userMessage.metadata.classification).toBe("confidential");
+    expect(r.reply.metadata.classification).toBe("confidential");
+  });
+
   it("refuses to plan when no approved provider may receive the included data", async () => {
     const u = await makeUser();
     await setAi(u.workspaceId, { approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "internal", openai: "internal", google: "internal" } });

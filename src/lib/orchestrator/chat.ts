@@ -60,22 +60,30 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
     attachmentLevels = files.map((f) => f.classification);
   }
 
-  // Load history BEFORE inserting the new message.
-  const history = (await query<{ role: "user" | "assistant"; content: string }>(
-    `SELECT role, content FROM messages WHERE conversation_id=$1 AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 12`,
+  // Load history BEFORE inserting the new message. Each row's own metadata.classification (KM-3, set below) is
+  // folded in below: a prior turn can embed confidential content into this one's prompt via historyText
+  // (see planner.ts), so this call must be classified at least as high as anything history is about to carry in.
+  const history = (await query<{ role: "user" | "assistant"; content: string; metadata: { classification?: string } }>(
+    `SELECT role, content, metadata FROM messages WHERE conversation_id=$1 AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 12`,
     [conversationId],
   )).reverse();
-
-  const userMessage = (await queryOne<MessageRow>(
-    `INSERT INTO messages(conversation_id, workspace_id, user_id, role, content, metadata) VALUES ($1,$2,$3,'user',$4,$5) RETURNING ${MSG_COLS}`,
-    [conversationId, input.workspaceId, input.userId, redactSecrets(text), { attachments }],
-  ))!;
+  const historyLevels = history.map((m) => m.metadata?.classification);
 
   const [memories, assignable] = await Promise.all([
     // Like agents, the planner only sees memory up to the default clearance; restricted memory never reaches it.
     searchMemory(input.workspaceId, input.userId, text, { limit: 5, clearance: DEFAULT_CLEARANCE }).catch(() => []),
     assignableAgents(input.workspaceId),
   ]);
+  // KM-3 / KM-3b: the highest classification of everything this turn's prompt is built from — the history it
+  // quotes back (historyLevels), the memory retrieved for it, and its own attachments. Recorded on every message
+  // this turn inserts (below) so the NEXT turn's historyLevels sees it, instead of starting over from "internal".
+  const classification = maxLevel(...historyLevels, ...memories.map((m) => m.classification), ...attachmentLevels);
+
+  const userMessage = (await queryOne<MessageRow>(
+    `INSERT INTO messages(conversation_id, workspace_id, user_id, role, content, metadata) VALUES ($1,$2,$3,'user',$4,$5) RETURNING ${MSG_COLS}`,
+    [conversationId, input.workspaceId, input.userId, redactSecrets(text), { attachments, classification }],
+  ))!;
+
   const activeAgents = assignable.map((a) => a.slug);
   const meetingCapable = assignable.filter((a) => a.config.relationships.canJoinMeetings).map((a) => a.slug);
   const roster = assignable.map((a) => ({
@@ -96,10 +104,10 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
           : { key: "assigned", kind: "agent", agent: input.targetAgent!, participants: [], title, instruction: objective, expected_output: "Completed assignment", depends_on: [], condition: null }],
       }, activeAgents, meetingCapable);
     } else plan = await planRequest({
-      workspaceId: input.workspaceId, userId: input.userId, request: objective, history, attachments,
+      workspaceId: input.workspaceId, userId: input.userId, request: objective,
+      history: history.map(({ role, content }) => ({ role, content })), attachments,
       memoryContext: memories.map((m) => m.content), roster, locale: input.locale,
-      // The planner sees this memory and these attachments, so its call carries their highest classification.
-      classification: maxLevel(...memories.map((m) => m.classification), ...attachmentLevels),
+      classification,
     });
   } catch (e) {
     const pub = e instanceof PlanValidationError ? { code: "plan_invalid", message: e.message } : publicError(e);
@@ -116,9 +124,12 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
   if (plan.mode === "direct") {
     reply = (await queryOne<MessageRow>(
       `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, metadata) VALUES ($1,$2,'assistant',$3,'orchestrator',$4) RETURNING ${MSG_COLS}`,
-      [conversationId, input.workspaceId, redactSecrets(plan.reply ?? ""), { kind: "direct" }],
+      [conversationId, input.workspaceId, redactSecrets(plan.reply ?? ""), { kind: "direct", classification }],
     ))!;
   } else {
+    // KM-3: task instructions are derived from `objective` (this turn's text/attachments, not history or memory),
+    // so classifying the step instructions themselves is a separate, not-yet-approved track (D-R1: RT-1..RT-3) —
+    // out of scope for this fix. The stored message is still tagged, so the next conversation turn sees it.
     taskId = await createTaskFromPlan({ workspaceId: input.workspaceId, userId: input.userId, conversationId, objective, plan });
     const agents = [...new Set(plan.steps.map((s) => s.agent))];
     const content = input.locale === "ar"
@@ -126,7 +137,7 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
       : `Started task "${plan.title}" — ${plan.steps.length} step(s) handled by: ${agents.join(", ")}.`;
     reply = (await queryOne<MessageRow>(
       `INSERT INTO messages(conversation_id, workspace_id, role, content, agent_slug, task_id, metadata) VALUES ($1,$2,'assistant',$3,'orchestrator',$4,$5) RETURNING ${MSG_COLS}`,
-      [conversationId, input.workspaceId, content, taskId, { kind: "task_started", plan: { mode: plan.mode, steps: plan.steps.map((s) => ({ key: s.key, agent: s.agent, title: s.title, depends_on: s.depends_on })) } }],
+      [conversationId, input.workspaceId, content, taskId, { kind: "task_started", classification, plan: { mode: plan.mode, steps: plan.steps.map((s) => ({ key: s.key, agent: s.agent, title: s.title, depends_on: s.depends_on })) } }],
     ))!;
     kickTask(taskId);
   }
