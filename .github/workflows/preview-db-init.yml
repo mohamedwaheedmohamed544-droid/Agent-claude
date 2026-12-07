@@ -1,42 +1,47 @@
 name: preview database initialization
 
-# Adapted from the previously reviewed initialization packages (the GitHub Actions execution package and the
-# local operator-run script, NEXUS_LOCAL_INIT_EXECUTION_PACKAGE_FINAL/nexus-dev-db-init.sh) to this single
-# repository. The mechanism is NOT rewritten -- every safeguard below is the same property those packages
-# established, carried over by the GitHub-native route a single-repo, runner-based architecture actually has
-# available (no persistent operator machine, no separate ops repo), not reinvented:
+# Adapted from the previously reviewed initialization packages to this single repository. The mechanism is NOT
+# rewritten -- every safeguard below is the same property those packages established, carried over by the
+# GitHub-native route a single-repo, runner-based architecture actually has available, not reinvented. Where a
+# script already existed and was already tested, it is REUSED verbatim (scripts/ops/claim-authorization.sh),
+# not re-derived in YAML a third time.
 #
 #   | Safeguard                            | How it is preserved here |
 #   |---------------------------------------|---------------------------|
-#   | Durable one-time authorization        | A git TAG named after this exact commit (`preview-db-init-consumed-<sha>`), pushed as the first authenticated action `init` takes, BEFORE the migration runs. Git tags are immutable once pushed; a second attempt for the same commit is rejected by git itself, the same atomic guarantee the local script's `set -o noclobber` marker file gave, but durable across ephemeral runners instead of one machine's filesystem. This is checked independently in `precheck` (read-only, no secrets, runs first) AND re-asserted by `init` actually pushing it -- GitHub's own deployment/approval history is NOT used as the consumption record; it only gates who may approve, never "whether this was already consumed." |
-#   | Protected owner approval              | `environment: preview-database-init` (with required reviewers, a repo Setting) applied directly to the `init` job -- the ONLY job that touches the migration secret -- not to a separate job that does no real work, so the approval gate actually sits in front of the secret-consuming steps. |
-#   | Environment-scoped secrets            | `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` must be added as SECRETS OF THE `preview-database-init` ENVIRONMENT specifically (Settings -> Environments -> preview-database-init -> Secrets), never as repository-wide Actions secrets -- an environment secret is invisible to any job that does not declare that environment, which `precheck` deliberately does not. |
-#   | Exact reviewed source pinning         | `precheck` records `github.sha`; `init` checks out and re-asserts that exact SHA before anything else runs -- no drift between what a reviewer saw and what executes. |
-#   | Concurrency protection                | Workflow-level `concurrency:` group serializes any overlapping runs instead of letting two execute at once. |
-#   | Rerun rejection                       | `github.run_attempt != 1` is refused in BOTH jobs (checked before anything else, including before the consumption tag is touched) -- GitHub's own "Re-run jobs" is not an authorized second attempt. |
-#   | Exact migration inventory             | `EXPECTED_MIGRATION_MANIFEST_SHA256` is the sha256 of the sorted `db/migrations/*.sql` filename list as reviewed; refuses if the live list has changed since. |
+#   | Durable one-time authorization        | scripts/ops/claim-authorization.sh, REUSED from the original two-repo package (word-for-word except for the branch it targets), run in its own `claim` job. It commits a marker file for an explicit, owner-chosen APPROVAL REFERENCE (never derived from github.sha -- a new commit does NOT get a fresh, unclaimed authorization for free) to a dedicated branch of THIS repository (`ops/preview-db-init-claims`), and relies on git's own non-fast-forward push rejection for atomicity. **This replaces an earlier, incorrect attempt (a git TAG named after the commit) that ChatGPT independently caught: pushing a lightweight tag at an unchanged commit a second time is "Everything up-to-date", exit 0 -- NOT a rejection, because the tag object is byte-identical. A COMMIT on a branch does not have that problem: a second push is a genuine non-fast-forward, genuinely rejected.** Proven with 16/16 real, executed tests (scripts/ops/claim-tests.sh, including a dedicated race test and a dedicated network-error test) -- see the main response. |
+#   | Protected owner approval              | `environment: preview-database-init` (required reviewers, a repo Setting) applied directly to the `init` job -- the ONLY job that touches the migration secret. |
+#   | Environment-scoped secrets            | `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` must be secrets OF THE `preview-database-init` ENVIRONMENT specifically, never repository-wide -- invisible to `claim`, which deliberately does not declare that environment. |
+#   | Exact reviewed source pinning         | `claim` records `github.sha`; `init` checks out and re-asserts that exact SHA before anything else runs. |
+#   | Concurrency protection                | Workflow-level `concurrency:` group serializes overlapping runs. |
+#   | Rerun rejection                       | `github.run_attempt != 1` is refused in BOTH jobs, AND inside claim-authorization.sh itself (defense in depth: the script does not trust its caller). |
+#   | Exact migration inventory             | sha256 of the sorted db/migrations/*.sql filename list, pinned and checked. |
 #   | Credential-free dependency install    | `npm ci` runs with neither database secret in scope. |
-#   | Actual controlled initialization      | `scripts/migrate.ts` actually runs (not a dry check), gated by every safeguard here plus the guard's own GD-series checks. |
-#   | Post-migration verification           | Re-queries `schema_migrations` after the run and compares its row count to the same reviewed manifest. |
-#   | No automatic retry                    | No retry/continue-on-error anywhere; any step failing fails the run once, full stop. |
-#   | Fail-closed, full sanitization        | The migration runner's output is captured to a file ONLY (never also echoed raw to the step log, which is the actual "public workflow log" surface) and run through the exact previously-reviewed sanitize() pattern (redacts postgres:// URLs, Neon npg_ passwords, password= parameters) BEFORE it is ever echoed or uploaded as an artifact; non-text content is refused outright, never silently skipped. |
+#   | Actual controlled initialization      | scripts/migrate.ts actually runs, gated by every safeguard here plus the guard's own GD-series checks. |
+#   | Post-migration verification           | Re-queries schema_migrations and compares its row count to the reviewed manifest. |
+#   | No automatic retry                    | No retry/continue-on-error anywhere. |
+#   | Fail-closed, full sanitization        | The previously reviewed sanitize() pattern, applied to a file the raw output never bypasses on its way to the step log or an artifact. |
 #
 # Trigger: `push` to `preview`, not `workflow_dispatch` -- workflow_dispatch requires GitHub to index the
 # workflow from the DEFAULT branch to be dispatchable at all (a real platform limitation), which the owner's
-# no-main-changes restriction rules out working around. A push-triggered workflow defined in a non-default
-# branch's own .github/workflows/ carries no such requirement. The environment's required-reviewer gate is what
-# turns "runs on push" back into "requires explicit approval before the init job's steps do anything."
+# no-main-changes restriction rules out working around. The environment's required-reviewer gate turns "runs
+# on push" back into "requires explicit approval before the init job's steps do anything."
 #
-# Prerequisites, NOT done by this file (repo Settings, not workflow content):
+# Prerequisites, NOT done by this file:
+#   - A ONE-TIME repo setup (not re-run per initialization): create the dedicated, otherwise-empty claims
+#     branch once --
+#       git checkout --orphan ops/preview-db-init-claims && git commit --allow-empty -m "init claims branch" \
+#         && git push origin ops/preview-db-init-claims
+#   - Before EACH authorized initialization attempt: the owner sets the repository variable
+#     `PREVIEW_DB_INIT_APPROVAL` (Settings -> Secrets and variables -> Actions -> Variables) to a fresh,
+#     explicit reference matching `^NEXUS-[A-Z0-9-]{6,80}$` (e.g. NEXUS-DEV-DB-INIT-20261207-02) that has NOT
+#     been used before. Reusing an already-claimed value is refused by claim-authorization.sh regardless of
+#     which commit triggers the run.
 #   - Settings -> Environments -> New environment "preview-database-init" -> add required reviewers.
-#   - In THAT environment specifically (not Settings -> Secrets and variables -> Actions, which is repo-wide):
-#     add NEXUS_PREVIEW_DATABASE_URL and NEXUS_PREVIEW_DATABASE_URL_UNPOOLED as the environment's own secrets.
-#   - Vercel separately holds its OWN copy of NEXUS_PREVIEW_DATABASE_URL (runtime only) -- configured directly in
-#     Vercel, never derived from or synced with the GitHub Actions secret of the same name. The two must be kept
-#     in sync by whoever rotates the password (scripts/test-db/preview-role-separation.sql), but they are
-#     distinct secrets in distinct systems; neither system can read the other's copy.
-# Until all of the above exist, this workflow fails closed: no reviewers configured means nothing can approve;
-# no environment secrets means the guard refuses with "missing", same as everywhere else in this codebase.
+#   - In THAT environment specifically: add NEXUS_PREVIEW_DATABASE_URL and NEXUS_PREVIEW_DATABASE_URL_UNPOOLED
+#     as the environment's own secrets (never repository-wide Actions secrets).
+#   - Vercel separately holds its OWN copy of NEXUS_PREVIEW_DATABASE_URL (runtime only) -- a distinct secret in
+#     a distinct system; neither system can read the other's copy.
+# Until all of the above exist, this workflow fails closed.
 
 on:
   push:
@@ -47,21 +52,21 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write   # only to push the one consumption tag; nothing else in this workflow needs write access
+  contents: write   # only for claim-authorization.sh's own commit+push to the dedicated claims branch
 
 env:
   REQUIRED_BRANCH: preview
+  CLAIMS_BRANCH: ops/preview-db-init-claims
   EXPECTED_MIGRATION_MANIFEST_SHA256: "86d55db05afcdbc71f63d1b31844bf6592424ddcdf6e2dc97c80a0f7e6f4d878"
 
 jobs:
-  precheck:
-    # No `environment:` here on purpose: this job must be able to refuse BEFORE asking any reviewer to approve
-    # anything, for a commit that is either a rerun or already consumed. It has no secrets and does no database
-    # or migration work.
+  claim:
+    # No `environment:` here on purpose: the claim's own protection is its atomicity (see
+    # scripts/ops/claim-authorization.sh), not reviewer approval -- it carries no database secret at all.
     runs-on: ubuntu-latest
     outputs:
       pinned_sha: ${{ steps.pin.outputs.sha }}
-      consumption_tag: ${{ steps.pin.outputs.tag }}
+      approval: ${{ steps.pin.outputs.approval }}
     steps:
       - name: Reject a rerun outright (GitHub's "Re-run jobs" is not an authorized second attempt)
         env:
@@ -72,36 +77,44 @@ jobs:
             echo "::error::this workflow run has already been attempted once (run_attempt=$RUN_ATTEMPT); a rerun is not authorized"
             exit 2
           fi
+
       - name: Enforce the pinned branch
         run: |
           set -Eeuo pipefail
           if [ "$GITHUB_REF" != "refs/heads/$REQUIRED_BRANCH" ]; then
             echo "::error::this workflow must run from 'refs/heads/$REQUIRED_BRANCH', not '$GITHUB_REF'"; exit 2
           fi
+
       - id: pin
-        run: |
-          set -Eeuo pipefail
-          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "tag=preview-db-init-consumed-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-      - name: Refuse if this exact commit's authorization was already consumed (durable, not GitHub deployment history)
         env:
-          CONSUMPTION_TAG: preview-db-init-consumed-${{ github.sha }}
-          REPO_URL: https://github.com/${{ github.repository }}.git
+          APPROVAL: ${{ vars.PREVIEW_DB_INIT_APPROVAL }}
         run: |
           set -Eeuo pipefail
-          if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/$CONSUMPTION_TAG" >/dev/null 2>&1; then
-            echo "::error::commit $GITHUB_SHA was already initialized (tag $CONSUMPTION_TAG exists) -- a second attempt for the same commit is not authorized; push a new commit to re-trigger"
-            exit 1
-          fi
-          echo "not yet consumed for this commit -- may proceed to the approval gate"
+          [ -n "$APPROVAL" ] || { echo "::error::repository variable PREVIEW_DB_INIT_APPROVAL is not set -- no explicit approval reference to claim"; exit 2; }
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "approval=$APPROVAL" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true   # claim-authorization.sh needs push access to the claims branch
+
+      - name: Claim the authorization -- durable, atomic, one-time (scripts/ops/claim-authorization.sh, reused)
+        env:
+          NEXUS_OPS_BRANCH: ${{ env.CLAIMS_BRANCH }}
+          APPROVAL: ${{ steps.pin.outputs.approval }}
+        run: |
+          set -Eeuo pipefail
+          git config user.name "nexus-preview-db-init-bot"
+          git config user.email "nexus-preview-db-init-bot@users.noreply.github.com"
+          bash scripts/ops/claim-authorization.sh "$APPROVAL"
 
   init:
-    needs: precheck
+    needs: claim
     environment: preview-database-init   # the protected reviewer gate sits directly in front of this job,
                                           # which is the one that actually touches the migration secret
     runs-on: ubuntu-latest
     steps:
-      - name: Reject a rerun outright (defense in depth; precheck already refused this once)
+      - name: Reject a rerun outright (defense in depth; claim-authorization.sh already refused this once)
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
@@ -111,33 +124,22 @@ jobs:
             exit 2
           fi
 
-      - name: Re-assert the pinned branch and the exact commit precheck recorded (no drift since approval)
+      - name: Re-assert the pinned branch, the exact commit, and the claimed approval (no drift since the claim)
         env:
-          PINNED_SHA: ${{ needs.precheck.outputs.pinned_sha }}
+          PINNED_SHA: ${{ needs.claim.outputs.pinned_sha }}
         run: |
           set -Eeuo pipefail
           if [ "$GITHUB_REF" != "refs/heads/$REQUIRED_BRANCH" ]; then
             echo "::error::this workflow must run from 'refs/heads/$REQUIRED_BRANCH', not '$GITHUB_REF'"; exit 2
           fi
           if [ "$GITHUB_SHA" != "$PINNED_SHA" ]; then
-            echo "::error::the commit changed since precheck ($GITHUB_SHA != $PINNED_SHA); refusing"; exit 2
+            echo "::error::the commit changed since the claim ($GITHUB_SHA != $PINNED_SHA); refusing"; exit 2
           fi
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.precheck.outputs.pinned_sha }}
-          persist-credentials: true   # needed to push the consumption tag in the next step; nothing else uses it
-
-      - name: Consume the authorization now, durably -- push an immutable tag for this exact commit
-        env:
-          CONSUMPTION_TAG: ${{ needs.precheck.outputs.consumption_tag }}
-        run: |
-          set -Eeuo pipefail
-          # A plain (non-force) push to a tag ref that already exists is rejected by git itself: this is the
-          # atomic, durable equivalent of the local script's `set -o noclobber` marker file. If this fails, a
-          # concurrent run (or a genuine race since precheck's read) got there first -- refuse, do not retry.
-          git push origin "HEAD:refs/tags/$CONSUMPTION_TAG"
-          echo "authorization consumed: tag $CONSUMPTION_TAG now exists and cannot be reused"
+          ref: ${{ needs.claim.outputs.pinned_sha }}
+          persist-credentials: false   # init never pushes anything; the claim already happened in the other job
 
       - name: Migration inventory validation
         run: |
@@ -181,7 +183,10 @@ jobs:
           # Same VERCEL/VERCEL_ENV/VERCEL_GIT_COMMIT_REF as the guard pre-check above: migrations must be
           # evaluated and run under the SAME dedicated-preview resolution a real Vercel build would use (this
           # codebase's resolveDatabaseConnection only enters dedicated-preview mode when VERCEL=1 and
-          # VERCEL_ENV=preview) -- MIGRATION_CONTEXT must NOT also be set (GD3 refuses that combination).
+          # VERCEL_ENV=preview) -- MIGRATION_CONTEXT must NOT also be set (GD3 refuses that combination). Note:
+          # Vercel itself never sees this GD11 path at all -- it holds only the runtime credential, and
+          # resolves to GD9 instead (see src/lib/db-env.ts's pooled-only path and
+          # docs/personalization/PREVIEW_DB_TRANSITION_PLAN.md step 4).
           VERCEL: "1"
           VERCEL_ENV: preview
           VERCEL_GIT_COMMIT_REF: ${{ github.ref_name }}
@@ -193,7 +198,7 @@ jobs:
                                 # failed migration exit 0 because tee itself always succeeds
           npx tsx scripts/migrate.ts > /tmp/migrate.log 2>&1
           # Captured to a file ONLY; nothing above echoes it to the step log (the "public workflow log" surface)
-          # before F05's sanitization step below has run.
+          # before the sanitization step below has run.
 
       - name: Post-migration verification -- schema_migrations row count matches the reviewed manifest
         env:

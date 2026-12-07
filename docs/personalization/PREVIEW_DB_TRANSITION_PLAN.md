@@ -68,8 +68,11 @@ inconsistent configuration.
    database, the `preview` git branch's own Neon branch (a different branch from `nexus_development` — do not
    run this on `nexus_development`) — rotates or drops the now-fully-retired `nexus_preview_branch_runner`
    role, so any historical deployment that captured its old password can no longer authenticate.
-4. Verify: redeploy `preview`, confirm the build reaches `GD11 → skip`, confirm the app itself connects and
-   serves traffic correctly with the new runtime role, confirm `main` is untouched throughout.
+4. Verify: redeploy `preview`, confirm the build reaches **`GD9`** ("no migration URL: build only, no migration
+   runner") — NOT `GD11`. `GD11` is what the separate GitHub Actions initialization job sees, because it holds
+   BOTH credentials; Vercel holds only the runtime one, so its build takes the different, pooled-only code path
+   added in this correction and must show GD9, never GD11 or GD8. Confirm the app itself connects and serves
+   traffic correctly with the new runtime role, confirm `main` is untouched throughout.
 5. Decide what happens to the orphaned `neondb` Neon branch itself (delete it, or leave it) — a Neon-console
    decision, independent of steps 1–4.
 
