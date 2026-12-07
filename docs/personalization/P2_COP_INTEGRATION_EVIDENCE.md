@@ -1,7 +1,14 @@
 # P2 evidence record: `personalization/cop-integration` → `nexus-development`
 
-- **Status: APPLIED locally** with owner approval **`NEXUS-P2-CP-20261205-01`**. The approval covers control-plane credential evidence exclusively for: Neon project `nexus-development`, database `nexus_development`, role `nexus_preview_runner`, Git branch `personalization/cop-integration`.
+- **Status: APPLIED locally** with owner approval **`NEXUS-P2-CP-20261205-01`**. The approval covers control-plane credential evidence exclusively for: Neon project `nexus-development`, database `nexus_development`, role `nexus_preview_runner`, Git branch `personalization/cop-integration` (this branch was later renamed `preview`; see the 2026-12-07 note below — the approved target and substance are unchanged).
 - **Recorded in the entry** (`authorization`): `credentialIsolation: "control-plane (owner-approved; NOT an executed authentication test)"`, the approval reference, the evidence file's sha256 and the time.
+- **2026-12-07 correction (stale-documentation pass):** `config/migration-targets.json`'s live entry for this
+  fingerprint now records approval reference `NEXUS-PREVIEW-BRANCH-20261207-02`, not `NEXUS-P2-CP-20261205-01`
+  — this is the entry's current form after the branch rename and the role-separation correction
+  (`migrationRoles`/`runtimeRoles` replacing the single `roles` field), not a new or independent approval. The
+  evidence and approval recorded in this document remain the substantive basis for the decision; this note
+  exists only so the approval reference actually in the config file is traceable back to this record instead
+  of appearing unexplained.
 - **No authentication-rejection test was executed**, and nothing here represents one.
 - The apply tool refused to write until it received the approval **and** an approved scope (role, database, git ref) equal to the evidence.
 - **Not pushed, not deployed, no migration**; `MIGRATE_ALLOW_NON_PRODUCTION` stays unset.

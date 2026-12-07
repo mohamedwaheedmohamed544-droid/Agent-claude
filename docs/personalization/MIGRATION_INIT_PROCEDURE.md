@@ -2,7 +2,7 @@
 
 - **Status:** procedure only. **Running it requires a separate, explicit owner authorization** naming the target fingerprint. It is not part of any deployment.
 - **Scope:** the 46 repository migrations, `001…` through `044_shadow_pricing.sql`, applied once to the empty `nexus-development` database. Nothing else.
-- **Pinned target:** fingerprint `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe` (database `nexus_development`, role `nexus_preview_runner`), the target authorized for P2 (approval `NEXUS-P2-CP-20261205-01`).
+- **Pinned target:** fingerprint `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe` (database `nexus_development`, migration role `nexus_preview_runner`), the target authorized for P2 (approval `NEXUS-P2-CP-20261205-01`; the entry's current shape in `config/migration-targets.json` — git branch `preview`, role-separated `migrationRoles`/`runtimeRoles` — is recorded there under `NEXUS-PREVIEW-BRANCH-20261207-02`, per the 2026-12-07 correction note in `DEV_DATABASE_INIT_PLAN.md` §2; same approved target, not a new or re-asked decision).
   - Initialization itself needs its **own, separate** authorization.
   - The pins below make every step refuse any other target or migration inventory **before connecting**.
 - **Safeguards that stay in force:**

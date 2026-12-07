@@ -229,7 +229,7 @@ Its output columns are: variable name, fingerprint, direct or pooled, and role.
   `credentialIsolation: "control-plane"` category this project's own schema already defines and already uses
   for the `personalization/cop-integration` entry.
 - **Approval reference:** NEXUS-PREVIEW-BRANCH-20261207-01.
-- **Resulting entry** (see `config/migration-targets.json`):
+- **Resulting entry at the time** (see `config/migration-targets.json`):
 
 ```json
 {
@@ -241,3 +241,12 @@ Its output columns are: variable name, fingerprint, direct or pooled, and role.
   "gitRefs": ["preview"]
 }
 ```
+
+- **2026-12-07 correction (stale-documentation pass): this entry is SUPERSEDED and no longer appears in
+  `config/migration-targets.json`.** The project moved away from the `neondb`/`nexus_preview_branch_runner`
+  target entirely, in favor of the role-separated `nexus_development`/`nexus_preview_runner` (migration) +
+  `nexus_preview_runtime` (runtime) target already authorized under P2 (fingerprint `93d729f9a72e…`, approval
+  `NEXUS-PREVIEW-BRANCH-20261207-02` — see `DECISION_REGISTER.md` and `P2_COP_INTEGRATION_EVIDENCE.md`).
+  `scripts/test-db/preview-role-separation.sql` step 3 (commented out, deliberately) retires the
+  `nexus_preview_branch_runner` role this section describes. This JSON block is kept here as a historical
+  record of what was approved and briefly recorded on 2026-12-07, not as a description of the live config.

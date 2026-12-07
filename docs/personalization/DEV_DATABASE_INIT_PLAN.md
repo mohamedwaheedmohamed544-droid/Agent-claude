@@ -18,7 +18,7 @@
 ## 2. Authorization entry (P2)
 
 - **Status:** **applied locally** with approval `NEXUS-P2-CP-20261205-01` (control-plane evidence, **not** an executed authentication test). Fingerprint `93d729f9a72e3359814889714b5d04b8013a4718588525f7814962510a82c4fe`. See `P2_COP_INTEGRATION_EVIDENCE.md`.
-- **Shape:** one entry in `config/migration-targets.json`, bound to that Preview branch, with migrations disabled:
+- **Shape at the time of P2 (now superseded in form, not in substance — see note below):**
 
 ```json
 { "label": "preview/personalization/cop-integration",
@@ -28,6 +28,17 @@
   "roles": ["<dedicated development role>"],
   "gitRefs": ["personalization/cop-integration"] }
 ```
+
+- **2026-12-07 correction (stale-documentation pass):** this section describes the entry's ORIGINAL shape at
+  P2. Since then, two things changed in `config/migration-targets.json` for this same, still-approved target
+  (fingerprint `93d729f9…` unchanged): (1) the git branch was renamed `personalization/cop-integration` →
+  `preview`, and (2) the single `roles` field was replaced by the role-separation correction's
+  `migrationRoles`/`runtimeRoles` split (see `PREVIEW_DB_TRANSITION_PLAN.md`). The entry currently live in
+  `config/migration-targets.json` records a NEW approval reference, `NEXUS-PREVIEW-BRANCH-20261207-02`, for
+  this updated shape — it is not re-approving the same decision under a new name by mistake; it is the
+  record of the form the already-approved decision took after the role-separation and branch-rename work. The
+  original `NEXUS-P2-CP-20261205-01` approval and evidence above remain the valid basis for the substance of
+  the decision (this target, this database, this role lineage) and are not superseded or re-asked.
 
 - **Before writing it**, `scripts/test-db/apply-preview-target.ts`:
   - recomputes the fingerprint from the evidence's direct host, port and database;
