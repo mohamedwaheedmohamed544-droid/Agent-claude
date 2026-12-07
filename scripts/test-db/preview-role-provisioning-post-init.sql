@@ -1,0 +1,50 @@
+-- Operator script: NOT executed by any code in this repository. Prepared for the owner/operator to run by hand
+-- in the Neon SQL Editor, on `nexus_development`, on the Neon branch named `development` -- the SAME target as
+-- preview-role-separation.sql.
+--
+-- 2026-12-07 correction (B03): split out of preview-role-separation.sql because this step references
+-- schema_migrations BY NAME, and that table does not exist until scripts/ops/nexus-dev-db-init.sh has actually
+-- run the 46 repository migrations once. Running this BEFORE initialization would fail outright (`REVOKE ...
+-- ON schema_migrations` on a relation that does not exist yet is a hard Postgres error).
+--
+-- Run order:
+--   1. preview-role-separation.sql (pre-init: create nexus_preview_runtime, rotate both passwords)
+--   2. scripts/ops/nexus-dev-db-init.sh (the actual, separately authorized initialization -- creates
+--      schema_migrations and the 46 migrations' tables)
+--   3. THIS FILE (post-init: deny the runtime role write access to schema_migrations specifically, then
+--      verify effective privileges)
+--   4. Only THEN -- after this file's verification queries at the bottom confirm the expected privileges --
+--      give nexus_preview_runtime's credential to Vercel. Enabling Vercel access before this step runs would
+--      leave the runtime role able to write schema_migrations (covered only by the broad, table-wide GRANT in
+--      step 1) for however long the gap lasts.
+--
+-- Nothing here deletes, resets, or migrates data; no table's DATA is touched, only privileges on one table.
+
+-- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- schema_migrations must never be writable by the runtime role -- it is the migration runner's own
+-- bookkeeping table, not application data; a runtime bug or compromise able to write to it could make a
+-- future migration-guard check or inventory verification trust a false history. The table-wide GRANT in
+-- preview-role-separation.sql already covers it (that grant has no way to exclude one table), so this REVOKE
+-- must run AFTER both that grant AND initialization to actually take effect; it is idempotent and safe to
+-- re-run any time a migration adds a new table (which the table-wide default-privilege rule would otherwise
+-- cover going forward, but this one table's write access must stay revoked every time).
+-- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM nexus_preview_runtime;
+-- SELECT is intentionally left in place: ordinary read access to "which migrations have run" is harmless and
+-- may be useful to application-level diagnostics; only the ability to WRITE the migration history is denied.
+
+-- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- Verify effective privileges BEFORE enabling Vercel access. Run this and confirm every result reads exactly
+-- as noted -- do not proceed to giving Vercel the nexus_preview_runtime credential until it does.
+-- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+--   SELECT privilege_type FROM information_schema.role_table_grants
+--     WHERE grantee = 'nexus_preview_runtime' AND table_name = 'schema_migrations' ORDER BY privilege_type;
+--   -- expected: exactly one row, SELECT -- no INSERT, UPDATE or DELETE
+--   SELECT has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'INSERT') AS can_insert,
+--          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'UPDATE') AS can_update,
+--          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'DELETE') AS can_delete,
+--          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'SELECT') AS can_select;
+--   -- expected: can_insert=false, can_update=false, can_delete=false, can_select=true
+--   SELECT count(*) AS migration_rows FROM schema_migrations;
+--   -- sanity: confirms this script is actually being run post-initialization, not against an empty table by
+--   -- mistake -- expected: 46 (the full repository migration count as of 044_shadow_pricing.sql)

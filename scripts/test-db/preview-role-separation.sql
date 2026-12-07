@@ -11,6 +11,15 @@
 --      password (e.g. a prior Vercel build's environment) can no longer authenticate with it.
 -- Nothing here deletes, resets, or migrates data. No table is touched. Run each numbered step in order; stop and
 -- ask if any step errors unexpectedly.
+--
+-- 2026-12-07 correction (B03): this script is PRE-initialization -- the database is empty when steps 1 and 2
+-- below are run (schema_migrations does not exist yet), and nothing here references it by name, so nothing
+-- here depends on migrations having already run. A THIRD step, specific to schema_migrations and requiring
+-- that table to already exist, now lives in its own file: preview-role-provisioning-post-init.sql, to be run
+-- AFTER scripts/ops/nexus-dev-db-init.sh has completed, and BEFORE Vercel/runtime access is enabled. Running
+-- that step here, before the table exists, would error outright (`REVOKE ... ON schema_migrations` on a
+-- relation that does not exist yet is a hard Postgres error, unlike a GRANT/REVOKE over "ALL TABLES IN SCHEMA",
+-- which silently matches zero tables) -- this is exactly the defect this split corrects.
 
 -- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 1. Create the new least-privilege runtime role (replace the password placeholder before running).
@@ -48,16 +57,6 @@ REVOKE CREATE ON SCHEMA public FROM nexus_preview_runtime;
 REVOKE CREATE ON DATABASE nexus_development FROM nexus_preview_runtime;
 REVOKE ALL ON SCHEMA public FROM PUBLIC; -- harmless if already revoked; ensures no other role inherits schema CREATE via PUBLIC
 
--- 2026-12-07 correction (item 7): schema_migrations specifically must never be writable by the runtime role --
--- it is the migration runner's own bookkeeping table, not application data; a runtime bug or compromise able to
--- write to it could make a future migration-guard check or inventory verification trust a false history. The
--- table-wide GRANT above already covers it, so this REVOKE must run AFTER that grant (and after every future
--- migration-driven default-privilege grant that might otherwise re-cover it) to actually take effect; it is
--- idempotent and safe to re-run any time this script is re-run after a schema change.
-REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM nexus_preview_runtime;
--- SELECT is intentionally left in place: ordinary read access to "which migrations have run" is harmless and
--- may be useful to application-level diagnostics; only the ability to WRITE the migration history is denied.
-
 -- Verify after creating it -- run this and confirm every column reads exactly as noted:
 --   SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
 --     FROM pg_roles WHERE rolname = 'nexus_preview_runtime';
@@ -70,16 +69,9 @@ REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM nexus_preview_runtime;
 --   SELECT table_name, privilege_type FROM information_schema.role_table_grants
 --     WHERE grantee = 'nexus_preview_runtime' ORDER BY table_name, privilege_type;
 --   -- expected: only SELECT, INSERT, UPDATE, DELETE rows -- no TRUNCATE, TRIGGER, REFERENCES unless a
---   -- specific table genuinely needs them (none does as of 044_shadow_pricing.sql)
---   -- 2026-12-07 (item 7): schema_migrations specifically must show ONLY SELECT for the runtime role --
---   SELECT privilege_type FROM information_schema.role_table_grants
---     WHERE grantee = 'nexus_preview_runtime' AND table_name = 'schema_migrations' ORDER BY privilege_type;
---   -- expected: exactly one row, SELECT -- no INSERT, UPDATE or DELETE
---   SELECT has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'INSERT') AS can_insert,
---          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'UPDATE') AS can_update,
---          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'DELETE') AS can_delete,
---          has_table_privilege('nexus_preview_runtime', 'schema_migrations', 'SELECT') AS can_select;
---   -- expected: can_insert=false, can_update=false, can_delete=false, can_select=true
+--   -- specific table genuinely needs them (none does as of 044_shadow_pricing.sql). schema_migrations is NOT
+--   -- checked here -- it does not exist yet (database is empty pre-initialization); see
+--   -- preview-role-provisioning-post-init.sql for that check, run after migrations.
 --   -- 2026-12-07 (item 7): confirm the default-privilege rule is actually bound to nexus_preview_runner, not to
 --   -- whichever role ran this script (the one way the earlier unqualified ALTER DEFAULT PRIVILEGES could look
 --   -- configured while doing nothing for future migrations):

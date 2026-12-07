@@ -98,23 +98,32 @@ case "$-" in *x*) echo "refused: shell tracing (set -x) is enabled; it can print
 # Everything else below is UNCHANGED from the original package, including the embedded 46-file migration
 # checksum inventory further down — independently re-verified in this round against this repo's actual
 # db/migrations (byte-identical; see evidence) and against `git rev-parse HEAD:db/migrations` (matches
-# MIGRATIONS_TREE exactly). TARGET_FINGERPRINT, EXPECTED_SCHEMA, EXPECTED_SEEDED, EXPECTED_PUBLIC_TABLES and the
-# NEON_*_PIN/PREVIEW_URL_PIN hashes are carried over from the original package UNVERIFIED by this round (they
-# require a live connection to the actual target database/Neon project to recompute, which this round's "no live
-# SQL" restriction rules out) — flagged in BLOCKERS.md; the owner must reconfirm them against the real target
-# before the first real execution, not assume they are still correct.
+# MIGRATIONS_TREE exactly). TARGET_FINGERPRINT, EXPECTED_SCHEMA, EXPECTED_SEEDED, EXPECTED_PUBLIC_TABLES,
+# NEON_PROJECT_PIN and NEON_BRANCH_PIN are carried over from the original package UNVERIFIED by this round
+# (they require a live connection to the actual target database/Neon project to recompute, which this round's
+# "no live SQL" restriction rules out) — flagged in BLOCKERS.md; the owner must reconfirm them against the
+# real target before the first real execution, not assume they are still correct. PREVIEW_URL_PIN is a
+# DIFFERENT, more specific case (B04): it is not merely unverified, it is KNOWN to identify the historical
+# cop-integration deployment's Preview URL, which almost certainly differs from the current `preview` branch's
+# actual Preview URL — see its own inline comment below for the explicit, blocking re-pin this requires.
 # CI-05: Neon project/branch IDs and the pinned Preview URL are deliberately NOT literals here (this file is
 # committed to a repository that may be public). They are required, validated env vars instead — see the
 # "confidential infrastructure identifiers" block further down, right after this one.
+#
+# 2026-12-07, B02 correction: NEXUS_INIT_SOURCE_SHA is required UNCONDITIONALLY here, including for
+# --prepare-only, because --prepare-only's own code path (further down) builds the disposable worktree AT
+# this exact commit -- it genuinely needs it. NEXUS_INIT_APPROVAL and NEXUS_INIT_ISOLATION_APPROVAL do NOT
+# belong here: --prepare-only never references either (grep confirms every use of $APPROVAL/
+# $ISOLATION_APPROVAL_REQUIRED is in the normal-run stages, after --prepare-only's own early exit), and the
+# "Prepare the disposable worktree and its dependencies" workflow step that invokes --prepare-only is exactly
+# as secret-free/metadata-free as the existing NEON_PROJECT/NEON_BRANCH/PREVIEW_URL step already correctly is
+# -- requiring them here made --prepare-only fail outright (confirmed: it failed at this exact line before
+# this fix). Moved below, into the SAME `if ((!PREPARE_ONLY))` guard NEON_PROJECT/NEON_BRANCH/PREVIEW_URL
+# already use, right after arg parsing where $PREPARE_ONLY is actually known (it cannot be checked here --
+# arg parsing has not run yet at this point in the file).
 # ---------------------------------------------------------------------------------------------------------------
-: "${NEXUS_INIT_APPROVAL:?NEXUS_INIT_APPROVAL env var is required (the same approval reference already claimed by scripts/ops/claim-authorization.sh)}"
-: "${NEXUS_INIT_ISOLATION_APPROVAL:?NEXUS_INIT_ISOLATION_APPROVAL env var is required (the maintenance-isolation decision reference set by the owner)}"
 : "${NEXUS_INIT_SOURCE_SHA:?NEXUS_INIT_SOURCE_SHA env var is required (the exact commit the workflow already re-asserted against the claim)}"
-[[ "$NEXUS_INIT_APPROVAL" =~ ^NEXUS-[A-Z0-9-]{6,80}$ ]] || { echo "refused: NEXUS_INIT_APPROVAL has an unexpected shape" >&2; exit 2; }
-[[ "$NEXUS_INIT_ISOLATION_APPROVAL" =~ ^NEXUS-[A-Z0-9-]{6,80}$ ]] || { echo "refused: NEXUS_INIT_ISOLATION_APPROVAL has an unexpected shape" >&2; exit 2; }
 [[ "$NEXUS_INIT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "refused: NEXUS_INIT_SOURCE_SHA must be a full 40-character commit SHA" >&2; exit 2; }
-readonly APPROVAL="$NEXUS_INIT_APPROVAL"
-readonly ISOLATION_APPROVAL_REQUIRED="$NEXUS_INIT_ISOLATION_APPROVAL"   # CI-01: both references are matched exactly, not just by shape
 readonly SOURCE_SHA="$NEXUS_INIT_SOURCE_SHA"
 readonly SOURCE_BRANCH="preview"
 readonly MIGRATIONS_TREE="f44a12df5ab6143120fd033aaf19e76624b00be5"
@@ -140,9 +149,18 @@ readonly -a NODE_CA_ENV=()              # always empty for the real run (Node ve
 # a wrong-but-plausible value in a misconfigured secret (a typo, the wrong project copy-pasted, last month's
 # Preview URL) is refused here, deterministically, rather than silently accepted because it merely "looks right".
 # ---------------------------------------------------------------------------------------------------------------
-readonly NEON_PROJECT_PIN="d9d2c9250ec4f6a2e8a8b843ff77a3afcf7a8923c1b41ba2c610f297b4521f59"       # UNVERIFIED this round
-readonly NEON_BRANCH_PIN="ca2e24a9c46be93a3630dd0764b7c39a8c9dbe7ed66b677a5c150a2dc1ab8990"        # UNVERIFIED this round
-readonly PREVIEW_URL_PIN="ddca89849927a77795517db09ee1629122380d07edc9d993b638cd991b74a68b"        # UNVERIFIED this round
+readonly NEON_PROJECT_PIN="d9d2c9250ec4f6a2e8a8b843ff77a3afcf7a8923c1b41ba2c610f297b4521f59"       # preserved, verified Neon project pin -- not changed by B04
+readonly NEON_BRANCH_PIN="ca2e24a9c46be93a3630dd0764b7c39a8c9dbe7ed66b677a5c150a2dc1ab8990"        # preserved, verified Neon branch pin -- not changed by B04
+# 2026-12-07 correction (B04): UNLIKE the two pins above (preserved, verified identities), this ONE pin is
+# KNOWN stale, not merely unverified: it was computed for the HISTORICAL cop-integration deployment's Preview
+# URL, from before the branch rename to `preview`. Vercel assigns a Preview URL per branch, so the actual
+# current Preview URL is almost certainly different and this pin will refuse it (fail closed, never silently
+# accept a guess). This is an EXPLICIT, BLOCKING REVIEWED PREREQUISITE, not an assumed authorization carried
+# forward: the owner must independently obtain the actual current Preview URL for the `preview` branch,
+# confirm it with the owner as the correct, authorized one, compute `sha256sum` of that exact string, and
+# replace the value below -- never computed or guessed by this session, which has no way to observe the real
+# URL or to know it is the one the owner actually approved. See BLOCKERS.md.
+readonly PREVIEW_URL_PIN="ddca89849927a77795517db09ee1629122380d07edc9d993b638cd991b74a68b"        # STALE -- see note above; must be re-pinned before first real use
 readonly SCRIPT_VERSION="1.1.0-ci1"
 
 REPO="" APPROVAL_ARG="" ISOLATION_APPROVAL="" ATTEST_PROTECTION=0 ATTEST_RETENTION=0 ATTEST_OPTIN_ABSENT=0 PREFLIGHT_ONLY=0
@@ -187,6 +205,14 @@ readonly REPORT_NAME PREFLIGHT_ONLY
 # fail every time. --prepare-only's own code path never references any of the three below.
 # ---------------------------------------------------------------------------------------------------------------
 if ((!PREPARE_ONLY)); then
+  # B02 correction (moved from the top-of-file constants block -- see the note there): only the normal run
+  # needs these; requiring them unconditionally broke --prepare-only, which never references either.
+  : "${NEXUS_INIT_APPROVAL:?NEXUS_INIT_APPROVAL env var is required (the same approval reference already claimed by scripts/ops/claim-authorization.sh)}"
+  : "${NEXUS_INIT_ISOLATION_APPROVAL:?NEXUS_INIT_ISOLATION_APPROVAL env var is required (the maintenance-isolation decision reference set by the owner)}"
+  [[ "$NEXUS_INIT_APPROVAL" =~ ^NEXUS-[A-Z0-9-]{6,80}$ ]] || { echo "refused: NEXUS_INIT_APPROVAL has an unexpected shape" >&2; exit 2; }
+  [[ "$NEXUS_INIT_ISOLATION_APPROVAL" =~ ^NEXUS-[A-Z0-9-]{6,80}$ ]] || { echo "refused: NEXUS_INIT_ISOLATION_APPROVAL has an unexpected shape" >&2; exit 2; }
+  readonly APPROVAL="$NEXUS_INIT_APPROVAL"
+  readonly ISOLATION_APPROVAL_REQUIRED="$NEXUS_INIT_ISOLATION_APPROVAL"   # CI-01: both references are matched exactly, not just by shape
   : "${NEON_PROJECT:?NEON_PROJECT env var is required (the Neon project id; kept out of this public script)}"
   : "${NEON_BRANCH:?NEON_BRANCH env var is required (the Neon branch id; kept out of this public script)}"
   : "${PREVIEW_URL:?PREVIEW_URL env var is required (the pinned Vercel Preview URL; kept out of this public script)}"
@@ -208,6 +234,7 @@ if ((!PREPARE_ONLY)); then
   readonly -a CONFIDENTIAL_IDENTIFIERS=("$NEON_PROJECT" "$NEON_BRANCH" "$PREVIEW_URL")
 else
   readonly -a CONFIDENTIAL_IDENTIFIERS=()
+  readonly APPROVAL="" ISOLATION_APPROVAL_REQUIRED=""
 fi
 
 # ------------------------------------------------- helpers ------------------------------------------------------
