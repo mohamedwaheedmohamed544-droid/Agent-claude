@@ -166,6 +166,27 @@ export function resolveDatabaseConnection(env: Env, previewTargets: PreviewTarge
 
   if (branchTargets.length) {
     const fail = (error: string, errorKind: DbErrorKind): DbConnection => ({ mode: "dedicated-preview", error, errorKind });
+    // Actual credential isolation (2026-12-07, F04): Vercel is deliberately given ONLY the runtime (pooled)
+    // credential -- the migration (direct) credential lives only as a secret scoped to the protected
+    // initialization environment (GitHub Actions), never in Vercel at all. So the pooled variable present with
+    // the direct one simply ABSENT (not malformed -- genuinely unset) is the expected, normal shape of a real
+    // Vercel build, not a misconfiguration: resolve the runtime connection alone and leave `direct` undefined,
+    // so the build proceeds and the running app works, while migrationUrl() correctly finds no migration URL
+    // (GD9, "no migration URL: build only" -- the existing code path for exactly this case; never GD8 FAIL).
+    // The pooled credential must still be fully verified: correct fingerprint, and its role must be one of
+    // THIS target's approved runtime roles specifically -- it is never enough that some role was supplied.
+    if (dedPooled && !dedDirect) {
+      const p = parseConnectionString(dedPooled, { requireTls: true });
+      if (!p.ok) return fail(`${PREVIEW_POOLED_VAR}: ${p.reason}`, p.kind);
+      // p.value.fingerprint hashes the RAW (pooled, "-pooler") host; the registered target's fingerprint is
+      // always the DIRECT host's. Recompute from p.value.endpoint (the "-pooler" marker already stripped) so a
+      // pooled-only lookup normalizes to the same identity a pooled+direct pair would have matched.
+      const endpointFingerprint = fingerprintOf(p.value.endpoint, p.value.port, p.value.database);
+      const entry = branchTargets.find((t) => t.fingerprint === endpointFingerprint);
+      const runtimeRoles = entry && runtimeRolesOf(entry);
+      if (!entry || !runtimeRoles?.includes(p.value.role)) return fail("the dedicated Preview runtime credential is not the authorized target (fingerprint and runtime role) for this branch", "unauthorized");
+      return { mode: "dedicated-preview", pooled: { url: dedPooled, variable: PREVIEW_POOLED_VAR } };
+    }
     if (!dedPooled || !dedDirect) return fail(`dedicated Preview database variables missing: ${[!dedPooled && PREVIEW_POOLED_VAR, !dedDirect && PREVIEW_DIRECT_VAR].filter(Boolean).join(", ")} (DATABASE_URL is never used for this branch)`, "missing");
     const p = parseConnectionString(dedPooled, { requireTls: true });
     if (!p.ok) return fail(`${PREVIEW_POOLED_VAR}: ${p.reason}`, p.kind);

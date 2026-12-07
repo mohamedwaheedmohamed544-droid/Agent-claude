@@ -76,7 +76,10 @@ BLK-8 (PostgreSQL version: **18**, per the owner's verified finding; local Postg
   | **(c) Backfill:** classify the historical backlog once, out of band (e.g. a one-time job that scores or flags old messages), then (a) applies only to genuinely new, unscored gaps | Removes the false binary between (a) and (b) | Needs its own scoping, cost and approach (heuristic? LLM-scored? manual?) — not attempted here, and itself needs owner approval before running against any real conversation data |
 
   **Not decided here.** This correction documents the current code behavior (option a) as what ships today,
-  explicitly flagged as unreviewed rather than endorsed, pending this decision.
+  explicitly flagged as unreviewed rather than endorsed, pending this decision. **Recommended (2026-12-07 pre-push
+  security correction): option (b), `restricted`** — the conservative choice, consistent with this codebase's
+  general fail-closed posture elsewhere (the migration guard, the dedicated-preview resolver). **Still pending
+  explicit owner approval; the code has NOT been changed to this default and remains option (a) until approved.**
 - **Open, unresolved dependency — not addressed by this correction:** classification of **task/step
   instructions** derived from a plan (handed to agents via `createTaskFromPlan`) is a separate propagation path
   from the planner-call fix above, and remains unimplemented. It depends on **D-R1**'s runtime-context order

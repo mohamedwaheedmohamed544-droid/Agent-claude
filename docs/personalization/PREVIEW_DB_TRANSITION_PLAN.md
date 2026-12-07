@@ -25,8 +25,11 @@ database (`nexus_development`), no shared access with `personalization/cop-integ
   evidence" in the main response).
 - `scripts/test-db/preview-role-separation.sql`: prepared, not run — creates `nexus_preview_runtime` and rotates
   `nexus_preview_runner`'s password.
-- `.github/workflows/preview-db-init-check.yml`: adapted cloud-initialization check, manual-dispatch only,
-  validates (never executes) that the guard resolves `preview` to GD11.
+- `.github/workflows/preview-db-init.yml` (superseded `preview-db-init-check.yml`, a dry-check-only version from
+  an earlier round, now deleted): triggers on push to `preview`, gated behind a required-reviewer GitHub
+  Environment (`preview-database-init`) applied directly to the job that touches the migration secret, with a
+  durable, git-tag-based one-time-consumption record, concurrency protection and rerun rejection. Actually runs
+  the migration (`scripts/migrate.ts`), not a dry check — see the main response for the full safeguard mapping.
 
 ## What is true right now, before any operator step below runs
 
@@ -39,15 +42,28 @@ inconsistent configuration.
 
 ## Remaining operator steps (live infrastructure; this session does not execute these)
 
-1. Run `scripts/test-db/preview-role-separation.sql` (step 1 and 2) on `nexus_development`'s `preview` Neon
-   branch — creates `nexus_preview_runtime`, rotates `nexus_preview_runner`'s password. Two new passwords
-   result; they do not appear anywhere in this repository.
+1. Run `scripts/test-db/preview-role-separation.sql` (step 1 and 2) on `nexus_development`'s own, independent
+   Neon branch — this project's own architecture calls it the **`development`** Neon branch; it is NOT a Neon
+   branch named after, or auto-derived from, the git branch `preview` (that would be a different, separate
+   branch — the one holding the now-retired `neondb`/`nexus_preview_branch_runner` target). The `preview` git
+   branch's Vercel build is simply being pointed AT this pre-existing, independent `development` Neon branch;
+   the Neon branch itself keeps its own name and identity regardless of which git branch's config references
+   it. Creates `nexus_preview_runtime`, rotates `nexus_preview_runner`'s password. Two new passwords result;
+   they do not appear anywhere in this repository.
 2. In Vercel, for the `agent-claude` project: delete `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` scoped to
    `gitBranch: personalization/cop-integration` (retiring that branch's access, per the owner's decision) and
    the pair scoped to `gitBranch: preview` that still points at `neondb` (retiring the production-derived
-   target). Create new `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` scoped to `gitBranch: preview` with
-   `nexus_development`'s connection strings — pooled using the NEW `nexus_preview_runtime` role and its new
-   password, direct using `nexus_preview_runner` and ITS new (rotated) password.
+   target). Create **only** `NEXUS_PREVIEW_DATABASE_URL` (the pooled/runtime one) scoped to `gitBranch: preview`,
+   using the NEW `nexus_preview_runtime` role and its new password. **Do not add `NEXUS_PREVIEW_DATABASE_URL_UNPOOLED`
+   to Vercel at all** (2026-12-07, F04: actual credential isolation) — the migration-capable `nexus_preview_runner`
+   credential must exist only as a secret of the GitHub `preview-database-init` Environment (step 2b), never in
+   Vercel. The resolver was changed to accept exactly this shape: the pooled variable present with the direct
+   one genuinely absent (not malformed) resolves successfully for runtime use, with migrations correctly
+   unreachable (GD9) rather than refused as a misconfiguration (GD8) — verified directly, see the main response.
+2b. In GitHub, create the `preview-database-init` Environment (Settings → Environments) with required
+   reviewers, and add **both** `NEXUS_PREVIEW_DATABASE_URL` and `NEXUS_PREVIEW_DATABASE_URL_UNPOOLED` as that
+   environment's own secrets (not repository-wide Actions secrets) — using the same new `nexus_preview_runtime`/
+   `nexus_preview_runner` credentials as step 2, respectively.
 3. Run `scripts/test-db/preview-role-separation.sql` step 3 (commented out, deliberately) on the `neondb`
    database, the `preview` git branch's own Neon branch (a different branch from `nexus_development` — do not
    run this on `nexus_development`) — rotates or drops the now-fully-retired `nexus_preview_branch_runner`

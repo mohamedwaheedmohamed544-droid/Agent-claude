@@ -25,6 +25,41 @@ const TARGETS: PreviewTarget[] = [{ fingerprint: fingerprintOf(DEV, 5432, "nexus
 const preview = (over: Record<string, string | undefined> = {}) => ({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: REF, ...INTEGRATION, ...DEDICATED, ...over });
 const r = (env: Record<string, string | undefined>) => resolveDatabaseConnection(env, TARGETS);
 
+describe("actual credential isolation: Vercel holds ONLY the runtime credential (2026-12-07, F04)", () => {
+  const runtimeOnly = (role: string = RUNTIME_ROLE) => preview({ [PREVIEW_POOLED_VAR]: u(DEV_POOL, role, "nexus_development"), [PREVIEW_DIRECT_VAR]: undefined });
+  it("resolves successfully with only the pooled (runtime) variable present and the correct runtime role", () => {
+    const c = r(runtimeOnly());
+    expect(c).toMatchObject({ mode: "dedicated-preview", pooled: { variable: PREVIEW_POOLED_VAR } });
+    expect(c.direct).toBeUndefined();
+    expect(c.error).toBeUndefined();
+    expect(c.pooled!.url).toContain(RUNTIME_ROLE);
+  });
+  it("runtimeDatabaseUrl works from the pooled-only resolution (the live app's own connection pool)", () => {
+    expect(runtimeDatabaseUrl(runtimeOnly())).toContain(RUNTIME_ROLE);
+  });
+  it("the migration guard treats pooled-only as GD9 (no migration URL: build only), never GD8 FAIL", () => {
+    const cfg = { ...loadConfig({})!, isolated: [...loadConfig({})!.isolated.filter((t) => !t.contexts.includes("preview")),
+      { label: `preview/${REF}`, fingerprint: TARGETS[0].fingerprint, endpoint: "direct" as const, contexts: ["preview" as const], migrationRoles: [MIGRATION_ROLE], runtimeRoles: [RUNTIME_ROLE], gitRefs: [REF] }] };
+    expect(evaluateGuard({ ...runtimeOnly(), VERCEL_GIT_COMMIT_SHA: "x", VERCEL_GIT_PROVIDER: "github" }, cfg, "build")).toMatchObject({ code: 78, rule: "GD9" });
+  });
+  it("refuses the pooled-only credential if it uses the MIGRATION role instead of the runtime role", () => {
+    const c = r(runtimeOnly(MIGRATION_ROLE));
+    expect(c).toMatchObject({ errorKind: "unauthorized" });
+    expect(c.pooled).toBeUndefined();
+  });
+  it("refuses a pooled-only credential pointing at the wrong (unregistered) endpoint", () => {
+    const c = r(preview({ [PREVIEW_POOLED_VAR]: u(DEV_POOL.replace("000000", "111111"), RUNTIME_ROLE, "nexus_development"), [PREVIEW_DIRECT_VAR]: undefined }));
+    expect(c).toMatchObject({ errorKind: "unauthorized" });
+  });
+  it("the fingerprint used for a pooled-only lookup is normalized (the pooled host's own raw fingerprint, with its -pooler marker, must NOT be used directly)", () => {
+    // Regression for a real bug caught while building this: comparing the pooled URL's own .fingerprint (hashed
+    // from its RAW, -pooler host) against a target registered under the DIRECT host's fingerprint always failed,
+    // even for the genuinely correct credential, because the two fingerprints differ by construction.
+    const c = r(runtimeOnly());
+    expect(c.error).toBeUndefined();
+  });
+});
+
 describe("authorized Preview branch: dedicated variables only", () => {
   it("uses the dedicated pair and ignores a production-derived integration override in DATABASE_URL*", () => {
     const c = r(preview());

@@ -1,94 +1,147 @@
 name: preview database initialization
 
-# Adapted from the previously reviewed, separate cloud-initialization package (originally a two-repo "ops repo
-# claims a one-time approval, then operates on a separate subject repo via a worktree clone" architecture) to
-# this single repository. The cross-repo claim/worktree mechanism itself doesn't translate (there is no separate
-# ops repo, and this workflow already runs in a checkout of Agent-claude), but EVERY safeguard that mechanism
-# existed to provide is preserved below, by a different, GitHub-native route:
+# Adapted from the previously reviewed initialization packages (the GitHub Actions execution package and the
+# local operator-run script, NEXUS_LOCAL_INIT_EXECUTION_PACKAGE_FINAL/nexus-dev-db-init.sh) to this single
+# repository. The mechanism is NOT rewritten -- every safeguard below is the same property those packages
+# established, carried over by the GitHub-native route a single-repo, runner-based architecture actually has
+# available (no persistent operator machine, no separate ops repo), not reinvented:
 #
-#   | Original safeguard                  | How it is preserved here |
-#   |--------------------------------------|---------------------------|
-#   | Durable one-time authorization       | A GitHub Environment (`preview-database-init`) with required reviewers. Each workflow run is its own deployment request: approving one run does not pre-approve another, and GitHub's own Deployments history is the durable, auditable record — no bespoke claim-token/git-push mechanism needed. |
-#   | Protected owner approval             | Same Environment: only the reviewers configured on it (a repo Settings change, not a workflow-file change) can approve. |
-#   | Exact reviewed commit pinning        | The approval request names `github.sha` for this exact run (shown to reviewers before they approve); the `init` job re-asserts it against the branch pin below before doing anything. |
-#   | Migration inventory validation       | `EXPECTED_MIGRATION_MANIFEST_SHA256` below is the sha256 of the sorted `db/migrations/*.sql` filename list as reviewed; the job refuses to proceed if the live file list has changed since. |
-#   | Credential-free dependency install   | `npm ci` runs in a step with neither database secret in scope; only the later, gated step receives them. |
-#   | Actual controlled initialization     | The `init` job actually runs the migration runner (`scripts/migrate.ts`, which always checks the guard in its own "direct" mode — not a dry check), gated by every safeguard on this page and MIGRATE_ALLOW_NON_PRODUCTION scoped to only this one step. |
-#   | Post-migration verification          | A verification step re-queries `schema_migrations` after the run and compares its row count to the same reviewed manifest. |
-#   | No automatic retry                   | No retry/continue-on-error anywhere in this file; any step failing fails the run once, full stop. |
-#   | Fail-closed artifact sanitization    | Before the migration/verification log is uploaded, every file in it is checked by MIME type (not extension); anything not text/JSON is refused, not silently skipped. |
+#   | Safeguard                            | How it is preserved here |
+#   |---------------------------------------|---------------------------|
+#   | Durable one-time authorization        | A git TAG named after this exact commit (`preview-db-init-consumed-<sha>`), pushed as the first authenticated action `init` takes, BEFORE the migration runs. Git tags are immutable once pushed; a second attempt for the same commit is rejected by git itself, the same atomic guarantee the local script's `set -o noclobber` marker file gave, but durable across ephemeral runners instead of one machine's filesystem. This is checked independently in `precheck` (read-only, no secrets, runs first) AND re-asserted by `init` actually pushing it -- GitHub's own deployment/approval history is NOT used as the consumption record; it only gates who may approve, never "whether this was already consumed." |
+#   | Protected owner approval              | `environment: preview-database-init` (with required reviewers, a repo Setting) applied directly to the `init` job -- the ONLY job that touches the migration secret -- not to a separate job that does no real work, so the approval gate actually sits in front of the secret-consuming steps. |
+#   | Environment-scoped secrets            | `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` must be added as SECRETS OF THE `preview-database-init` ENVIRONMENT specifically (Settings -> Environments -> preview-database-init -> Secrets), never as repository-wide Actions secrets -- an environment secret is invisible to any job that does not declare that environment, which `precheck` deliberately does not. |
+#   | Exact reviewed source pinning         | `precheck` records `github.sha`; `init` checks out and re-asserts that exact SHA before anything else runs -- no drift between what a reviewer saw and what executes. |
+#   | Concurrency protection                | Workflow-level `concurrency:` group serializes any overlapping runs instead of letting two execute at once. |
+#   | Rerun rejection                       | `github.run_attempt != 1` is refused in BOTH jobs (checked before anything else, including before the consumption tag is touched) -- GitHub's own "Re-run jobs" is not an authorized second attempt. |
+#   | Exact migration inventory             | `EXPECTED_MIGRATION_MANIFEST_SHA256` is the sha256 of the sorted `db/migrations/*.sql` filename list as reviewed; refuses if the live list has changed since. |
+#   | Credential-free dependency install    | `npm ci` runs with neither database secret in scope. |
+#   | Actual controlled initialization      | `scripts/migrate.ts` actually runs (not a dry check), gated by every safeguard here plus the guard's own GD-series checks. |
+#   | Post-migration verification           | Re-queries `schema_migrations` after the run and compares its row count to the same reviewed manifest. |
+#   | No automatic retry                    | No retry/continue-on-error anywhere; any step failing fails the run once, full stop. |
+#   | Fail-closed, full sanitization        | The migration runner's output is captured to a file ONLY (never also echoed raw to the step log, which is the actual "public workflow log" surface) and run through the exact previously-reviewed sanitize() pattern (redacts postgres:// URLs, Neon npg_ passwords, password= parameters) BEFORE it is ever echoed or uploaded as an artifact; non-text content is refused outright, never silently skipped. |
 #
-# Trigger, and why this still needs NO main-branch change: `workflow_dispatch` alone has a real GitHub platform
-# limitation worth stating precisely, not glossing over — a workflow_dispatch-triggered workflow is only
-# listed/dispatchable from the Actions UI or the REST API if GitHub has indexed it from the DEFAULT branch; a
-# copy that exists only on `preview` would not appear there, dispatch or no dispatch. Rather than accept that (or
-# put a stub on `main` to work around it, which the owner's restriction rules out), this workflow instead
-# triggers on `push` to `preview` itself -- a push-triggered workflow defined in a non-default branch's own
-# `.github/workflows/` runs on pushes to THAT branch with no default-branch registration requirement at all. The
-# `preview-database-init` environment's required-reviewer gate is what turns "runs automatically on push" back
-# into "requires an explicit, protected approval before anything happens" -- the push only files the approval
-# request; nothing in the `init` job runs until a reviewer approves THIS run.
+# Trigger: `push` to `preview`, not `workflow_dispatch` -- workflow_dispatch requires GitHub to index the
+# workflow from the DEFAULT branch to be dispatchable at all (a real platform limitation), which the owner's
+# no-main-changes restriction rules out working around. A push-triggered workflow defined in a non-default
+# branch's own .github/workflows/ carries no such requirement. The environment's required-reviewer gate is what
+# turns "runs on push" back into "requires explicit approval before the init job's steps do anything."
 #
-# Prerequisite, not done by this file (repo Settings, not workflow content):
+# Prerequisites, NOT done by this file (repo Settings, not workflow content):
 #   - Settings -> Environments -> New environment "preview-database-init" -> add required reviewers.
-#   - Settings -> Secrets and variables -> Actions -> add NEXUS_PREVIEW_DATABASE_URL and
-#     NEXUS_PREVIEW_DATABASE_URL_UNPOOLED (the same values intended for Vercel's preview-branch env vars, once
-#     the role-separation SQL has actually been run -- see scripts/test-db/preview-role-separation.sql).
-# Until both exist, this workflow will fail closed (no reviewers configured = nothing can approve; no secrets =
-# the guard refuses with "missing", same as everywhere else in this codebase).
+#   - In THAT environment specifically (not Settings -> Secrets and variables -> Actions, which is repo-wide):
+#     add NEXUS_PREVIEW_DATABASE_URL and NEXUS_PREVIEW_DATABASE_URL_UNPOOLED as the environment's own secrets.
+#   - Vercel separately holds its OWN copy of NEXUS_PREVIEW_DATABASE_URL (runtime only) -- configured directly in
+#     Vercel, never derived from or synced with the GitHub Actions secret of the same name. The two must be kept
+#     in sync by whoever rotates the password (scripts/test-db/preview-role-separation.sql), but they are
+#     distinct secrets in distinct systems; neither system can read the other's copy.
+# Until all of the above exist, this workflow fails closed: no reviewers configured means nothing can approve;
+# no environment secrets means the guard refuses with "missing", same as everywhere else in this codebase.
 
 on:
   push:
     branches: [preview]
 
+concurrency:
+  group: preview-database-init
+  cancel-in-progress: false
+
 permissions:
-  contents: read
+  contents: write   # only to push the one consumption tag; nothing else in this workflow needs write access
 
 env:
   REQUIRED_BRANCH: preview
   EXPECTED_MIGRATION_MANIFEST_SHA256: "86d55db05afcdbc71f63d1b31844bf6592424ddcdf6e2dc97c80a0f7e6f4d878"
 
 jobs:
-  authorize:
-    # The required-reviewer gate lives entirely on this environment (a repo Setting); nothing in this job's own
-    # steps can grant or skip it. This job does no work beyond recording what is being approved.
-    environment: preview-database-init
+  precheck:
+    # No `environment:` here on purpose: this job must be able to refuse BEFORE asking any reviewer to approve
+    # anything, for a commit that is either a rerun or already consumed. It has no secrets and does no database
+    # or migration work.
     runs-on: ubuntu-latest
     outputs:
-      approved_sha: ${{ steps.record.outputs.sha }}
+      pinned_sha: ${{ steps.pin.outputs.sha }}
+      consumption_tag: ${{ steps.pin.outputs.tag }}
     steps:
+      - name: Reject a rerun outright (GitHub's "Re-run jobs" is not an authorized second attempt)
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -Eeuo pipefail
+          if [ "$RUN_ATTEMPT" != "1" ]; then
+            echo "::error::this workflow run has already been attempted once (run_attempt=$RUN_ATTEMPT); a rerun is not authorized"
+            exit 2
+          fi
       - name: Enforce the pinned branch
         run: |
+          set -Eeuo pipefail
           if [ "$GITHUB_REF" != "refs/heads/$REQUIRED_BRANCH" ]; then
             echo "::error::this workflow must run from 'refs/heads/$REQUIRED_BRANCH', not '$GITHUB_REF'"; exit 2
           fi
-      - id: record
+      - id: pin
         run: |
-          echo "Reviewers are approving commit: $GITHUB_SHA"
+          set -Eeuo pipefail
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=preview-db-init-consumed-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Refuse if this exact commit's authorization was already consumed (durable, not GitHub deployment history)
+        env:
+          CONSUMPTION_TAG: preview-db-init-consumed-${{ github.sha }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+        run: |
+          set -Eeuo pipefail
+          if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/$CONSUMPTION_TAG" >/dev/null 2>&1; then
+            echo "::error::commit $GITHUB_SHA was already initialized (tag $CONSUMPTION_TAG exists) -- a second attempt for the same commit is not authorized; push a new commit to re-trigger"
+            exit 1
+          fi
+          echo "not yet consumed for this commit -- may proceed to the approval gate"
 
   init:
-    needs: authorize
+    needs: precheck
+    environment: preview-database-init   # the protected reviewer gate sits directly in front of this job,
+                                          # which is the one that actually touches the migration secret
     runs-on: ubuntu-latest
     steps:
-      - name: Re-assert the pinned branch and the exact approved commit (no drift between approval and execution)
+      - name: Reject a rerun outright (defense in depth; precheck already refused this once)
         env:
-          APPROVED_SHA: ${{ needs.authorize.outputs.approved_sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          set -Eeuo pipefail
+          if [ "$RUN_ATTEMPT" != "1" ]; then
+            echo "::error::this workflow run has already been attempted once (run_attempt=$RUN_ATTEMPT); a rerun is not authorized"
+            exit 2
+          fi
+
+      - name: Re-assert the pinned branch and the exact commit precheck recorded (no drift since approval)
+        env:
+          PINNED_SHA: ${{ needs.precheck.outputs.pinned_sha }}
+        run: |
+          set -Eeuo pipefail
           if [ "$GITHUB_REF" != "refs/heads/$REQUIRED_BRANCH" ]; then
             echo "::error::this workflow must run from 'refs/heads/$REQUIRED_BRANCH', not '$GITHUB_REF'"; exit 2
           fi
-          if [ "$GITHUB_SHA" != "$APPROVED_SHA" ]; then
-            echo "::error::the commit changed between approval and execution ($GITHUB_SHA != $APPROVED_SHA); refusing"; exit 2
+          if [ "$GITHUB_SHA" != "$PINNED_SHA" ]; then
+            echo "::error::the commit changed since precheck ($GITHUB_SHA != $PINNED_SHA); refusing"; exit 2
           fi
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.authorize.outputs.approved_sha }}
-          persist-credentials: false
+          ref: ${{ needs.precheck.outputs.pinned_sha }}
+          persist-credentials: true   # needed to push the consumption tag in the next step; nothing else uses it
+
+      - name: Consume the authorization now, durably -- push an immutable tag for this exact commit
+        env:
+          CONSUMPTION_TAG: ${{ needs.precheck.outputs.consumption_tag }}
+        run: |
+          set -Eeuo pipefail
+          # A plain (non-force) push to a tag ref that already exists is rejected by git itself: this is the
+          # atomic, durable equivalent of the local script's `set -o noclobber` marker file. If this fails, a
+          # concurrent run (or a genuine race since precheck's read) got there first -- refuse, do not retry.
+          git push origin "HEAD:refs/tags/$CONSUMPTION_TAG"
+          echo "authorization consumed: tag $CONSUMPTION_TAG now exists and cannot be reused"
 
       - name: Migration inventory validation
         run: |
+          set -Eeuo pipefail
           ACTUAL="$(cd db/migrations && ls -- *.sql | sort | sha256sum | cut -d' ' -f1)"
           if [ "$ACTUAL" != "$EXPECTED_MIGRATION_MANIFEST_SHA256" ]; then
             echo "::error::db/migrations/*.sql no longer matches the reviewed manifest (expected $EXPECTED_MIGRATION_MANIFEST_SHA256, got $ACTUAL). A file was added, removed or renamed since this workflow was last reviewed -- refusing until re-reviewed."
@@ -111,7 +164,11 @@ jobs:
           NEXUS_PREVIEW_DATABASE_URL: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL }}
           NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
         run: |
-          OUT="$(npx tsx scripts/migration-guard.ts 2>&1)"; CODE=$?
+          set -Eeuo pipefail
+          set +e   # GD11's exit code (78) must be captured, not let errexit abort the script before CODE=$? runs
+          OUT="$(npx tsx scripts/migration-guard.ts 2>&1)"
+          CODE=$?
+          set -e
           echo "$OUT"
           if [ "$CODE" -ne 78 ] || ! echo "$OUT" | grep -q GD11; then
             echo "::error::expected GD11 (code 78); got exit $CODE. Refusing to run the migration runner against an unapproved or misconfigured target."
@@ -122,23 +179,27 @@ jobs:
         id: migrate
         env:
           # Same VERCEL/VERCEL_ENV/VERCEL_GIT_COMMIT_REF as the guard pre-check above: migrations must be
-          # evaluated and run under the SAME dedicated-preview resolution as the real Vercel build, or they would
-          # (a) read plain DATABASE_URL* instead of NEXUS_PREVIEW_DATABASE_URL* (resolveDatabaseConnection only
-          # enters dedicated-preview mode when VERCEL=1 and VERCEL_ENV=preview), and (b) be checked against the
-          # "ci" context, which the committed entry is deliberately NOT approved for (contexts: ["preview"]
-          # only) -- MIGRATION_CONTEXT must NOT be set alongside VERCEL=1 (GD3 refuses that combination).
+          # evaluated and run under the SAME dedicated-preview resolution a real Vercel build would use (this
+          # codebase's resolveDatabaseConnection only enters dedicated-preview mode when VERCEL=1 and
+          # VERCEL_ENV=preview) -- MIGRATION_CONTEXT must NOT also be set (GD3 refuses that combination).
           VERCEL: "1"
           VERCEL_ENV: preview
           VERCEL_GIT_COMMIT_REF: ${{ github.ref_name }}
           MIGRATE_ALLOW_NON_PRODUCTION: "1"
           NEXUS_PREVIEW_DATABASE_URL: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL }}
           NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
-        run: npx tsx scripts/migrate.ts 2>&1 | tee /tmp/migrate.log
+        run: |
+          set -Eeuo pipefail   # pipefail is explicit and load-bearing here: without it, `| tee` would let a
+                                # failed migration exit 0 because tee itself always succeeds
+          npx tsx scripts/migrate.ts > /tmp/migrate.log 2>&1
+          # Captured to a file ONLY; nothing above echoes it to the step log (the "public workflow log" surface)
+          # before F05's sanitization step below has run.
 
       - name: Post-migration verification -- schema_migrations row count matches the reviewed manifest
         env:
           NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
         run: |
+          set -Eeuo pipefail
           EXPECTED_COUNT="$(cd db/migrations && ls -- *.sql | wc -l | tr -d ' ')"
           ACTUAL_COUNT="$(npx tsx -e "
             import { Client } from 'pg';
@@ -154,21 +215,36 @@ jobs:
             exit 1
           fi
 
-      - name: Fail-closed artifact sanitization -- reject any non-text content before the log is ever uploaded
+      - name: Fail-closed, full sanitization -- reuses the previously reviewed sanitize() pattern, never echoes raw output
+        if: always()
         run: |
-          while IFS= read -r -d '' f; do
-            mime="$(file -b --mime-type -- "$f" 2>/dev/null || echo "unknown/unknown")"
-            case "$mime" in
-              text/*|application/json|inode/x-empty) ;;
-              *) echo "::error::unexpected non-text file in the migration log, refusing to upload: $f (detected as $mime)"; exit 1 ;;
-            esac
-          done < <(find /tmp/migrate.log -type f -print0)
-          if grep -qE "postgres(ql)?://|npg_[A-Za-z0-9]" /tmp/migrate.log; then
-            echo "::error::the migration log appears to contain a connection string; refusing to upload"; exit 1
+          set -Eeuo pipefail
+          if [ ! -f /tmp/migrate.log ]; then
+            echo "no migration log was produced (the runner never started) -- nothing to sanitize"
+            exit 0
           fi
+          mime="$(file -b --mime-type -- /tmp/migrate.log 2>/dev/null || echo unknown/unknown)"
+          case "$mime" in
+            text/*|application/json|inode/x-empty) ;;
+            *) echo "::error::the migration log is not plain text (detected as $mime); refusing to process or upload it"; exit 1 ;;
+          esac
+          perl -pi -e '
+            s#postgres(?:ql)?://\S+#<redacted-connection-string>#gi;
+            s#npg_[A-Za-z0-9]+#<redacted>#g;
+            s#(password\s*[=:]\s*)[^\s&"'"'"']+#${1}<redacted>#gi;
+          ' /tmp/migrate.log
+          if grep -qE 'postgres(ql)?://|npg_[A-Za-z0-9]' /tmp/migrate.log; then
+            echo "::error::a secret-shaped string survived sanitization; refusing to echo or upload the log"
+            exit 1
+          fi
+          echo "---- sanitized migration log ----"
+          cat /tmp/migrate.log
+          mv /tmp/migrate.log /tmp/migrate.sanitized.log
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: preview-db-init-log
-          path: /tmp/migrate.log
+          path: /tmp/migrate.sanitized.log
           retention-days: 14
+          if-no-files-found: ignore
