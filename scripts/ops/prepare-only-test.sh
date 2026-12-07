@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# prepare-only-test.sh — executable regression test for B02 (2026-12-07 integration review): proves
-# `--prepare-only` succeeds with NO database credential and NO approval/isolation-approval metadata in its
-# environment -- exactly the shape of the workflow's own "Prepare the disposable worktree and its dependencies"
-# step. Before the fix, this failed outright at the top-of-file NEXUS_INIT_APPROVAL check; this test would have
-# caught that, reproducibly, without needing GitHub Actions itself.
-#
-# Uses a real local clone of THIS repository (its actual db/migrations, matching the script's own embedded
-# inventory and tree-hash pins) rather than a synthetic fake repo, because verify_inventory_at() checks those
-# pins against real file content -- a fake repo with placeholder migrations would fail for an unrelated reason
-# and prove nothing about B02 specifically.
+# prepare-only-test.sh — executable regression test for B02, corrected per the 2026-12-07 final surgical patch
+# (item 1): the PREVIOUS version of this test injected NEXUS_INIT_SOURCE_SHA directly, independently of the
+# workflow's own declared environment -- which is exactly why it passed while the real workflow step (which
+# never set that var) would have failed outright on real GitHub Actions infrastructure. This version instead
+# EXTRACTS the actual "Prepare the disposable worktree and its dependencies" step's `run:` block AND its own
+# `env:` block straight from the real workflow file, substitutes ONLY the one GitHub Actions expression that
+# block contains (`${{ needs.claim.outputs.pinned_sha }}`, which GitHub itself would substitute before bash
+# ever sees the script) with a real, test-supplied SHA, and executes the step's run: block completely
+# unmodified otherwise -- so a missing env var in the real workflow step is caught here, not papered over.
 set -Eeuo pipefail
-SCRIPT="${1:?usage: prepare-only-test.sh <path-to-scripts/ops/nexus-dev-db-init.sh> <path-to-this-repo-checkout>}"
-REPO_SRC="${2:?usage: prepare-only-test.sh <path-to-scripts/ops/nexus-dev-db-init.sh> <path-to-this-repo-checkout>}"
-SCRIPT="$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")"
+WORKFLOW="${1:?usage: prepare-only-test.sh <path-to-.github/workflows/preview-db-init.yml> <path-to-this-repo-checkout>}"
+REPO_SRC="${2:?usage: prepare-only-test.sh <path-to-.github/workflows/preview-db-init.yml> <path-to-this-repo-checkout>}"
 REPO_SRC="$(cd "$REPO_SRC" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -33,31 +31,78 @@ echo "disposable clone HEAD = $SOURCE_SHA (on origin/preview)"
 
 echo
 echo "===================================================================="
-echo "CASE 1 (B02 regression): --prepare-only with NEITHER NEXUS_INIT_APPROVAL NOR"
-echo "        NEXUS_INIT_ISOLATION_APPROVAL set, and NO database credential -- exactly the workflow's"
-echo "        'Prepare the disposable worktree and its dependencies' step's own environment shape."
+echo "Extracting the ACTUAL 'Prepare the disposable worktree and its dependencies' step -- its run: block"
+echo "AND its own env: block -- from the real workflow file. The ONLY substitution made is for the single"
+echo "GitHub Actions expression that env: block contains; everything else runs exactly as declared."
 echo "===================================================================="
-WORKDIR="$WORK/prepared-worktree"
+python3 -c "
+import yaml, json, sys
+d = yaml.safe_load(open('$WORKFLOW'))
+for s in d['jobs']['init']['steps']:
+    if s.get('id') == 'prepare':
+        open('$WORK/step.sh', 'w').write(s['run'])
+        json.dump(s.get('env') or {}, open('$WORK/step_env.json', 'w'))
+        sys.exit(0)
+sys.exit('id: prepare step not found')
+" || { echo "FAIL: could not extract the prepare step (id: prepare) from $WORKFLOW" >&2; exit 2; }
+[[ -s "$WORK/step.sh" ]] || { echo "FAIL: extracted step.sh is empty" >&2; exit 2; }
+
+# Build the real env: this step actually declares, substituting the one GitHub Actions expression a real
+# workflow run would substitute -- not adding anything the workflow file does not itself already declare.
+declare -a ENV_ASSIGNMENTS=()
+while IFS=$'\t' read -r key val; do
+  val="${val//\$\{\{ needs.claim.outputs.pinned_sha \}\}/$SOURCE_SHA}"
+  ENV_ASSIGNMENTS+=("$key=$val")
+done < <(python3 -c "
+import json
+for k, v in json.load(open('$WORK/step_env.json')).items():
+    print(f'{k}\t{v}')
+")
+echo "step's own declared env, after GitHub-Actions-style substitution: ${ENV_ASSIGNMENTS[*]:-(none declared)}"
+
+echo
+echo "===================================================================="
+echo "CASE 1 (B02 + item-1 regression): run the ACTUAL step exactly as declared -- its own env:, nothing"
+echo "        injected independently by this test. GITHUB_WORKSPACE and RUNNER_TEMP are the only values this"
+echo "        harness supplies beyond the step's own declared env, because the real runner supplies those"
+echo "        itself and the step's run: block reads them directly (same as every other step in this file)."
+echo "===================================================================="
 set +e
-unset NEXUS_INIT_APPROVAL NEXUS_INIT_ISOLATION_APPROVAL NEXUS_PREVIEW_DATABASE_URL NEXUS_PREVIEW_DATABASE_URL_UNPOOLED || true
-OUT1="$(NEXUS_INIT_SOURCE_SHA="$SOURCE_SHA" timeout 180 bash "$SCRIPT" --prepare-only --repo "$CLONE" --workdir "$WORKDIR" 2>&1)"; RC1=$?
+OUT1="$(env -i PATH="$PATH" HOME="${HOME:-/root}" GITHUB_WORKSPACE="$CLONE" RUNNER_TEMP="$WORK/runnertmp" GITHUB_OUTPUT="$WORK/github_output" \
+  "${ENV_ASSIGNMENTS[@]}" bash "$WORK/step.sh" 2>&1)"; RC1=$?
 set -e
 echo "$OUT1" | tail -15
-check "prepare-only (no approval/isolation/credential vars): succeeds (exit 0)" "0" "$RC1"
-check "prepare-only: never fails on NEXUS_INIT_APPROVAL (the B02 defect)" "true" "$(grep -q 'NEXUS_INIT_APPROVAL env var is required' <<<"$OUT1" && echo false || echo true)"
-check "prepare-only: worktree was actually built" "true" "$([[ -d "$WORKDIR/.git" || -f "$WORKDIR/.git" ]] && echo true || echo false)"
-check "prepare-only: dependencies were installed into it" "true" "$([[ -d "$WORKDIR/node_modules/.bin" ]] && echo true || echo false)"
+check "the actual workflow step (its own declared env): succeeds (exit 0)" "0" "$RC1"
+check "never fails on NEXUS_INIT_SOURCE_SHA env var is required (item 1's defect)" "true" "$(grep -q 'NEXUS_INIT_SOURCE_SHA env var is required' <<<"$OUT1" && echo false || echo true)"
+WORKDIR_OUT="$(grep -m1 '^workdir=' "$WORK/github_output" 2>/dev/null | tail -1 | cut -d= -f2)"
+check "step output 'workdir' was written" "true" "$([[ -n "$WORKDIR_OUT" ]] && echo true || echo false)"
+check "the worktree was actually built at that path" "true" "$([[ -n "$WORKDIR_OUT" && ( -d "$WORKDIR_OUT/.git" || -f "$WORKDIR_OUT/.git" ) ]] && echo true || echo false)"
+check "dependencies were installed into it" "true" "$([[ -n "$WORKDIR_OUT" && -d "$WORKDIR_OUT/node_modules/.bin" ]] && echo true || echo false)"
 echo
 
 echo "===================================================================="
-echo "CASE 2 (sanity, unrelated to B02): the normal (non-prepare-only) path STILL correctly requires"
-echo "        NEXUS_INIT_APPROVAL -- the fix only removed the requirement for --prepare-only, not everywhere."
+echo "CASE 2 (demonstrates WHY case 1 must use the step's own declared env, not an independently injected"
+echo "        one): running the SAME extracted step.sh with NOTHING set beyond GITHUB_WORKSPACE/RUNNER_TEMP"
+echo "        -- i.e. simulating what this test would have shown BEFORE item 1's workflow fix was applied,"
+echo "        when the step declared no env: at all -- correctly fails."
 echo "===================================================================="
 set +e
-OUT2="$(NEXUS_INIT_SOURCE_SHA="$SOURCE_SHA" bash "$SCRIPT" --repo "$CLONE" --approval "NEXUS-TEST-000000" --isolation-approval "NEXUS-TEST-ISO-000" --out "$WORK/out" 2>&1)"; RC2=$?
+OUT2="$(env -i PATH="$PATH" HOME="${HOME:-/root}" GITHUB_WORKSPACE="$CLONE" RUNNER_TEMP="$WORK/runnertmp2" GITHUB_OUTPUT="$WORK/github_output2" \
+  bash "$WORK/step.sh" 2>&1)"; RC2=$?
 set -e
-check "normal path without NEXUS_INIT_APPROVAL env var: still refused" "true" "$([[ "$RC2" != 0 ]] && echo true || echo false)"
-check "normal path: error still names NEXUS_INIT_APPROVAL" "true" "$(grep -q 'NEXUS_INIT_APPROVAL env var is required' <<<"$OUT2" && echo true || echo false)"
+check "without the step's own declared env: fails (nonzero)" "true" "$([[ "$RC2" != 0 ]] && echo true || echo false)"
+check "without it: fails on exactly the missing var item 1 reported" "true" "$(grep -q 'NEXUS_INIT_SOURCE_SHA env var is required' <<<"$OUT2" && echo true || echo false)"
+
+echo
+echo "===================================================================="
+echo "CASE 3 (sanity, unrelated to item 1): the normal (non-prepare-only) path still correctly requires"
+echo "        NEXUS_INIT_APPROVAL -- confirms this patch did not touch that B02 fix."
+echo "===================================================================="
+set +e
+OUT3="$(NEXUS_INIT_SOURCE_SHA="$SOURCE_SHA" bash "$REPO_SRC/scripts/ops/nexus-dev-db-init.sh" --repo "$CLONE" --approval "NEXUS-TEST-000000" --isolation-approval "NEXUS-TEST-ISO-000" --out "$WORK/out" 2>&1)"; RC3=$?
+set -e
+check "normal path without NEXUS_INIT_APPROVAL env var: still refused" "true" "$([[ "$RC3" != 0 ]] && echo true || echo false)"
+check "normal path: error still names NEXUS_INIT_APPROVAL" "true" "$(grep -q 'NEXUS_INIT_APPROVAL env var is required' <<<"$OUT3" && echo true || echo false)"
 
 echo
 echo "===================================================================="

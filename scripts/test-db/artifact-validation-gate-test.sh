@@ -34,6 +34,12 @@ run_gate() { # out_dir
   OUT_DIR="$out_dir" GITHUB_OUTPUT="$ghout" bash "$WORK/gate.sh" >/dev/null 2>&1 || true
   grep '^validated=' "$ghout" | tail -1 | cut -d= -f2
 }
+run_gate_zip_path() { # out_dir -- the exact validated_zip_path output, or empty if never written
+  local out_dir="$1" ghout="$WORK/github_output"
+  : > "$ghout"
+  OUT_DIR="$out_dir" GITHUB_OUTPUT="$ghout" bash "$WORK/gate.sh" >/dev/null 2>&1 || true
+  grep '^validated_zip_path=' "$ghout" | tail -1 | cut -d= -f2-
+}
 
 echo "===================================================================="
 echo "CASE 1: no report directory at all -> never validated"
@@ -78,6 +84,24 @@ echo "sample report content" > "$WORK/valid/inner/report.txt"
 (cd "$WORK/valid" && zip -qr REPORT.zip inner)
 sha256sum "$WORK/valid/REPORT.zip" | cut -d' ' -f1 > "$WORK/valid/REPORT.sha256"
 check "genuinely valid zip + matching sha256: validated=true" "true" "$(run_gate "$WORK/valid")"
+check "validated_zip_path output is the exact, specific file (item 2)" "$WORK/valid/REPORT.zip" "$(run_gate_zip_path "$WORK/valid")"
+echo
+
+echo "===================================================================="
+echo "CASE 5b (final surgical patch, item 2): the SAME genuinely valid, properly validated zip as case 5,"
+echo "        but with a SECOND, unrelated, never-validated zip ALSO present in the report directory --"
+echo "        reproduces what ChatGPT reported (a successful validation alongside an additional unvalidated"
+echo "        archive). Before this fix, 'find ... | head -1' would validate one and silently ignore the"
+echo "        other, while upload-artifact's old *.zip glob would have published BOTH anyway."
+echo "===================================================================="
+mkdir -p "$WORK/two-archives/inner"
+echo "sample report content" > "$WORK/two-archives/inner/report.txt"
+(cd "$WORK/two-archives" && zip -qr REPORT.zip inner)
+sha256sum "$WORK/two-archives/REPORT.zip" | cut -d' ' -f1 > "$WORK/two-archives/REPORT.sha256"
+echo "an unrelated archive this gate never validated" > "$WORK/two-archives/unexpected-inner.txt"
+(cd "$WORK/two-archives" && zip -q UNEXPECTED.zip unexpected-inner.txt)
+check "two archives present: validated=false (refuses to guess or publish either)" "false" "$(run_gate "$WORK/two-archives")"
+check "two archives present: no validated_zip_path is ever emitted" "" "$(run_gate_zip_path "$WORK/two-archives")"
 echo
 
 echo "===================================================================="

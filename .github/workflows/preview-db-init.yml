@@ -191,7 +191,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned (B06)
         with:
           ref: ${{ needs.claim.outputs.pinned_sha }}
-          persist-credentials: false   # init never pushes anything; the claim already happened in the other job
+          # 2026-12-07 correction (final surgical patch, item 3): true, not false -- the new "Durable claim
+          # readback" step below needs read access to fetch origin/$CLAIMS_BRANCH. This still never grants
+          # push: the job's own `permissions: contents: read` (set above) caps the token this checkout step
+          # configures to read-only, so persist-credentials here cannot let init push anything, only fetch.
+          persist-credentials: true
           fetch-depth: 0   # item 5: ci/nexus-dev-db-init.sh's own stage 2 does `git merge-base --is-ancestor` and
                             # `git worktree add` against this exact commit -- both need real history, not the
                             # shallow, single-commit checkout actions/checkout gives by default (the same class of
@@ -208,6 +212,42 @@ jobs:
             exit 1
           fi
           echo "Migration inventory (full content) matches the reviewed manifest ($ACTUAL)."
+
+      # 2026-12-07 correction (final surgical patch, item 3): independently re-reads the DURABLE, git-committed
+      # claim record itself -- not merely the `claim` job's own outputs (ephemeral GITHUB_OUTPUT values, passed
+      # between jobs, but never themselves re-checked against what was actually committed). The claim job's
+      # outputs and the committed claim file SHOULD always agree -- they are produced by the same run -- but
+      # this step treats "should" as something to verify, not assume: the one thing actually durable and
+      # checkable after the fact is the committed file on ops/preview-db-init-claims, so that is what gets
+      # read back and matched, field by field, before anything below this step touches a database secret. No
+      # database credential is needed for this step -- it is a git fetch and a text comparison.
+      - name: Durable claim readback -- independently verify the committed marker before any secret is used
+        env:
+          CLAIM_APPROVAL: ${{ needs.claim.outputs.approval }}
+          CLAIM_PINNED_SHA: ${{ needs.claim.outputs.pinned_sha }}
+        run: |
+          set -Eeuo pipefail
+          git fetch --quiet origin "$CLAIMS_BRANCH"
+          CLAIM_FILE="state/${CLAIM_APPROVAL}.used"
+          MARKER="$(git show "origin/$CLAIMS_BRANCH:$CLAIM_FILE" 2>/dev/null)" || {
+            echo "::error::no durable claim marker found at origin/$CLAIMS_BRANCH:$CLAIM_FILE for approval $CLAIM_APPROVAL -- refusing to run against an authorization that was never actually durably committed"
+            exit 1
+          }
+          field() { printf '%s\n' "$MARKER" | grep "^$1: " | head -1 | cut -d' ' -f2-; }
+          M_APPROVAL="$(field approval)"
+          M_SHA="$(field approved_sha)"
+          M_INVENTORY="$(field approved_migration_inventory_sha256)"
+          M_RUN_ID="$(field run_id)"
+          M_RUN_ATTEMPT="$(field run_attempt)"
+          FAIL=0
+          check() { if [[ "$2" != "$3" ]]; then echo "::error::claim marker mismatch on $1: marker has '$2', this run has '$3' -- refusing"; FAIL=1; fi; }
+          check "approval reference" "$M_APPROVAL" "$CLAIM_APPROVAL"
+          check "approved source SHA" "$M_SHA" "$CLAIM_PINNED_SHA"
+          check "approved migration inventory sha256" "$M_INVENTORY" "$EXPECTED_MIGRATION_MANIFEST_SHA256"
+          check "GitHub workflow run ID" "$M_RUN_ID" "$GITHUB_RUN_ID"
+          check "run attempt" "$M_RUN_ATTEMPT" "$GITHUB_RUN_ATTEMPT"
+          [[ "$FAIL" == 0 ]] || { echo "::error::one or more fields in the durable claim marker did not match this run; refusing to proceed to any secret-consuming step"; exit 1; }
+          echo "durable claim marker independently verified: approval, approved SHA, migration inventory, run ID and run attempt all match."
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, pinned (B06)
         with:
@@ -246,6 +286,14 @@ jobs:
       # own env: block never names either database secret, so npm-ci-equivalent work here can never inherit one.
       - name: Prepare the disposable worktree and its dependencies (no database secret in this step)
         id: prepare
+        env:
+          # 2026-12-07 correction (final surgical patch, item 1): --prepare-only's own code path builds the
+          # disposable worktree AT this exact commit (scripts/ops/nexus-dev-db-init.sh requires this env var
+          # unconditionally, even for --prepare-only -- see its own top-of-file note). This step never had it,
+          # so --prepare-only failed outright at that script's line 125 on real GitHub Actions infrastructure.
+          # No database secret is added here -- this is the one piece of non-secret metadata --prepare-only
+          # genuinely needs.
+          NEXUS_INIT_SOURCE_SHA: ${{ needs.claim.outputs.pinned_sha }}
         run: |
           set -Eeuo pipefail
           WORKDIR="$RUNNER_TEMP/nexus-init-worktree"
@@ -324,10 +372,21 @@ jobs:
           if [[ -z "$OUT_DIR" || ! -d "$OUT_DIR" ]]; then
             echo "no report directory was produced -- nothing to validate or publish"; exit 0
           fi
-          ZIP="$(find "$OUT_DIR" -maxdepth 1 -name '*.zip' | head -1)"
-          if [[ -z "$ZIP" ]]; then
+          # 2026-12-07 correction (final surgical patch, item 2): count every zip, not just the first. This
+          # gate validates exactly ONE file; if more than one exists, upload-artifact's glob would otherwise
+          # publish the others WITHOUT this gate ever having looked at them -- an unvalidated archive
+          # published alongside a validated one is exactly as unsafe as publishing one with no gate at all.
+          # An unexpected extra archive is itself a reason to refuse, not something to silently ignore by
+          # picking one and discarding the rest.
+          mapfile -d '' ZIPS < <(find "$OUT_DIR" -maxdepth 1 -name '*.zip' -print0)
+          if [[ "${#ZIPS[@]}" == 0 ]]; then
             echo "no zip was produced -- nothing to validate or publish"; exit 0
           fi
+          if [[ "${#ZIPS[@]}" -gt 1 ]]; then
+            echo "::warning::$OUT_DIR contains ${#ZIPS[@]} zip files, expected exactly one (${ZIPS[*]}) -- refusing to guess which one to publish, or to publish any of them"
+            exit 0
+          fi
+          ZIP="${ZIPS[0]}"
           SHA_FILE="${ZIP%.zip}.sha256"
           if [[ ! -f "$SHA_FILE" ]]; then
             echo "::warning::$ZIP exists but its paired .sha256 file is missing -- the packaging process likely did not finish (interrupted before its own final validation completed); refusing to publish it"
@@ -344,12 +403,18 @@ jobs:
             exit 0
           fi
           echo "validated: $ZIP integrity confirmed, matches its own recorded sha256 ($ACTUAL_SHA)"
+          # The EXACT, specific path -- never re-derived from a glob by any step downstream of this one.
+          echo "validated_zip_path=$ZIP" >> "$GITHUB_OUTPUT"
           echo "validated=true" >> "$GITHUB_OUTPUT"
 
+      # 2026-12-07 correction (final surgical patch, item 2): path is the EXACT file the gate above validated,
+      # never a glob. A glob here would publish any OTHER zip the gate found and refused to pick between (or
+      # any zip that landed in $OUT_DIR for an unrelated reason) alongside, or instead of, the one actually
+      # checked -- the gate's own validation would then cover only SOME of what gets published, not all of it.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, pinned (B06)
         if: always() && steps.validate.outputs.validated == 'true'
         with:
           name: preview-db-init-log
-          path: ${{ steps.migrate.outputs.out_dir }}/*.zip
+          path: ${{ steps.validate.outputs.validated_zip_path }}
           retention-days: 14
           if-no-files-found: error
