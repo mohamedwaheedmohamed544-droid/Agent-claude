@@ -211,3 +211,33 @@ DATABASE_URL='…' DATABASE_URL_UNPOOLED='…' npx tsx scripts/migration-guard.t
 ```
 
 Its output columns are: variable name, fingerprint, direct or pooled, and role.
+
+## 3. Resolving GD8 for `preview` (control-plane approval, 2026-12-07)
+
+- **Status:** owner-approved via chat, control-plane evidence (not an executed authentication-rejection
+  test — this workspace has no network path to any Postgres endpoint and no connected operator machine to run
+  one from). Same authorization kind as the `personalization/cop-integration` entry above.
+- **Target:** the Neon branch Vercel/Neon already auto-provisioned for the `preview` git branch (database
+  `neondb`, host `ep-noisy-waterfall-be5bhk4q.c-9.us-east-2.aws.neon.tech`), confirmed via the Neon console's
+  Branches view to be its own branch and compute endpoint, a child of `production`, not shared storage.
+- **Role:** `nexus_preview_branch_runner`, created directly via the Neon SQL Editor on the `preview` branch on
+  2026-12-06, after that branch already existed as an independent fork — distinct from the branch's inherited
+  default owner role `neondb_owner`, and from `personalization/cop-integration`'s `nexus_preview_runner`.
+- **Why not an executed authentication-rejection test:** raw TCP to the Neon host is refused by this
+  environment's firewall (confirmed directly), and no Remote Control computer was available either. The owner
+  reviewed the Neon branch-separation evidence above and approved on that basis, consistent with the
+  `credentialIsolation: "control-plane"` category this project's own schema already defines and already uses
+  for the `personalization/cop-integration` entry.
+- **Approval reference:** NEXUS-PREVIEW-BRANCH-20261207-01.
+- **Resulting entry** (see `config/migration-targets.json`):
+
+```json
+{
+  "label": "preview/preview (Vercel/Neon auto-provisioned per-branch database, dedicated role)",
+  "fingerprint": "deec431c3fe3a1fd425c4e1f43396dac76964ae530507b4945205b92a2c1c89e",
+  "endpoint": "direct",
+  "contexts": ["preview"],
+  "roles": ["nexus_preview_branch_runner"],
+  "gitRefs": ["preview"]
+}
+```

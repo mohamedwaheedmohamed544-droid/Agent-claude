@@ -145,6 +145,26 @@
         "evidenceSha256": "58b3e864ab86c9521863b64ded40315f8f3762d403b71f2ab99f99ed84a24fde",
         "recordedAt": "2026-12-05T19:24:30.491Z"
       }
+    },
+    {
+      "label": "preview/preview (Vercel/Neon auto-provisioned per-branch database, dedicated role)",
+      "fingerprint": "deec431c3fe3a1fd425c4e1f43396dac76964ae530507b4945205b92a2c1c89e",
+      "endpoint": "direct",
+      "contexts": [
+        "preview"
+      ],
+      "roles": [
+        "nexus_preview_branch_runner"
+      ],
+      "gitRefs": [
+        "preview"
+      ],
+      "authorization": {
+        "credentialIsolation": "control-plane (owner-approved; NOT an executed authentication test)",
+        "approvalReference": "NEXUS-PREVIEW-BRANCH-20261207-01",
+        "evidenceSha256": "104967b2c02f68dee0e7fd0bd48fa202001b3306f0efa24e3de19e8cc1463870",
+        "recordedAt": "2026-12-07T00:00:00.000Z"
+      }
     }
   ]
 }
