@@ -67,7 +67,25 @@ const REQUIRED_CHECKS = [
   "Preview credential is rejected by production",
 ];
 
+/**
+ * DISABLED (2026-12-07 F03): this whole verify/apply pipeline, and its companion evidence gatherer
+ * (preview-target-evidence.ts), assume ONE identity per Preview target (report.identity, proposedEntry.roles) —
+ * the model from before the migrationRoles/runtimeRoles role-separation correction. Redesigning both for a
+ * TWO-identity report (one for the migration/direct connection, one for the runtime/pooled connection) is a
+ * larger change than that correction's scope, so until it exists this tool refuses to run at all rather than
+ * silently validating a shape it was never updated to understand, or silently approving a single-role entry
+ * that would no longer match what the resolver actually checks. Re-enable only once a rewritten version
+ * verifies BOTH identities independently (see src/lib/db-env.ts's migrationRolesOf/runtimeRolesOf) and this
+ * comment is removed along with the guard below.
+ */
+const DISABLED_REASON = "apply-preview-target.ts is disabled pending a rewrite for the migrationRoles/runtimeRoles role-separation schema (2026-12-07, F03) — it still assumes one identity per target and must not be used to verify or write an entry until it is updated";
+
 export function verifyReport(report: Report, config: TargetConfig, opts: VerifyOptions = {}): Verification {
+  return { ok: false, problems: [DISABLED_REASON], simulation: [], credentialEvidence: "pending" };
+}
+
+/** Unreachable while the function above returns immediately; kept so the eventual rewrite has less to re-derive. */
+function verifyReportImpl(report: Report, config: TargetConfig, opts: VerifyOptions = {}): Verification {
   const problems: string[] = [];
   const simulation: Verification["simulation"] = [];
   if (report.tool !== "preview-target-evidence") problems.push("not a preview-target-evidence report");
@@ -155,6 +173,7 @@ export function verifyReport(report: Report, config: TargetConfig, opts: VerifyO
 }
 
 if (process.argv[1]?.endsWith("apply-preview-target.ts")) {
+  console.error(`[apply-preview-target] DISABLED: ${DISABLED_REASON}`);
   const i = process.argv.indexOf("--report");
   if (i < 0) { console.error("usage: --report <report.json> [--simulate-only | --write] [--control-plane-approval <reference> --approved-role <r> --approved-database <d> --approved-git-ref <g>]"); process.exit(2); }
   const argOf = (n: string) => { const k = process.argv.indexOf(`--${n}`); return k > 0 ? process.argv[k + 1] : undefined; };

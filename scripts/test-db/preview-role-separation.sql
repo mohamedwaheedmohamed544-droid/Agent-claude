@@ -20,13 +20,39 @@ GRANT CONNECT ON DATABASE nexus_development TO nexus_preview_runtime;
 GRANT USAGE ON SCHEMA public TO nexus_preview_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nexus_preview_runtime;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nexus_preview_runtime;
--- So a FUTURE migration's new tables are usable by the runtime role without re-running this grant:
+-- So a FUTURE migration's new tables/sequences are usable by the runtime role without re-running this grant:
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nexus_preview_runtime;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO nexus_preview_runtime;
--- Deliberately NOT granted: CREATEDB, CREATEROLE, SUPERUSER, BYPASSRLS, neon_superuser membership, or any DDL
--- privilege (CREATE on the schema/database). Verify after creating it:
---   SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication FROM pg_roles WHERE rolname = 'nexus_preview_runtime';
--- Expected: all four boolean columns false.
+-- Functions: Postgres already grants EXECUTE to PUBLIC by default on every new function unless a migration
+-- explicitly revokes it, so the runtime role can already call any trigger function or future direct-call
+-- function without this -- stated explicitly anyway, for an auditable, non-implicit grant record rather than
+-- relying on an easily-overlooked platform default:
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO nexus_preview_runtime;
+-- Current schema check (2026-12-07): every function in db/migrations through 044_shadow_pricing.sql is a
+-- trigger function (platform_audit_log_immutable, skills_tsv_update, billing_append_only, rate_card_lock) --
+-- Postgres fires these automatically regardless of the triggering role's own EXECUTE grant, so no app code
+-- calls any function directly today; this default-privilege line is forward cover for if that changes.
+
+-- Explicit, defense-in-depth denial of DDL/administrative privileges (belt-and-braces: none of these were ever
+-- granted above, and PostgreSQL 15+ no longer grants schema CREATE to PUBLIC by default either, but an explicit
+-- REVOKE here means this role's lack of DDL rights does not depend on remembering that default):
+REVOKE CREATE ON SCHEMA public FROM nexus_preview_runtime;
+REVOKE CREATE ON DATABASE nexus_development FROM nexus_preview_runtime;
+REVOKE ALL ON SCHEMA public FROM PUBLIC; -- harmless if already revoked; ensures no other role inherits schema CREATE via PUBLIC
+
+-- Verify after creating it -- run this and confirm every column reads exactly as noted:
+--   SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
+--     FROM pg_roles WHERE rolname = 'nexus_preview_runtime';
+--   -- expected: rolsuper=false, rolcreaterole=false, rolcreatedb=false, rolreplication=false, rolbypassrls=false
+--   SELECT pg_has_role('nexus_preview_runtime', 'neon_superuser', 'member');
+--   -- expected: false
+--   SELECT has_schema_privilege('nexus_preview_runtime', 'public', 'CREATE') AS can_create_in_schema,
+--          has_database_privilege('nexus_preview_runtime', 'nexus_development', 'CREATE') AS can_create_database_objects;
+--   -- expected: both false
+--   SELECT table_name, privilege_type FROM information_schema.role_table_grants
+--     WHERE grantee = 'nexus_preview_runtime' ORDER BY table_name, privilege_type;
+--   -- expected: only SELECT, INSERT, UPDATE, DELETE rows -- no TRUNCATE, TRIGGER, REFERENCES unless a
+--   -- specific table genuinely needs them (none does as of 044_shadow_pricing.sql)
 
 -- ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- 2. Rotate the existing migration role's password (invalidates any deployment that captured the old one).

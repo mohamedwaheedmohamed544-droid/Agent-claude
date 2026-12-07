@@ -64,7 +64,8 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
   // folded in below: a prior turn can embed confidential content into this one's prompt via historyText
   // (see planner.ts), so this call must be classified at least as high as anything history is about to carry in.
   // A row with no classification (every message inserted before this correction) defaults to "internal" via
-  // maxLevel()/rank()'s existing null-handling -- additive only, documented in DECISION_REGISTER.md §E.
+  // maxLevel()/rank()'s existing null-handling -- additive only, but this default is NOT an affirmed policy
+  // choice for the historical backlog: see the open decision D-KM3-LEGACY in DECISION_REGISTER.md §E.
   const history = (await query<{ role: "user" | "assistant"; content: string; metadata: { classification?: string } }>(
     `SELECT role, content, metadata FROM messages WHERE conversation_id=$1 AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 12`,
     [conversationId],

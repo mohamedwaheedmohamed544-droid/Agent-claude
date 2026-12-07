@@ -62,13 +62,21 @@ The first COP package (PR-1.1) needed D2, D2a, D10, D17, D21, D22, D26 and D28; 
 
 BLK-8 (PostgreSQL version: **18**, per the owner's verified finding; local PostgreSQL 18 regression added), BLK-9 (cron headroom), BLK-10 (single primary), BLK-13 (`DATABASE_URL` in production builds), BLK-14 (test server of the production major version), BLK-15 (MG5/MG23 before PR-1.2), BLK-16 (Preview and Development isolated from production). None can be verified from this workspace.
 
-## E. KM-3 classification propagation (2026-12-07 correction)
+## E. KM-3 classification propagation (2026-12-07 correction; revised 2026-12-07 QA round 2)
 
-- **Documented behavior, not a decision:** a conversation-history message with no `classification` in its
-  `metadata` (every message inserted before this correction shipped) is treated as **`internal`** when folded
-  into a later turn's classification via `maxLevel()` — the same default `rank()` already used everywhere a
-  classification is missing or unrecognized. This is additive only: it can raise a turn's computed
-  classification above what its own fresh memory/attachments would give, never lower it below that baseline.
+- **D-KM3-LEGACY — open, needs an owner decision (current code behavior is NOT an affirmed policy choice):**
+  how should a conversation-history message with no `classification` in its `metadata` (every message inserted
+  before this correction shipped — there is no way to know in hindsight what it actually discussed) be treated
+  when folded into a later turn's classification?
+
+  | Option | Behavior | Tradeoff |
+  |---|---|---|
+  | **(a) Current code default: treat as `internal`** | Uses the same `rank()` default already applied everywhere a classification is missing or unrecognized; additive only (can raise a turn's classification above its own fresh memory/attachments, never lower it) | **Risk:** a legacy message that actually discussed confidential or restricted material, simply never tagged (the classification system did not exist yet), is under-classified going forward — exactly the class of bug this correction exists to close, just for the *pre-correction* backlog instead of the live bug |
+  | **(b) Conservative: treat as `restricted` (the highest level)** | An unclassified legacy message can only ever raise, never risk under-classifying, a later turn that quotes it back | **Cost:** likely raises many ordinary old conversations to the strictest level, which (i) can trigger `no_approved_provider` refusals for workspaces whose approved-provider policy doesn't cover `restricted`, and (ii) may route routine follow-ups through fewer, possibly costlier providers, for conversations that were never actually sensitive — a real, measurable UX and cost regression, not a free safety margin |
+  | **(c) Backfill:** classify the historical backlog once, out of band (e.g. a one-time job that scores or flags old messages), then (a) applies only to genuinely new, unscored gaps | Removes the false binary between (a) and (b) | Needs its own scoping, cost and approach (heuristic? LLM-scored? manual?) — not attempted here, and itself needs owner approval before running against any real conversation data |
+
+  **Not decided here.** This correction documents the current code behavior (option a) as what ships today,
+  explicitly flagged as unreviewed rather than endorsed, pending this decision.
 - **Open, unresolved dependency — not addressed by this correction:** classification of **task/step
   instructions** derived from a plan (handed to agents via `createTaskFromPlan`) is a separate propagation path
   from the planner-call fix above, and remains unimplemented. It depends on **D-R1**'s runtime-context order
@@ -76,4 +84,4 @@ BLK-8 (PostgreSQL version: **18**, per the owner's verified finding; local Postg
   implementation packages have not started. Until `RT-2` exists, an agent executing a task step derived from
   confidential or restricted planning context has no classification signal attached to that step's instruction
   text itself — only the ORIGINATING conversation's messages and the planner's own LLM call are classified by
-  this correction.
+  this correction. **RT-1, RT-2 and RT-3 all remain explicitly unresolved** — nothing in this round starts them.
