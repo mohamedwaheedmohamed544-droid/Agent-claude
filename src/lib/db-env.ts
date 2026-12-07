@@ -13,11 +13,22 @@
  *  - Dedicated Preview mode: on Vercel, VERCEL_ENV=preview, and VERCEL_GIT_COMMIT_REF is a branch authorized by a
  *    Preview entry in config/migration-targets.json. ONLY NEXUS_PREVIEW_DATABASE_URL (pooled, runtime) and
  *    NEXUS_PREVIEW_DATABASE_URL_UNPOOLED (direct, migrations) are used; DATABASE_URL* are never read. Both must parse
- *    strictly and require TLS; they must name the same endpoint (the pooled host may differ only by "-pooler"), port,
- *    database and role; the direct one must not be pooled; the direct connection must be the authorized target
- *    (fingerprint and role) for that branch. Otherwise: refused.
+ *    strictly and require TLS, and must name the same endpoint (the pooled host may differ only by "-pooler"), port
+ *    and database — but, as of the 2026-12-07 role-separation correction, NOT necessarily the same role: the
+ *    pooled (runtime) connection's role is checked against the target's `runtimeRoles`, and the direct (migration)
+ *    connection's role against `migrationRoles`, independently, each least-privilege for its own job. (`roles` is
+ *    kept only for the single-connection local/CI entries, which have no pooled/direct split.) The direct
+ *    connection must not be pooled; both roles must be the authorized ones for that branch. Otherwise: refused.
  *  - The dedicated variables anywhere else (another branch, another environment, off Vercel, or with missing
  *    metadata) are refused: an approved Preview can never silently fall back to standard mode.
+ *  - 2026-12-07 correction: an UNAUTHORIZED Preview branch (VERCEL_ENV=preview, but no Preview entry in
+ *    config/migration-targets.json names this exact VERCEL_GIT_COMMIT_REF) never falls back to standard mode
+ *    either — it is refused outright, for both the migration guard AND runtimeDatabaseUrl(). Previously an
+ *    unregistered Preview branch fell through to plain DATABASE_URL/DATABASE_URL_UNPOOLED (whatever the Neon
+ *    integration auto-provisioned for that git branch); the migration guard already refused to migrate against
+ *    an unapproved target (GD8), but runtimeDatabaseUrl() had no such check, so the LIVE app would still connect
+ *    to and serve real traffic against that unverified, possibly production-derived database. Now it does not
+ *    connect at all. Standard mode remains exactly as before for Production and Development.
  *  - Everywhere else (Production, Development, local, CI) behaviour is unchanged: runtime DATABASE_URL; migrations
  *    DATABASE_URL_UNPOOLED on Vercel, or DATABASE_URL_UNPOOLED ?? DATABASE_URL off Vercel — now strictly parsed
  *    (malformed or redirecting strings are refused; TLS is not required there, as before).
@@ -31,7 +42,17 @@ export const PREVIEW_DIRECT_VAR = "NEXUS_PREVIEW_DATABASE_URL_UNPOOLED";
 
 type Env = Record<string, string | undefined>;
 export type DbVariable = "DATABASE_URL" | "DATABASE_URL_UNPOOLED" | typeof PREVIEW_POOLED_VAR | typeof PREVIEW_DIRECT_VAR;
-export interface PreviewTarget { fingerprint: string; roles?: string[]; gitRefs?: string[]; contexts: string[] }
+export interface PreviewTarget {
+  fingerprint: string;
+  /** Single-connection entries only (local/CI): the one role, checked against that one connection. */
+  roles?: string[];
+  /** Dedicated-preview entries: the direct (migration) connection's role must be one of these. Falls back to `roles` when absent. */
+  migrationRoles?: string[];
+  /** Dedicated-preview entries: the pooled (runtime) connection's role must be one of these. Falls back to `roles` when absent. */
+  runtimeRoles?: string[];
+  gitRefs?: string[];
+  contexts: string[];
+}
 export type DbErrorKind = "malformed" | "redirect" | "tls" | "inconsistent" | "metadata" | "missing" | "pooled" | "unauthorized" | "ambiguous";
 export interface DbConnection {
   mode: "dedicated-preview" | "standard";
@@ -102,6 +123,19 @@ export function sameConnectionTarget(a: ParsedConnection, b: ParsedConnection): 
   return a.endpoint === b.endpoint && a.port === b.port && a.database === b.database && a.role === b.role;
 }
 
+/**
+ * Same database, but the role may differ (2026-12-07 role-separation correction): used between a dedicated
+ * Preview's pooled and direct connections, which are meant to authenticate as two different, independently
+ * least-privileged roles on the one physical database — never the same equality check as `sameConnectionTarget`.
+ */
+export function sameConnectionEndpoint(a: ParsedConnection, b: ParsedConnection): boolean {
+  return a.endpoint === b.endpoint && a.port === b.port && a.database === b.database;
+}
+
+/** `migrationRoles`/`runtimeRoles` when set, else the shared `roles` (single-connection entries). Never both unset and non-empty-checked here; validateConfig enforces that at least one pair exists for preview/development. */
+export const migrationRolesOf = (t: Pick<PreviewTarget, "roles" | "migrationRoles">): string[] | undefined => t.migrationRoles ?? t.roles;
+export const runtimeRolesOf = (t: Pick<PreviewTarget, "roles" | "runtimeRoles">): string[] | undefined => t.runtimeRoles ?? t.roles;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The resolver.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -137,11 +171,18 @@ export function resolveDatabaseConnection(env: Env, previewTargets: PreviewTarge
     if (!p.ok) return fail(`${PREVIEW_POOLED_VAR}: ${p.reason}`, p.kind);
     const d = parseConnectionString(dedDirect, { requireTls: true });
     if (!d.ok) return fail(`${PREVIEW_DIRECT_VAR}: ${d.reason}`, d.kind);
-    if (!sameConnectionTarget(p.value, d.value)) return fail(`${PREVIEW_POOLED_VAR} and ${PREVIEW_DIRECT_VAR} do not name the same endpoint, port, database and role`, "inconsistent");
+    // Endpoint/port/database must match; the role is intentionally allowed to differ (role separation, below).
+    if (!sameConnectionEndpoint(p.value, d.value)) return fail(`${PREVIEW_POOLED_VAR} and ${PREVIEW_DIRECT_VAR} do not name the same endpoint, port and database`, "inconsistent");
     if (d.value.pooled) return fail(`${PREVIEW_DIRECT_VAR} is a pooled host; it must be the direct endpoint`, "pooled");
-    if (!branchTargets.some((t) => t.fingerprint === d.value.fingerprint && (!t.roles || t.roles.includes(d.value.role)))) {
-      return fail("the dedicated Preview database is not the authorized target (fingerprint and role) for this branch", "unauthorized");
-    }
+    const entry = branchTargets.find((t) => t.fingerprint === d.value.fingerprint);
+    if (!entry) return fail("the dedicated Preview database is not the authorized target (fingerprint) for this branch", "unauthorized");
+    const migrationRoles = migrationRolesOf(entry);
+    const runtimeRoles = runtimeRolesOf(entry);
+    // Least-privilege separation: the migration (direct) role and the runtime (pooled) role must each be approved
+    // for their own job, independently — never one role doing both, and never cross-checked against the other list.
+    if (!migrationRoles || !migrationRoles.includes(d.value.role)) return fail("the migration (direct) role is not the authorized migration role for this branch", "unauthorized");
+    if (!runtimeRoles || !runtimeRoles.includes(p.value.role)) return fail("the runtime (pooled) role is not the authorized runtime role for this branch", "unauthorized");
+    if (p.value.role === d.value.role) return fail("the runtime and migration connections use the same role; they must be separate, least-privilege roles", "unauthorized");
     return { mode: "dedicated-preview", pooled: { url: dedPooled, variable: PREVIEW_POOLED_VAR }, direct: { url: dedDirect, variable: PREVIEW_DIRECT_VAR } };
   }
 
@@ -151,7 +192,15 @@ export function resolveDatabaseConnection(env: Env, previewTargets: PreviewTarge
     return { mode: "dedicated-preview", error: `${PREVIEW_POOLED_VAR}/${PREVIEW_DIRECT_VAR} are set outside an authorized Vercel Preview branch`, errorKind: "ambiguous" };
   }
 
-  // Standard behaviour (unchanged selection), with strict parsing.
+  // 2026-12-07 correction: an unauthorized/unregistered Preview branch never falls back to standard mode (plain
+  // DATABASE_URL*, i.e. whatever the Neon integration auto-provisioned for this git branch, unverified and
+  // potentially production-derived — see the module doc comment). It gets no connection at all, for both
+  // migrations and runtime.
+  if (preview) {
+    return { mode: "dedicated-preview", error: `no approved isolated target for Preview branch "${ref}"; Preview never falls back to the generic DATABASE_URL`, errorKind: "unauthorized" };
+  }
+
+  // Standard behaviour (unchanged selection, Production/Development/local/CI only), with strict parsing.
   const pooledRaw = env.DATABASE_URL?.trim() || undefined;
   const unpooledRaw = env.DATABASE_URL_UNPOOLED?.trim() || undefined;
   const std = (error: string, errorKind: DbErrorKind): DbConnection => ({ mode: "standard", error, errorKind });

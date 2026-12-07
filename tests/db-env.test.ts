@@ -9,15 +9,19 @@ import { describe, expect, it } from "vitest";
 import { PREVIEW_DIRECT_VAR, PREVIEW_POOLED_VAR, type PreviewTarget, committedPreviewTargets, resolveDatabaseConnection, runtimeDatabaseUrl } from "@/lib/db-env";
 import { evaluateGuard, fingerprintOf, loadConfig } from "../scripts/migration-guard";
 
-const REF = "personalization/cop-integration";
+const REF = "preview"; // the one permanent development branch (2026-12-07 correction: no longer personalization/cop-integration)
 const DEV = "ep-dev-fixture-000000.us-east-2.aws.neon.tech";
 const DEV_POOL = "ep-dev-fixture-000000-pooler.us-east-2.aws.neon.tech";
 const OVERRIDE = "ep-integration-override-000000.us-east-2.aws.neon.tech"; // production-derived identity injected by the integration
 const OVERRIDE_POOL = "ep-integration-override-000000-pooler.us-east-2.aws.neon.tech";
+// Role separation (2026-12-07): the migration (direct) role and the runtime (pooled) role are deliberately
+// different, least-privilege roles on the same database -- never the same role doing both jobs.
+const MIGRATION_ROLE = "nexus_preview_runner";
+const RUNTIME_ROLE = "nexus_preview_runtime";
 const u = (h: string, role: string, db: string) => `postgresql://${role}:secretpw@${h}/${db}?sslmode=require`;
-const DEDICATED = { [PREVIEW_POOLED_VAR]: u(DEV_POOL, "nexus_preview_runner", "nexus_development"), [PREVIEW_DIRECT_VAR]: u(DEV, "nexus_preview_runner", "nexus_development") };
+const DEDICATED = { [PREVIEW_POOLED_VAR]: u(DEV_POOL, RUNTIME_ROLE, "nexus_development"), [PREVIEW_DIRECT_VAR]: u(DEV, MIGRATION_ROLE, "nexus_development") };
 const INTEGRATION = { DATABASE_URL: u(OVERRIDE_POOL, "neondb_owner", "neondb"), DATABASE_URL_UNPOOLED: u(OVERRIDE, "neondb_owner", "neondb") };
-const TARGETS: PreviewTarget[] = [{ fingerprint: fingerprintOf(DEV, 5432, "nexus_development"), roles: ["nexus_preview_runner"], gitRefs: [REF], contexts: ["preview"] }];
+const TARGETS: PreviewTarget[] = [{ fingerprint: fingerprintOf(DEV, 5432, "nexus_development"), migrationRoles: [MIGRATION_ROLE], runtimeRoles: [RUNTIME_ROLE], gitRefs: [REF], contexts: ["preview"] }];
 const preview = (over: Record<string, string | undefined> = {}) => ({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: REF, ...INTEGRATION, ...DEDICATED, ...over });
 const r = (env: Record<string, string | undefined>) => resolveDatabaseConnection(env, TARGETS);
 
@@ -33,9 +37,8 @@ describe("authorized Preview branch: dedicated variables only", () => {
     ["both dedicated variables missing (integration values only)", { [PREVIEW_POOLED_VAR]: undefined, [PREVIEW_DIRECT_VAR]: undefined }, "missing"],
     ["the pooled dedicated variable missing", { [PREVIEW_POOLED_VAR]: undefined }, "missing"],
     ["the direct dedicated variable missing", { [PREVIEW_DIRECT_VAR]: undefined }, "missing"],
-    ["a pooled/direct pair naming different databases", { [PREVIEW_POOLED_VAR]: u(DEV_POOL, "nexus_preview_runner", "other_db") }, "inconsistent"],
-    ["a pooled/direct pair with different roles", { [PREVIEW_POOLED_VAR]: u(DEV_POOL, "neondb_owner", "nexus_development") }, "inconsistent"],
-    ["the direct variable set to the pooled host", { [PREVIEW_DIRECT_VAR]: u(DEV_POOL, "nexus_preview_runner", "nexus_development") }, "pooled"],
+    ["a pooled/direct pair naming different databases", { [PREVIEW_POOLED_VAR]: u(DEV_POOL, RUNTIME_ROLE, "other_db") }, "inconsistent"],
+    ["the direct variable set to the pooled host", { [PREVIEW_DIRECT_VAR]: u(DEV_POOL, MIGRATION_ROLE, "nexus_development") }, "pooled"],
     ["the dedicated pair copied from the integration override (production-derived)", { [PREVIEW_POOLED_VAR]: INTEGRATION.DATABASE_URL, [PREVIEW_DIRECT_VAR]: INTEGRATION.DATABASE_URL_UNPOOLED }, "unauthorized"],
     ["the authorized endpoint with another role", { [PREVIEW_POOLED_VAR]: u(DEV_POOL, "neondb_owner", "nexus_development"), [PREVIEW_DIRECT_VAR]: u(DEV, "neondb_owner", "nexus_development") }, "unauthorized"],
     ["a recreated endpoint", { [PREVIEW_POOLED_VAR]: u(DEV_POOL.replace("000000", "111111"), "nexus_preview_runner", "nexus_development"), [PREVIEW_DIRECT_VAR]: u(DEV.replace("000000", "111111"), "nexus_preview_runner", "nexus_development") }, "unauthorized"],
@@ -47,8 +50,16 @@ describe("authorized Preview branch: dedicated variables only", () => {
     expect(c.direct).toBeUndefined();
     expect(c.error).not.toMatch(/secretpw|postgres(ql)?:\/\//);
   });
+  it("refuses the authorized target when the same role is used for both pooled and direct (role separation)", () => {
+    // Even the correct, approved migration role -- used for runtime too -- is refused: migrationRoles and
+    // runtimeRoles must each check their own connection, and the two connections must use different roles.
+    const sameRole = preview({ [PREVIEW_POOLED_VAR]: u(DEV_POOL, MIGRATION_ROLE, "nexus_development") });
+    expect(r(sameRole)).toMatchObject({ errorKind: "unauthorized", mode: "dedicated-preview" });
+    const sameRole2 = preview({ [PREVIEW_DIRECT_VAR]: u(DEV, RUNTIME_ROLE, "nexus_development") });
+    expect(r(sameRole2)).toMatchObject({ errorKind: "unauthorized", mode: "dedicated-preview" });
+  });
   it("runtimeDatabaseUrl (application and lock pools, committed configuration) throws instead of returning DATABASE_URL", () => {
-    // The committed configuration authorizes personalization/cop-integration for the real target only.
+    // The committed configuration authorizes the preview branch for the real target only.
     const onlyIntegration = { VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: REF, ...INTEGRATION };
     expect(() => runtimeDatabaseUrl(onlyIntegration)).toThrow(/database configuration refused: dedicated Preview database variables missing/);
     // A dedicated pair that is not the authorized target (here: copied from the integration override) is refused too.
@@ -60,11 +71,19 @@ describe("authorized Preview branch: dedicated variables only", () => {
 });
 
 describe("other contexts: behaviour unchanged", () => {
-  it("another Preview branch without dedicated variables uses DATABASE_URL as before", () => {
-    expect(r(preview({ VERCEL_GIT_COMMIT_REF: "personalization/other", [PREVIEW_POOLED_VAR]: undefined, [PREVIEW_DIRECT_VAR]: undefined }))).toMatchObject({ mode: "standard", pooled: { variable: "DATABASE_URL" }, direct: { variable: "DATABASE_URL_UNPOOLED" } });
+  // 2026-12-07 correction: previously an unregistered Preview branch fell back to standard mode (plain
+  // DATABASE_URL* -- whatever the Neon integration auto-provisioned for that git branch, unverified and
+  // potentially production-derived). It no longer does, for either migrations or runtime.
+  it("an unregistered Preview branch WITHOUT dedicated variables is refused outright, not a fallback to DATABASE_URL", () => {
+    const env = preview({ VERCEL_GIT_COMMIT_REF: "some-unregistered-branch", [PREVIEW_POOLED_VAR]: undefined, [PREVIEW_DIRECT_VAR]: undefined });
+    const c = r(env);
+    expect(c).toMatchObject({ mode: "dedicated-preview", errorKind: "unauthorized" });
+    expect(c.pooled).toBeUndefined();
+    expect(c.direct).toBeUndefined();
+    expect(() => runtimeDatabaseUrl(env)).toThrow(/no approved isolated target for Preview branch/);
   });
-  it("another Preview branch WITH dedicated variables is refused as ambiguous", () => {
-    expect(r(preview({ VERCEL_GIT_COMMIT_REF: "personalization/other" }))).toMatchObject({ errorKind: "ambiguous" });
+  it("another Preview branch WITH dedicated variables is refused as ambiguous (checked before the no-fallback refusal)", () => {
+    expect(r(preview({ VERCEL_GIT_COMMIT_REF: "some-unregistered-branch" }))).toMatchObject({ errorKind: "ambiguous" });
   });
   it("Production keeps DATABASE_URL / DATABASE_URL_UNPOOLED (no dedicated variables there)", () => {
     const c = r({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main", ...INTEGRATION });
@@ -87,7 +106,7 @@ describe("other contexts: behaviour unchanged", () => {
 
 describe("the migration guard validates exactly the selected dedicated connection", () => {
   const cfg = { ...loadConfig({})!, isolated: [...loadConfig({})!.isolated.filter((t) => !t.contexts.includes("preview")),
-    { label: `preview/${REF}`, fingerprint: TARGETS[0].fingerprint, endpoint: "direct" as const, contexts: ["preview" as const], roles: ["nexus_preview_runner"], gitRefs: [REF] }] };
+    { label: `preview/${REF}`, fingerprint: TARGETS[0].fingerprint, endpoint: "direct" as const, contexts: ["preview" as const], migrationRoles: [MIGRATION_ROLE], runtimeRoles: [RUNTIME_ROLE], gitRefs: [REF] }] };
   const base = { VERCEL_GIT_COMMIT_SHA: "x", VERCEL_GIT_PROVIDER: "github" };
   it("GD11 with the dedicated pair even though DATABASE_URL* hold a production-derived override", () => {
     expect(evaluateGuard({ ...preview(), ...base }, cfg, "build")).toMatchObject({ code: 78, rule: "GD11" });
@@ -125,6 +144,13 @@ describe("consumer audit (static)", () => {
   });
   it("the committed configuration's authorized Preview targets are visible to the runtime resolver", () => {
     expect(committedPreviewTargets().map((t) => t.gitRefs)).toEqual([[REF]]);
+  });
+  it("the committed preview target separates its migration and runtime roles (never a shared `roles` list)", () => {
+    const [t] = committedPreviewTargets();
+    expect(t.roles).toBeUndefined();
+    expect(t.migrationRoles?.length).toBeGreaterThan(0);
+    expect(t.runtimeRoles?.length).toBeGreaterThan(0);
+    expect(t.migrationRoles!.some((role) => t.runtimeRoles!.includes(role))).toBe(false);
   });
 });
 
@@ -202,7 +228,7 @@ describe("Vercel metadata: missing or inconsistent → refused; the approved Pre
   });
   it("the guard maps metadata refusals to GD3, redirection to GD2, missing TLS to GD8", () => {
     const cfg = { ...loadConfig({})!, isolated: [...loadConfig({})!.isolated.filter((t) => !t.contexts.includes("preview")),
-      { label: `preview/${REF}`, fingerprint: TARGETS[0].fingerprint, endpoint: "direct" as const, contexts: ["preview" as const], roles: ["nexus_preview_runner"], gitRefs: [REF] }] };
+      { label: `preview/${REF}`, fingerprint: TARGETS[0].fingerprint, endpoint: "direct" as const, contexts: ["preview" as const], migrationRoles: [MIGRATION_ROLE], runtimeRoles: [RUNTIME_ROLE], gitRefs: [REF] }] };
     const base = { VERCEL_GIT_COMMIT_SHA: "x", VERCEL_GIT_PROVIDER: "github" };
     expect(evaluateGuard({ ...preview({ VERCEL_GIT_COMMIT_REF: undefined }), ...base }, cfg, "build")).toMatchObject({ code: 1, rule: "GD3" });
     expect(evaluateGuard({ ...preview({ [PREVIEW_DIRECT_VAR]: `${DEDICATED[PREVIEW_DIRECT_VAR]}&host=evil.example` }), ...base }, cfg, "build")).toMatchObject({ code: 1, rule: "GD2" });

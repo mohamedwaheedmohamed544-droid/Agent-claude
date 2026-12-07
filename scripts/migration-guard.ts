@@ -26,7 +26,7 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type DbConnection, type DbVariable, fingerprintOf, parseConnectionString, resolveDatabaseConnection } from "../src/lib/db-env";
+import { type DbConnection, type DbVariable, fingerprintOf, migrationRolesOf, parseConnectionString, resolveDatabaseConnection } from "../src/lib/db-env";
 
 export type GuardCode = 0 | 1 | 78;
 export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11";
@@ -40,7 +40,12 @@ export interface IsolatedTarget {
   fingerprint: string;
   endpoint: Endpoint;
   contexts: Context[];
+  /** Single-connection entries only (local/CI, no pooled/direct split). */
   roles?: string[];
+  /** Dedicated-preview entries (2026-12-07 role-separation correction): the migration (direct) role. Must be disjoint from runtimeRoles. Falls back to `roles` when absent. */
+  migrationRoles?: string[];
+  /** Dedicated-preview entries: the runtime (pooled) role. Must be disjoint from migrationRoles. Falls back to `roles` when absent. */
+  runtimeRoles?: string[];
   /** Preview/Development only: the Git branches (VERCEL_GIT_COMMIT_REF) this target is approved for. */
   gitRefs?: string[];
   /**
@@ -107,10 +112,18 @@ export function validateConfig(c: unknown): TargetConfig | null {
     if (t.endpoint !== "direct" && t.endpoint !== "pooled") return null;
     if (pooled.includes(t.fingerprint)) return null;
     if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
-    if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
+    const roleList = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((r) => typeof r === "string" && r);
+    if (t.roles !== undefined && !roleList(t.roles)) return null;
+    if (t.migrationRoles !== undefined && !roleList(t.migrationRoles)) return null;
+    if (t.runtimeRoles !== undefined && !roleList(t.runtimeRoles)) return null;
+    // Role separation (2026-12-07): migrationRoles and runtimeRoles are a pair -- both present or both absent --
+    // and, when present, disjoint: no role name may be approved for both migration and runtime on the same target.
+    if ((t.migrationRoles === undefined) !== (t.runtimeRoles === undefined)) return null;
+    if (t.migrationRoles && t.runtimeRoles && t.migrationRoles.some((r) => t.runtimeRoles!.includes(r))) return null;
     if (t.gitRefs !== undefined && (!Array.isArray(t.gitRefs) || !t.gitRefs.length || !t.gitRefs.every((r) => typeof r === "string" && r && !r.includes("*")))) return null;
-    // P2 (owner-approved): a Preview/Development target is authorized only for named roles AND exact Git branches.
-    if (t.contexts.some((k) => k === "preview" || k === "development") && (!t.roles?.length || !t.gitRefs?.length)) return null;
+    // P2 (owner-approved): a Preview/Development target is authorized only for named roles (shared, or the
+    // migrationRoles/runtimeRoles pair) AND exact Git branches.
+    if (t.contexts.some((k) => k === "preview" || k === "development") && (!(t.roles?.length || (t.migrationRoles?.length && t.runtimeRoles?.length)) || !t.gitRefs?.length)) return null;
     if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
   }
   return x as TargetConfig;
@@ -137,8 +150,10 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   /** The runner needs one stable session (session advisory lock): pooled endpoints are never runnable. */
   const isPooled = (t: ParsedTarget, entry?: IsolatedTarget) => t.pooledHost || prodPooled.includes(t.fingerprint) || entry?.endpoint === "pooled";
   const POOLED = "migrations require the verified direct endpoint; a pooled (transaction-mode) endpoint cannot hold the runner's session lock";
+  // migrationUrl() always selects the DIRECT connection for migrations (dedicated-preview or standard alike), so
+  // t.user here is always the migration role: check it against migrationRoles (falls back to roles) specifically.
   const isolatedFor = (t: ParsedTarget, ctx: Context) =>
-    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user))
+    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!migrationRolesOf(i) || migrationRolesOf(i)!.includes(t.user))
       && (!i.gitRefs || (!!env.VERCEL_GIT_COMMIT_REF && i.gitRefs.includes(env.VERCEL_GIT_COMMIT_REF))));
   const optIn = env.MIGRATE_ALLOW_NON_PRODUCTION === "1";
 

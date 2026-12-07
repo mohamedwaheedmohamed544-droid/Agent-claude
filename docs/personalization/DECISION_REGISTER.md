@@ -61,3 +61,19 @@ The first COP package (PR-1.1) needed D2, D2a, D10, D17, D21, D22, D26 and D28; 
 ## D. Environment evidence (not decisions; needs production-side evidence)
 
 BLK-8 (PostgreSQL version: **18**, per the owner's verified finding; local PostgreSQL 18 regression added), BLK-9 (cron headroom), BLK-10 (single primary), BLK-13 (`DATABASE_URL` in production builds), BLK-14 (test server of the production major version), BLK-15 (MG5/MG23 before PR-1.2), BLK-16 (Preview and Development isolated from production). None can be verified from this workspace.
+
+## E. KM-3 classification propagation (2026-12-07 correction)
+
+- **Documented behavior, not a decision:** a conversation-history message with no `classification` in its
+  `metadata` (every message inserted before this correction shipped) is treated as **`internal`** when folded
+  into a later turn's classification via `maxLevel()` — the same default `rank()` already used everywhere a
+  classification is missing or unrecognized. This is additive only: it can raise a turn's computed
+  classification above what its own fresh memory/attachments would give, never lower it below that baseline.
+- **Open, unresolved dependency — not addressed by this correction:** classification of **task/step
+  instructions** derived from a plan (handed to agents via `createTaskFromPlan`) is a separate propagation path
+  from the planner-call fix above, and remains unimplemented. It depends on **D-R1**'s runtime-context order
+  (`RT-1` planner → `RT-2` agent runtime → `RT-3` NSIP, section A), which is approved in principle but whose
+  implementation packages have not started. Until `RT-2` exists, an agent executing a task step derived from
+  confidential or restricted planning context has no classification signal attached to that step's instruction
+  text itself — only the ORIGINATING conversation's messages and the planner's own LLM call are classified by
+  this correction.

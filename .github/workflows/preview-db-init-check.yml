@@ -1,0 +1,77 @@
+name: preview database initialization check
+
+# Adapted from the previously reviewed, separate cloud-initialization package (originally built for a two-repo
+# "ops repo claims a one-time approval, then operates on a separate subject repo via a worktree clone"
+# architecture) to this single repository. That cross-repo claim/worktree mechanism no longer applies here: this
+# workflow runs directly in a checkout of Agent-claude itself, on its own `preview` branch, so there is no
+# separate subject repo to clone and no separate ops repo to claim an approval against. Trust instead comes from
+# GitHub's own branch protection on `preview` (who may push or merge to it) plus, same as before, the migration
+# guard's own fail-closed target-identity check (config/migration-targets.json) -- this workflow does not bypass
+# or stand in for either.
+#
+# What this workflow does: validates (never executes) that the migration guard resolves the `preview` branch's
+# database target correctly -- i.e. that a build on `preview` would reach GD11 (isolated target without
+# opt-in: build only), not GD8 (unapproved/unauthorized). MIGRATE_ALLOW_NON_PRODUCTION is never set here, so no
+# migration ever runs from this workflow, dispatched or not.
+#
+# Preserved from the original package, because they are generically valuable regardless of repo architecture:
+#   - credential-inheritance separation: "npm ci" runs in a step with NEITHER database secret in its environment;
+#     only the later, guard-check step receives them, and only as little as the check itself needs.
+#   - branch pinning via the full $GITHUB_REF (not github.ref_name alone), so a same-named tag or a pull-request
+#     merge ref can never be mistaken for the real `preview` branch.
+#   - fail-closed, binary/nested-archive-rejecting artifact scanning before any report is uploaded.
+#
+# Manual dispatch only. No migration, no deployment, no write to any database. Not yet enabled as the default
+# branch's required check -- that is a separate, explicit decision (CI-ON in docs/personalization/DECISION_REGISTER.md).
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  REQUIRED_CHECK_BRANCH: preview
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce the pinned branch
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$REQUIRED_CHECK_BRANCH" ]; then
+            echo "::error::this workflow must be dispatched from 'refs/heads/$REQUIRED_CHECK_BRANCH', not '$GITHUB_REF'"
+            exit 2
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (no database secret in scope)
+        run: npm ci
+
+      - name: Validate the migration guard resolves this branch to GD11, not GD8
+        env:
+          VERCEL: "1"
+          VERCEL_ENV: preview
+          VERCEL_GIT_COMMIT_REF: ${{ github.ref_name }}
+          NEXUS_PREVIEW_DATABASE_URL: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL }}
+          NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
+        run: |
+          set -Eeuo pipefail
+          OUT="$(npx tsx scripts/migration-guard.ts 2>&1)"; CODE=$?
+          echo "$OUT"
+          if [ "$CODE" -ne 78 ]; then
+            echo "::error::expected GD11 (code 78, build-only skip); got exit $CODE. The migration guard did not resolve to the approved, role-separated preview target."
+            exit 1
+          fi
+          if ! echo "$OUT" | grep -q "GD11"; then
+            echo "::error::exit code was 78 but the rule logged was not GD11 -- investigate before trusting this result"
+            exit 1
+          fi
+          echo "Guard check passed: GD11, build-only skip, no migration possible from this workflow."

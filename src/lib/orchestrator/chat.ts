@@ -63,6 +63,8 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
   // Load history BEFORE inserting the new message. Each row's own metadata.classification (KM-3, set below) is
   // folded in below: a prior turn can embed confidential content into this one's prompt via historyText
   // (see planner.ts), so this call must be classified at least as high as anything history is about to carry in.
+  // A row with no classification (every message inserted before this correction) defaults to "internal" via
+  // maxLevel()/rank()'s existing null-handling -- additive only, documented in DECISION_REGISTER.md §E.
   const history = (await query<{ role: "user" | "assistant"; content: string; metadata: { classification?: string } }>(
     `SELECT role, content, metadata FROM messages WHERE conversation_id=$1 AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 12`,
     [conversationId],
@@ -128,8 +130,9 @@ export async function handleChatMessage(input: ChatInput): Promise<{ conversatio
     ))!;
   } else {
     // KM-3: task instructions are derived from `objective` (this turn's text/attachments, not history or memory),
-    // so classifying the step instructions themselves is a separate, not-yet-approved track (D-R1: RT-1..RT-3) —
-    // out of scope for this fix. The stored message is still tagged, so the next conversation turn sees it.
+    // so classifying the step instructions themselves is a separate, explicitly unresolved dependency (D-R1:
+    // RT-1..RT-3, not yet implemented — DECISION_REGISTER.md §E), not addressed here. The stored message is
+    // still tagged, so the next conversation turn sees it.
     taskId = await createTaskFromPlan({ workspaceId: input.workspaceId, userId: input.userId, conversationId, objective, plan });
     const agents = [...new Set(plan.steps.map((s) => s.agent))];
     const content = input.locale === "ar"
