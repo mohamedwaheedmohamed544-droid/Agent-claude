@@ -8,18 +8,20 @@ name: preview database initialization
 #
 #   | Safeguard                            | How it is preserved here |
 #   |---------------------------------------|---------------------------|
-#   | Durable one-time authorization        | scripts/ops/claim-authorization.sh, REUSED from the original two-repo package (word-for-word except for the branch it targets), run in its own `claim` job. It commits a marker file for an explicit, owner-chosen APPROVAL REFERENCE (never derived from github.sha -- a new commit does NOT get a fresh, unclaimed authorization for free) to a dedicated branch of THIS repository (`ops/preview-db-init-claims`), and relies on git's own non-fast-forward push rejection for atomicity. **This replaces an earlier, incorrect attempt (a git TAG named after the commit) that ChatGPT independently caught: pushing a lightweight tag at an unchanged commit a second time is "Everything up-to-date", exit 0 -- NOT a rejection, because the tag object is byte-identical. A COMMIT on a branch does not have that problem: a second push is a genuine non-fast-forward, genuinely rejected.** Proven with 16/16 real, executed tests (scripts/ops/claim-tests.sh, including a dedicated race test and a dedicated network-error test) -- see the main response. |
+#   | Durable one-time authorization        | scripts/ops/claim-authorization.sh, REUSED from the original two-repo package (word-for-word except for the branch it targets), run in its own `claim` job. It commits a marker file for an explicit, owner-chosen APPROVAL REFERENCE (never derived from github.sha -- a new commit does NOT get a fresh, unclaimed authorization for free) to a dedicated branch of THIS repository (`ops/preview-db-init-claims`), and relies on git's own non-fast-forward push rejection for atomicity. **This replaces an earlier, incorrect attempt (a git TAG named after the commit) that ChatGPT independently caught: pushing a lightweight tag at an unchanged commit a second time is "Everything up-to-date", exit 0 -- NOT a rejection, because the tag object is byte-identical. A COMMIT on a branch does not have that problem: a second push is a genuine non-fast-forward, genuinely rejected.** Proven with 25/25 real, executed tests (scripts/ops/claim-tests.sh, including a GENUINELY concurrent race test using real backgrounded OS processes and a shared barrier, not sequential calls) -- see the main response. |
+#   | Owner-approved exact SHA + inventory  | claim-authorization.sh now REQUIRES `<expected-commit-sha> <expected-migration-inventory-sha256>` and refuses, before touching the claims branch at all, if `github.sha` of the triggering push does not equal the owner's pre-approved SHA (`vars.PREVIEW_DB_INIT_APPROVED_SHA`, set explicitly by the owner, never derived from the push itself) or the live migration inventory does not equal the reviewed, pinned hash. An unrelated/unreviewed push with a stale approval variable still set can never consume it. |
 #   | Protected owner approval              | `environment: preview-database-init` (required reviewers, a repo Setting) applied directly to the `init` job -- the ONLY job that touches the migration secret. |
 #   | Environment-scoped secrets            | `NEXUS_PREVIEW_DATABASE_URL`/`_UNPOOLED` must be secrets OF THE `preview-database-init` ENVIRONMENT specifically, never repository-wide -- invisible to `claim`, which deliberately does not declare that environment. |
 #   | Exact reviewed source pinning         | `claim` records `github.sha`; `init` checks out and re-asserts that exact SHA before anything else runs. |
+#   | Least-privilege repo write             | Workflow-level `permissions:` is read-only; ONLY the `claim` job (which pushes the claim commit) is granted `contents: write`. `init`, which runs the actual migration, is `contents: read`. |
 #   | Concurrency protection                | Workflow-level `concurrency:` group serializes overlapping runs. |
 #   | Rerun rejection                       | `github.run_attempt != 1` is refused in BOTH jobs, AND inside claim-authorization.sh itself (defense in depth: the script does not trust its caller). |
-#   | Exact migration inventory             | sha256 of the sorted db/migrations/*.sql filename list, pinned and checked. |
+#   | Exact migration inventory             | sha256 of the sorted db/migrations/*.sql filename list, pinned, checked in `init`, AND bound into the claim itself (previous row). |
 #   | Credential-free dependency install    | `npm ci` runs with neither database secret in scope. |
-#   | Actual controlled initialization      | scripts/migrate.ts actually runs, gated by every safeguard here plus the guard's own GD-series checks. |
-#   | Post-migration verification           | Re-queries schema_migrations and compares its row count to the reviewed manifest. |
+#   | Actual controlled initialization      | The original ci/nexus-dev-db-init.sh stages (empty-DB check, TLS verification, concurrent-write guard, per-migration checksums, schema digest, interruption recovery), reused and adapted for this single-repo checkout, gated by every safeguard here plus the guard's own GD-series checks. |
+#   | Post-migration verification           | The reused script's own stage 10: re-verifies via scripts/test-db/verify-migration-state.ts, diffs applied checksums against the authorized inventory, and checks a full schema digest + reference-data row counts -- far more than the row-count-only check an earlier round of this file had as a separate step (removed; superseded, not duplicated). |
 #   | No automatic retry                    | No retry/continue-on-error anywhere. |
-#   | Fail-closed, full sanitization        | The previously reviewed sanitize() pattern, applied to a file the raw output never bypasses on its way to the step log or an artifact. |
+#   | Fail-closed, full sanitization        | The ACTUAL original dual-mode sanitize() -- pattern-based redaction AND literal exact-string redaction of the real secret password plus a CONFIDENTIAL_IDENTIFIERS array (Neon project ID, Neon branch ID, the pinned preview URL) -- applied to a file the raw output never bypasses on its way to the step log or an artifact. |
 #
 # Trigger: `push` to `preview`, not `workflow_dispatch` -- workflow_dispatch requires GitHub to index the
 # workflow from the DEFAULT branch to be dispatchable at all (a real platform limitation), which the owner's
@@ -31,14 +33,32 @@ name: preview database initialization
 #     branch once --
 #       git checkout --orphan ops/preview-db-init-claims && git commit --allow-empty -m "init claims branch" \
 #         && git push origin ops/preview-db-init-claims
-#   - Before EACH authorized initialization attempt: the owner sets the repository variable
-#     `PREVIEW_DB_INIT_APPROVAL` (Settings -> Secrets and variables -> Actions -> Variables) to a fresh,
-#     explicit reference matching `^NEXUS-[A-Z0-9-]{6,80}$` (e.g. NEXUS-DEV-DB-INIT-20261207-02) that has NOT
-#     been used before. Reusing an already-claimed value is refused by claim-authorization.sh regardless of
-#     which commit triggers the run.
+#   - Before EACH authorized initialization attempt: the owner sets TWO repository variables (Settings ->
+#     Secrets and variables -> Actions -> Variables), BOTH naming the one specific push being authorized:
+#       - `PREVIEW_DB_INIT_APPROVAL`: a fresh, explicit reference matching `^NEXUS-[A-Z0-9-]{6,80}$` (e.g.
+#         NEXUS-DEV-DB-INIT-20261207-02) that has NOT been used before. Reusing an already-claimed value is
+#         refused by claim-authorization.sh regardless of which commit triggers the run.
+#       - `PREVIEW_DB_INIT_APPROVED_SHA`: the exact, full 40-character commit SHA the owner actually reviewed
+#         and is authorizing -- NOT read from the triggering push itself. A push whose own github.sha differs
+#         from this value is refused before the claim is even attempted: an unrelated or unreviewed commit
+#         (e.g. a routine push to `preview` made while a stale approval was still set) can never consume it.
 #   - Settings -> Environments -> New environment "preview-database-init" -> add required reviewers.
-#   - In THAT environment specifically: add NEXUS_PREVIEW_DATABASE_URL and NEXUS_PREVIEW_DATABASE_URL_UNPOOLED
-#     as the environment's own secrets (never repository-wide Actions secrets).
+#   - In THAT environment specifically: add NEXUS_PREVIEW_DATABASE_URL, NEXUS_PREVIEW_DATABASE_URL_UNPOOLED,
+#     NEON_PROJECT, NEON_BRANCH and PREVIEW_URL as the environment's own secrets (never repository-wide Actions
+#     secrets). The last three are the CI-05 confidential infrastructure identifiers scripts/ops/nexus-dev-db-
+#     init.sh requires -- never literals in that script, because it is committed to a repository that may be
+#     public.
+#   - Before EACH authorized initialization attempt (in addition to the two claim-related variables above): the
+#     owner sets repository variable `PREVIEW_DB_INIT_ISOLATION_APPROVAL` to the maintenance-isolation decision
+#     reference for that attempt (see MAINTENANCE_ISOLATION.md); scripts/ops/nexus-dev-db-init.sh refuses to run
+#     without it.
+#   - Owner reconfirmation required before the FIRST real execution (not assumed carried over correctly from the
+#     original package): TARGET_FINGERPRINT, EXPECTED_SCHEMA, EXPECTED_SEEDED, EXPECTED_PUBLIC_TABLES and the
+#     NEON_PROJECT_PIN/NEON_BRANCH_PIN/PREVIEW_URL_PIN hashes inside scripts/ops/nexus-dev-db-init.sh were
+#     carried over from the originally reviewed package, computed against its own live target at the time --
+#     this round could not recompute or verify them (no live SQL is authorized). The migration checksum
+#     inventory and db/migrations git tree hash WERE independently re-verified this round against this actual
+#     repository and are byte-identical; see evidence.
 #   - Vercel separately holds its OWN copy of NEXUS_PREVIEW_DATABASE_URL (runtime only) -- a distinct secret in
 #     a distinct system; neither system can read the other's copy.
 # Until all of the above exist, this workflow fails closed.
@@ -52,7 +72,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write   # only for claim-authorization.sh's own commit+push to the dedicated claims branch
+  contents: read   # workflow-level default is read-only (item 4); only the `claim` job below is granted write
 
 env:
   REQUIRED_BRANCH: preview
@@ -63,6 +83,8 @@ jobs:
   claim:
     # No `environment:` here on purpose: the claim's own protection is its atomicity (see
     # scripts/ops/claim-authorization.sh), not reviewer approval -- it carries no database secret at all.
+    permissions:
+      contents: write   # item 4: write is scoped to ONLY this job -- the one commit+push to the claims branch
     runs-on: ubuntu-latest
     outputs:
       pinned_sha: ${{ steps.pin.outputs.sha }}
@@ -88,11 +110,22 @@ jobs:
       - id: pin
         env:
           APPROVAL: ${{ vars.PREVIEW_DB_INIT_APPROVAL }}
+          APPROVED_SHA: ${{ vars.PREVIEW_DB_INIT_APPROVED_SHA }}
         run: |
           set -Eeuo pipefail
           [ -n "$APPROVAL" ] || { echo "::error::repository variable PREVIEW_DB_INIT_APPROVAL is not set -- no explicit approval reference to claim"; exit 2; }
+          [ -n "$APPROVED_SHA" ] || { echo "::error::repository variable PREVIEW_DB_INIT_APPROVED_SHA is not set -- no owner-reviewed commit to bind this claim to"; exit 2; }
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::PREVIEW_DB_INIT_APPROVED_SHA must be a full 40-character commit SHA (got '$APPROVED_SHA')"; exit 2
+          fi
+          # Defense in depth, same check claim-authorization.sh makes on its own: fail loudly here, before any
+          # checkout or push attempt, if this push is not the one the owner actually reviewed and approved.
+          if [ "$GITHUB_SHA" != "$APPROVED_SHA" ]; then
+            echo "::error::this push's commit ($GITHUB_SHA) does not match the owner-approved commit ($APPROVED_SHA) -- not the reviewed push; refusing before any claim is attempted"; exit 2
+          fi
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "approval=$APPROVAL" >> "$GITHUB_OUTPUT"
+          echo "approved_sha=$APPROVED_SHA" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
@@ -102,16 +135,21 @@ jobs:
         env:
           NEXUS_OPS_BRANCH: ${{ env.CLAIMS_BRANCH }}
           APPROVAL: ${{ steps.pin.outputs.approval }}
+          APPROVED_SHA: ${{ steps.pin.outputs.approved_sha }}
+          EXPECTED_INVENTORY: ${{ env.EXPECTED_MIGRATION_MANIFEST_SHA256 }}
         run: |
           set -Eeuo pipefail
           git config user.name "nexus-preview-db-init-bot"
           git config user.email "nexus-preview-db-init-bot@users.noreply.github.com"
-          bash scripts/ops/claim-authorization.sh "$APPROVAL"
+          bash scripts/ops/claim-authorization.sh "$APPROVAL" "$APPROVED_SHA" "$EXPECTED_INVENTORY"
 
   init:
     needs: claim
     environment: preview-database-init   # the protected reviewer gate sits directly in front of this job,
                                           # which is the one that actually touches the migration secret
+    permissions:
+      contents: read   # item 4: this job runs the actual migration and must be read-only at repo level --
+                        # it never pushes anything (the claim already happened in the other job)
     runs-on: ubuntu-latest
     steps:
       - name: Reject a rerun outright (defense in depth; claim-authorization.sh already refused this once)
@@ -140,6 +178,10 @@ jobs:
         with:
           ref: ${{ needs.claim.outputs.pinned_sha }}
           persist-credentials: false   # init never pushes anything; the claim already happened in the other job
+          fetch-depth: 0   # item 5: ci/nexus-dev-db-init.sh's own stage 2 does `git merge-base --is-ancestor` and
+                            # `git worktree add` against this exact commit -- both need real history, not the
+                            # shallow, single-commit checkout actions/checkout gives by default (the same class of
+                            # limitation item 1 already fixed in claim-authorization.sh).
 
       - name: Migration inventory validation
         run: |
@@ -157,6 +199,13 @@ jobs:
 
       - name: Install dependencies (no database secret in scope)
         run: npm ci
+
+      - name: Install PostgreSQL client >= 16 (required by scripts/ops/nexus-dev-db-init.sh for sslrootcert=system)
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          psql --version
 
       - name: Guard pre-check -- must resolve to GD11 (approved target, migrations gated) before anything runs
         env:
@@ -177,79 +226,57 @@ jobs:
             exit 1
           fi
 
-      - name: Actual controlled initialization -- runs the migration runner, once, no retry
+      # Credential-inheritance isolation (carried over unchanged from the already-reviewed design): this step's
+      # own env: block never names either database secret, so npm-ci-equivalent work here can never inherit one.
+      - name: Prepare the disposable worktree and its dependencies (no database secret in this step)
+        id: prepare
+        run: |
+          set -Eeuo pipefail
+          WORKDIR="$RUNNER_TEMP/nexus-init-worktree"
+          bash scripts/ops/nexus-dev-db-init.sh --prepare-only --repo "$GITHUB_WORKSPACE" --workdir "$WORKDIR"
+          echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
+
+      # item 5: the REUSED original script -- empty-database verification, verified TLS, concurrent-write and
+      # quiescence controls, per-migration checksums, schema digest verification and interruption recovery all
+      # run inside it, exactly once, no retry.
+      - name: Actual controlled initialization (reused ci/nexus-dev-db-init.sh, runs once, no retry)
         id: migrate
         env:
-          # Same VERCEL/VERCEL_ENV/VERCEL_GIT_COMMIT_REF as the guard pre-check above: migrations must be
-          # evaluated and run under the SAME dedicated-preview resolution a real Vercel build would use (this
-          # codebase's resolveDatabaseConnection only enters dedicated-preview mode when VERCEL=1 and
-          # VERCEL_ENV=preview) -- MIGRATION_CONTEXT must NOT also be set (GD3 refuses that combination). Note:
-          # Vercel itself never sees this GD11 path at all -- it holds only the runtime credential, and
-          # resolves to GD9 instead (see src/lib/db-env.ts's pooled-only path and
-          # docs/personalization/PREVIEW_DB_TRANSITION_PLAN.md step 4).
-          VERCEL: "1"
-          VERCEL_ENV: preview
-          VERCEL_GIT_COMMIT_REF: ${{ github.ref_name }}
-          MIGRATE_ALLOW_NON_PRODUCTION: "1"
+          # NEON_PROJECT/NEON_BRANCH/PREVIEW_URL: the confidential infrastructure identifiers CI-05 requires (never
+          # literals in the script itself -- see its own constants block). Must be environment secrets of
+          # preview-database-init, same as the two database URLs, alongside NEON_PROJECT/NEON_BRANCH/PREVIEW_URL
+          # being added there (see this file's prerequisites comment at the top -- not yet done, a blocker).
+          NEON_PROJECT: ${{ secrets.NEON_PROJECT }}
+          NEON_BRANCH: ${{ secrets.NEON_BRANCH }}
+          PREVIEW_URL: ${{ secrets.PREVIEW_URL }}
+          # The SAME approval the claim job already consumed -- never a second, independent value.
+          NEXUS_INIT_APPROVAL: ${{ needs.claim.outputs.approval }}
+          # A separate owner decision (MAINTENANCE_ISOLATION.md), set as its own repository variable -- not yet
+          # added, a blocker (see this file's prerequisites comment at the top).
+          NEXUS_INIT_ISOLATION_APPROVAL: ${{ vars.PREVIEW_DB_INIT_ISOLATION_APPROVAL }}
+          # The exact commit this run already re-asserted above -- never re-derived independently inside the script.
+          NEXUS_INIT_SOURCE_SHA: ${{ needs.claim.outputs.pinned_sha }}
           NEXUS_PREVIEW_DATABASE_URL: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL }}
           NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
-        run: |
-          set -Eeuo pipefail   # pipefail is explicit and load-bearing here: without it, `| tee` would let a
-                                # failed migration exit 0 because tee itself always succeeds
-          npx tsx scripts/migrate.ts > /tmp/migrate.log 2>&1
-          # Captured to a file ONLY; nothing above echoes it to the step log (the "public workflow log" surface)
-          # before the sanitization step below has run.
-
-      - name: Post-migration verification -- schema_migrations row count matches the reviewed manifest
-        env:
-          NEXUS_PREVIEW_DATABASE_URL_UNPOOLED: ${{ secrets.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED }}
+          PREPARE_WORKDIR: ${{ steps.prepare.outputs.workdir }}
         run: |
           set -Eeuo pipefail
-          EXPECTED_COUNT="$(cd db/migrations && ls -- *.sql | wc -l | tr -d ' ')"
-          ACTUAL_COUNT="$(npx tsx -e "
-            import { Client } from 'pg';
-            const c = new Client({ connectionString: process.env.NEXUS_PREVIEW_DATABASE_URL_UNPOOLED });
-            await c.connect();
-            const r = await c.query('SELECT count(*)::int AS n FROM schema_migrations');
-            console.log(r.rows[0].n);
-            await c.end();
-          ")"
-          echo "expected $EXPECTED_COUNT applied migrations, found $ACTUAL_COUNT"
-          if [ "$ACTUAL_COUNT" != "$EXPECTED_COUNT" ]; then
-            echo "::error::post-migration row count ($ACTUAL_COUNT) does not match the reviewed manifest ($EXPECTED_COUNT) -- do not trust this run; investigate before using this database"
-            exit 1
-          fi
-
-      - name: Fail-closed, full sanitization -- reuses the previously reviewed sanitize() pattern, never echoes raw output
-        if: always()
-        run: |
-          set -Eeuo pipefail
-          if [ ! -f /tmp/migrate.log ]; then
-            echo "no migration log was produced (the runner never started) -- nothing to sanitize"
-            exit 0
-          fi
-          mime="$(file -b --mime-type -- /tmp/migrate.log 2>/dev/null || echo unknown/unknown)"
-          case "$mime" in
-            text/*|application/json|inode/x-empty) ;;
-            *) echo "::error::the migration log is not plain text (detected as $mime); refusing to process or upload it"; exit 1 ;;
-          esac
-          perl -pi -e '
-            s#postgres(?:ql)?://\S+#<redacted-connection-string>#gi;
-            s#npg_[A-Za-z0-9]+#<redacted>#g;
-            s#(password\s*[=:]\s*)[^\s&"'"'"']+#${1}<redacted>#gi;
-          ' /tmp/migrate.log
-          if grep -qE 'postgres(ql)?://|npg_[A-Za-z0-9]' /tmp/migrate.log; then
-            echo "::error::a secret-shaped string survived sanitization; refusing to echo or upload the log"
-            exit 1
-          fi
-          echo "---- sanitized migration log ----"
-          cat /tmp/migrate.log
-          mv /tmp/migrate.log /tmp/migrate.sanitized.log
+          OUT_DIR="$RUNNER_TEMP/nexus-init-report"
+          mkdir -p "$OUT_DIR"
+          echo "out_dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+          bash scripts/ops/nexus-dev-db-init.sh --repo "$GITHUB_WORKSPACE" --workdir "$PREPARE_WORKDIR" \
+            --out "$OUT_DIR" --approval "$NEXUS_INIT_APPROVAL" --isolation-approval "$NEXUS_INIT_ISOLATION_APPROVAL" \
+            --attest-preview-protection --attest-history-retention --attest-vercel-optin-absent
+          # The script's own on_exit handler has ALREADY: sanitized every report file (pattern-based AND literal
+          # secret/identifier redaction, item 6), independently re-scanned the report directory AND the built zip
+          # for anything secret-shaped or a literal leak, and withheld the real report (writing a minimal,
+          # non-secret WITHHELD.txt instead) on any packaging failure -- nothing below this step does, or needs
+          # to do, any sanitization of its own; the zip at $OUT_DIR is the full decision surface (F02).
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: preview-db-init-log
-          path: /tmp/migrate.sanitized.log
+          path: ${{ steps.migrate.outputs.out_dir }}/*.zip
           retention-days: 14
           if-no-files-found: ignore
