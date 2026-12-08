@@ -13,7 +13,7 @@ import { isStrictCompatible, toOpenAIMessages } from "@/lib/ai/providers/openai"
 import { toGeminiSchema } from "@/lib/ai/providers/google";
 import { query, queryOne } from "@/lib/db";
 import { parseSettings } from "@/lib/settings";
-import { makeUser } from "./helpers";
+import { fundWorkspace, makeUser } from "./helpers";
 
 type Reply = { status?: number; body: unknown; raw?: string; delayMs?: number };
 type Captured = { path: string; headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
@@ -81,6 +81,7 @@ beforeEach(() => { captured.length = 0; queues.openai = []; queues.google = []; 
 describe("OpenAI adapter (local fake API)", () => {
   it("translates the conversation, tools and usage, and records provider and routing reason", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push({ body: { model: "gpt-5-mini", choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "search_knowledge", arguments: "{\"q\":\"pricing\"}" } }] } }], usage: { prompt_tokens: 50, completion_tokens: 5 } } });
     const res = await chat({
@@ -112,6 +113,7 @@ describe("OpenAI adapter (local fake API)", () => {
 
   it("sends structured output with strict mode only when the schema is strict-compatible", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push(oaiText("{\"ok\":true}"));
     const { data } = await chatJson<{ ok: boolean }>({
@@ -127,6 +129,7 @@ describe("OpenAI adapter (local fake API)", () => {
 
   it("maps a quota error to a clear account error without retrying on the same provider", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push({ status: 429, body: { error: { message: "You exceeded your current quota", code: "insufficient_quota" } } });
     await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).rejects.toMatchObject({ status: 402, code: "ai_credit_exhausted" });
@@ -135,6 +138,7 @@ describe("OpenAI adapter (local fake API)", () => {
 
   it("reports a refusal as model_refusal and does not shop it to another provider", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], fallback: "approved_providers" });
     queues.openai.push(oaiText("", { choices: [{ finish_reason: "stop", message: { content: null, refusal: "I can't help with that." } }] }));
     queues.google.push(gemText("would have answered"));
@@ -154,6 +158,7 @@ describe("OpenAI adapter (local fake API)", () => {
 describe("Gemini adapter (local fake API)", () => {
   it("translates function calls/responses, reduces schemas, and counts thinking tokens as output", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["google"] });
     queues.google.push({ body: { modelVersion: "gemini-2.5-flash", candidates: [{ finishReason: "STOP", content: { parts: [{ functionCall: { name: "lookup", args: { id: 7 } } }] } }], usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 4, thoughtsTokenCount: 6 } } });
     const res = await chat({
@@ -183,6 +188,7 @@ describe("Gemini adapter (local fake API)", () => {
 
   it("requests JSON output with a reduced response schema", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["google"] });
     queues.google.push(gemText("{\"n\":3}"));
     const { data } = await chatJson<{ n: number }>({
@@ -198,6 +204,7 @@ describe("Gemini adapter (local fake API)", () => {
 
   it("treats a rejected API key as an account error", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["google"] });
     queues.google.push({ status: 400, body: { error: { message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } } });
     await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).rejects.toMatchObject({ code: "ai_auth_error" });
@@ -209,6 +216,7 @@ describe("Provider failure contract", () => {
 
   it("ends a hung call at the time limit and falls back to another approved provider", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, twoProviders);
     process.env.NEXUS_LLM_TIMEOUT_MS = "1000";
     try {
@@ -227,6 +235,7 @@ describe("Provider failure contract", () => {
 
   it("treats a rate limit (429 without quota exhaustion) as retryable and falls back", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, twoProviders);
     queues.openai.push({ status: 429, body: { error: { message: "Rate limit reached for requests", code: "rate_limit_exceeded" } } });
     queues.google.push(gemText("from gemini"));
@@ -235,6 +244,7 @@ describe("Provider failure contract", () => {
 
   it("treats a non-JSON success body as a provider fault, not a crash", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, twoProviders);
     queues.openai.push({ body: null, raw: "<html>502 Bad Gateway</html>" });
     queues.google.push(gemText("from gemini"));
@@ -243,6 +253,7 @@ describe("Provider failure contract", () => {
 
   it("never runs a tool call whose arguments are malformed", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push({ body: { model: "gpt-5-mini", choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [{ id: "c1", function: { name: "send_email", arguments: "{\"to\": \"a@b.c\", " } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } } });
     queues.openai.push({ status: 500, body: { error: { message: "boom" } } });
@@ -252,6 +263,7 @@ describe("Provider failure contract", () => {
 
   it("rejects malformed structured output with a clear error", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push(oaiText("{not json"));
     await expect(chatJson({ system: "s", messages: [{ role: "user", content: "x" }], jsonSchema: { name: "x", schema: { type: "object", properties: {}, additionalProperties: false } }, ctx: ctx(u.workspaceId) }))
@@ -260,6 +272,7 @@ describe("Provider failure contract", () => {
 
   it("never puts the API key in a recorded or returned error", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     queues.openai.push({ status: 500, body: { error: { message: "upstream echoed Authorization: Bearer sk-test-not-real-1234567890" } } });
     const e = await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) }).catch((x) => x);
@@ -273,6 +286,7 @@ describe("Provider failure contract", () => {
 describe("Router policy", () => {
   it("never falls back to a provider that is not approved", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"], fallback: "approved_providers" });
     queues.openai.push({ status: 500, body: { error: { message: "boom" } } }, { status: 500, body: { error: { message: "boom" } } }, { status: 500, body: { error: { message: "boom" } } });
     await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: ctx(u.workspaceId) })).rejects.toMatchObject({ code: "ai_provider_error" });
@@ -281,6 +295,7 @@ describe("Router policy", () => {
 
   it("falls back across approved providers only when the policy allows it, and records the origin", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], fallback: "approved_providers", preferredProvider: "openai", models: { openai: { fast: "gpt-5-mini", standard: "gpt-5-mini", advanced: "gpt-5-mini" } } });
     queues.openai.push({ status: 503, body: { error: { message: "overloaded" } } });
     queues.google.push(gemText("from gemini"));
@@ -302,6 +317,7 @@ describe("Router policy", () => {
 
   it("routes by data classification ceiling and blocks when no provider may receive the data", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "confidential" } } });
     const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", classification: "confidential" });
     expect(d.candidates.every((c) => c.provider === "google")).toBe(true);
@@ -311,6 +327,7 @@ describe("Router policy", () => {
 
   it("re-routes mid-task when an agent step reads more sensitive data", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "confidential" }, preferredProvider: "openai" });
     const a = await chat({ system: "s", messages: [{ role: "user", content: "x" }], classification: "internal", ctx: ctx(u.workspaceId) });
     const b = await chat({ system: "s", messages: [{ role: "user", content: "x" }], classification: "confidential", ctx: ctx(u.workspaceId) });
@@ -319,6 +336,7 @@ describe("Router policy", () => {
 
   it("enforces an agent's pinned provider and refuses when the workspace policy forbids it", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], fallback: "approved_providers" } });
     const d = await route({ workspaceId: u.workspaceId, settings, tier: "advanced", agentProvider: "google", agentModel: "gemini-2.5-pro" });
     expect(d.candidates[0]).toMatchObject({ provider: "google", model: "gemini-2.5-pro" });
@@ -328,6 +346,7 @@ describe("Router policy", () => {
 
   it("orders by cost, or by evaluated quality, as the workspace chooses", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     const cost = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "cost", fallback: "approved_providers" } });
     expect((await route({ workspaceId: u.workspaceId, settings: cost, tier: "fast" })).candidates[0].provider).toBe("openai"); // gpt-5-mini is cheaper per 1k in+out
     const run = await queryOne<{ id: string }>("INSERT INTO model_eval_runs(workspace_id, dataset) VALUES ($1,'t') RETURNING id", [u.workspaceId]);
@@ -343,6 +362,7 @@ describe("Router policy", () => {
 
   it("moves a model with repeated recent failures behind healthy alternatives", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     for (let i = 0; i < 3; i++) {
       await query("INSERT INTO usage_records(workspace_id, model, purpose, provider, success, error) VALUES ($1,'gpt-5-mini','t','openai',false,'503')", [u.workspaceId]);
     }
@@ -361,6 +381,7 @@ describe("Model evaluation harness", () => {
   it("scores each approved provider on the synthetic dataset, without fallback, and feeds quality routing", async () => {
     const { runEvaluation, evalTargets, evaluationSummary, CASES } = await import("@/lib/ai/evaluation");
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], fallback: "approved_providers", routing: "quality" });
     queues.openai.push(
       oaiText("{\"number\":\"INV-2041\",\"vendor\":\"Al Noor Trading\",\"total\":12650,\"currency\":\"SAR\"}"),
@@ -393,6 +414,7 @@ describe("Model evaluation harness", () => {
   it("refuses to evaluate a provider the workspace has not approved", async () => {
     const { evalTargets } = await import("@/lib/ai/evaluation");
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     await expect(evalTargets(u.workspaceId, "standard", [{ provider: "google", model: "gemini-2.5-flash" }])).rejects.toMatchObject({ code: "provider_not_allowed" });
     expect(await evalTargets(u.workspaceId, "standard")).toEqual([{ provider: "openai", model: "gpt-5-mini" }]);

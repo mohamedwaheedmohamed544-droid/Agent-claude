@@ -4,8 +4,13 @@ import { recordStepUsage } from "../skills/evaluation";
 import { recordIndexSavings } from "../skills/tokens";
 import { DEFAULT_CLEARANCE, maxLevel } from "../security/classification";
 import type Anthropic from "@anthropic-ai/sdk";
+import { randomUUID } from "node:crypto";
 import { query, queryOne } from "../db";
 import { chat, type ChatMessage, type ToolSpec } from "../ai/llm";
+import { billingScopeOf } from "../billing/customer";
+import { getBillingSettings } from "../billing/settings";
+import { creditsFor } from "../billing/pricing";
+import { chargeAttempt as chargeWalletAttempt, ensureBillingAccount } from "../billing/wallets";
 import { truncateToTokens, type ModelTier } from "../ai/models";
 import { getWorkspaceSettings } from "../settings";
 import { AppError } from "../errors";
@@ -99,6 +104,12 @@ export interface Checkpoint {
   explored?: boolean;
   attemptCostUsd?: number;
   attemptTokens?: number;
+  /** Exact SAR price accumulated so far this attempt (sum of each call's priceSar; 0 for unpriced/free calls). Rounded
+   * to credits once, when the attempt concludes (creditsFor), never per call — see pricing.ts's rounding contract. */
+  attemptPriceSar?: number;
+  /** Stable id for this attempt, used as the billing idempotency key so a retried charge (crash, lease handoff) never
+   * double-charges. Reset alongside attemptCostUsd/attemptPriceSar whenever a new attempt starts. */
+  attemptId?: string;
   /** Set when the previous attempt failed on quality, so the retry escalates. */
   lastAttemptFailed?: boolean;
   /** Tokens removed from the history by compaction, and tokens not resent because of it (cumulative). */
@@ -241,7 +252,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
   if (!cp.tier || retry) {
     const d = await chooseTier({ workspaceId: s.workspaceId, settings, agentSlug: agent.slug, configured: agent.tier, pinnedModel: Boolean(agent.modelOverride),
       stepId: s.stepId, retryAfterFailure: retry, previousTier: cp.tier ?? null });
-    Object.assign(cp, { tier: d.tier, explored: d.explored, lastAttemptFailed: false, attemptCostUsd: 0, attemptTokens: 0 });
+    Object.assign(cp, { tier: d.tier, explored: d.explored, lastAttemptFailed: false, attemptCostUsd: 0, attemptTokens: 0, attemptPriceSar: 0, attemptId: randomUUID() });
     await saveCheckpoint(s, cp);
   }
   const outcome = (success: boolean) => recordOutcome({ workspaceId: s.workspaceId, stepId: s.stepId, agentSlug: agent.slug, tier: cp.tier!, configured: agent.tier,
@@ -249,6 +260,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
   try {
     const result = await executeStep(agent, s, cp, optimizing);
     await outcome(true);
+    await chargeStepAttempt(agent, s, cp);
     await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: true }).catch(() => {});
     if ((cp.compactionSavedTokens ?? 0) > 0) {
       await logEvent(s.workspaceId, "compaction", { agentSlug: agent.slug, purpose: "agent_step", tokensSaved: cp.compactionSavedTokens, detail: { stepId: s.stepId, removedTokens: cp.compactedTokens } });
@@ -260,11 +272,35 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
       && (!(e instanceof AppError) || e.code === "invalid_model_output");
     if (quality) {
       await outcome(false);
+      await chargeStepAttempt(agent, s, cp);
       await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: false }).catch(() => {});
       cp.lastAttemptFailed = true;
       await saveCheckpoint(s, cp);
     }
     throw e;
+  }
+}
+
+/**
+ * Charges the attempt that just concluded (succeeded, or failed on quality) for its accumulated exact SAR price,
+ * rounded to credits once (creditsFor — never per call). Idempotent per cp.attemptId, so a retry after a crash or a
+ * lease handoff never double-charges. A billing failure here is logged, never thrown: the attempt's result is
+ * already decided and the provider has already been paid for the work, so a billing hiccup must not discard it.
+ * A no-cost attempt (every call unpriced or free — e.g. a mock-mode run) charges nothing.
+ */
+async function chargeStepAttempt(agent: AgentConfig, s: StepContext, cp: Checkpoint): Promise<void> {
+  const priceSar = cp.attemptPriceSar ?? 0;
+  if (priceSar <= 0 || !cp.attemptId) return;
+  try {
+    const [{ customer }, billingSettings] = await Promise.all([billingScopeOf(s.workspaceId), getBillingSettings()]);
+    const accountId = await ensureBillingAccount(customer);
+    const credits = creditsFor(priceSar, billingSettings);
+    await chargeWalletAttempt({
+      accountId, amount: credits, refType: "task_step_attempt", refId: `${s.stepId}:${cp.attemptId}`,
+      idempotencyKey: `task_step_attempt:${s.stepId}:${cp.attemptId}`, usage: { workspaceId: s.workspaceId, agentSlug: agent.slug, taskId: s.taskId },
+    });
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", msg: "billing.charge_attempt_failed", stepId: s.stepId, attemptId: cp.attemptId, error: e instanceof Error ? e.message : String(e) }));
   }
 }
 
@@ -276,9 +312,10 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     if (removed) cp.compactedTokens = (cp.compactedTokens ?? 0) + removed;
     cp.compactionSavedTokens = (cp.compactionSavedTokens ?? 0) + (cp.compactedTokens ?? 0);
   };
-  const spent = (r: { usage: { promptTokens: number; completionTokens: number; costUsd: number } }) => {
+  const spent = (r: { usage: { promptTokens: number; completionTokens: number; costUsd: number; priceSar: number } }) => {
     cp.attemptCostUsd = (cp.attemptCostUsd ?? 0) + r.usage.costUsd;
     cp.attemptTokens = (cp.attemptTokens ?? 0) + r.usage.promptTokens + r.usage.completionTokens;
+    cp.attemptPriceSar = (cp.attemptPriceSar ?? 0) + r.usage.priceSar;
   };
   // A checkpoint that has never resolved `tools` and/or `systemStableChars` (predates one or both fields, or
   // predates the -1-sentinel fix below for a checkpoint that resolved "no stable prefix" and had that collapse to

@@ -13,6 +13,19 @@ export async function makeUser(name = "Test User") {
   return { userId: u!.id, email, workspaceId };
 }
 
+/**
+ * Funds a test workspace's wallet (plain makeUser() leaves a fresh workspace at zero balance, same as production
+ * before the signup trial grant runs): without this, any real, non-mock model call a test makes would be blocked by
+ * enforceCredits before the behaviour under test ever ran. Billing tests that assert exact balances call makeUser()
+ * directly instead, so their accounts stay untouched.
+ */
+export async function fundWorkspace(workspaceId: string, credits = 1_000_000) {
+  const { billingScopeOf } = await import("@/lib/billing/customer");
+  const { grantCredits } = await import("@/lib/billing/wallets");
+  const scope = await billingScopeOf(workspaceId);
+  await grantCredits({ customer: scope.customer, walletType: "promotional", amount: credits, expiresAt: null, reason: "test funding", actorLabel: "test" });
+}
+
 export async function addMember(workspaceId: string, userId: string, role: string) {
   await query("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ($1,$2,$3)", [workspaceId, userId, role]);
 }

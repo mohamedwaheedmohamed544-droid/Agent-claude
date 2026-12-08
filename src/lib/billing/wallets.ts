@@ -262,6 +262,57 @@ export async function grantSignupTrial(workspaceId: string): Promise<void> {
   });
 }
 
+// ───────────────────────── Execution charging ─────────────────────────
+
+/**
+ * Hard pre-flight check before a new provider call: throws 402 insufficient_credits when the customer's spendable
+ * balance is at or below zero. Deliberately coarse (a balance check, not a cost estimate) — the exact price of the
+ * call that is about to happen isn't known yet, and billing_accounts not existing yet (a customer never billed
+ * before) is treated as zero balance, not as "unmetered".
+ */
+export async function enforceCredits(customer: CustomerRef): Promise<void> {
+  const accountId = await findBillingAccount(customer);
+  const available = accountId ? (await balancesOf(accountId)).total : 0;
+  if (available <= 0) {
+    throw new AppError(402, "insufficient_credits", "This workspace has run out of credits. Add credits in Settings → Billing to keep running tasks.", { available });
+  }
+}
+
+/**
+ * Charges an already-finished unit of work (e.g. one agent-step attempt) for `amount` credits, rounded and summed by
+ * the caller beforehand (never per individual AI call — see creditsFor). The work already happened and the provider
+ * has already been paid for it, so this never discards it: if the spendable balance can't cover the full amount, it
+ * charges whatever is available (down to zero, never negative — credit_lots.remaining can never go below zero) and
+ * records the gap as a platform-audited shortfall instead of throwing. Idempotent per idempotencyKey.
+ */
+export async function chargeAttempt(p: {
+  accountId: string; amount: number; refType: string; refId: string; idempotencyKey: string; usage: UsageAttribution;
+}): Promise<{ charged: number; shortfall: number }> {
+  return transaction(async (c) => {
+    await lockAccount(c, p.accountId);
+    const prior = await priorOperation(c, p.idempotencyKey);
+    if (prior) {
+      const rows = await query<{ amount: string }>("SELECT amount FROM credit_ledger_entries WHERE operation_id=$1", [prior], c);
+      const charged = rows.reduce((s, r) => s - Number(r.amount), 0);
+      return { charged, shortfall: Math.max(0, p.amount - charged) };
+    }
+    const available = await spendableTotal(c, p.accountId);
+    const charged = Math.min(p.amount, available);
+    const attribution = { workspaceId: p.usage.workspaceId, agentSlug: p.usage.agentSlug ?? null, taskId: p.usage.taskId ?? null };
+    if (charged > 0) {
+      await debitInTx(c, { accountId: p.accountId, amount: charged, entryType: "consume", refType: p.refType, refId: p.refId,
+        idempotencyKey: p.idempotencyKey, actorLabel: "system", metadata: { ...attribution, requestedCredits: p.amount } });
+    }
+    const shortfall = p.amount - charged;
+    if (shortfall > 0) {
+      await platformAudit({ actorLabel: "system", action: "billing.charge.shortfall", targetType: "workspace", targetId: p.usage.workspaceId,
+        customerRef: p.usage.workspaceId, reason: "An attempt's cost exceeded the available balance; charged what was available.",
+        metadata: { requestedCredits: p.amount, chargedCredits: charged, shortfallCredits: shortfall, refType: p.refType, refId: p.refId } }, c);
+    }
+    return { charged, shortfall };
+  });
+}
+
 // ───────────────────────── Admin operations (audited) ─────────────────────────
 
 function expiryFromDays(days: number | null): Date | null {

@@ -13,6 +13,8 @@ import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyF
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
 import { priceCall } from "../billing/pricing";
+import { enforceCredits } from "../billing/wallets";
+import { billingScopeOf } from "../billing/customer";
 import { providerTimeoutMs } from "./providers/types";
 
 /** Conversation turns sent to Claude (system prompt is passed separately). */
@@ -68,7 +70,8 @@ export interface ChatResult {
   assistantContent: AssistantContent;
   stopReason: string | null;
   model: string;
-  usage: { promptTokens: number; completionTokens: number; costUsd: number };
+  /** priceSar is the exact SAR price at the published rate card (0 when unpriced or free: never billed for). */
+  usage: { promptTokens: number; completionTokens: number; costUsd: number; priceSar: number; pricingStatus: "priced" | "unpriced" | "free" };
   usedFallback: boolean;
   provider: ProviderId;
   /** Served from the runtime cache (no model call). */
@@ -125,12 +128,14 @@ export interface UsageRecord {
 
 const RECORD_ATTEMPTS = 3;
 
+export interface RecordedCost { costUsd: number; priceSar: number; pricingStatus: "priced" | "unpriced" | "free" }
+
 /**
  * Writes one usage record. Usage is what customers will be charged for, so a failed write is retried; if it still fails
  * the complete record is logged as a structured error (usage.record_failed) so it can be reconciled, and the call's
  * result is still returned (the provider has already done, and billed, the work).
  */
-async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
+async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<RecordedCost> {
   // Priced with the published rate card in force (nothing is charged yet: these figures feed the pricing preview).
   // When a card covers the model its cost is authoritative; otherwise the estimate is kept and the call is 'unpriced'.
   const pricing = await priceCall(r.provider, r.model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite,
@@ -143,6 +148,7 @@ async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
     r.provider, r.routeReason?.slice(0, 500) ?? null, r.fallbackFrom ?? null,
     r.input, r.cacheRead ?? 0, r.cacheWrite ?? 0, r.cacheWrite1h ?? 0, r.searches ?? 0, r.reasoning ?? 0, r.requestId?.slice(0, 200) ?? null,
     pricing.status, pricing.costSar, pricing.priceSar, pricing.versions];
+  const recorded: RecordedCost = { costUsd: cost, priceSar: pricing.priceSar, pricingStatus: pricing.status };
   for (let attempt = 1; ; attempt++) {
     try {
       // ON CONFLICT guards a retry of this same call (below) seeing a transient failure after the previous attempt's
@@ -153,11 +159,11 @@ async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
            pricing_status, cost_sar, price_sar, pricing)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
          ON CONFLICT (workspace_id, provider, provider_request_id) WHERE provider_request_id IS NOT NULL DO NOTHING`, params);
-      return cost;
+      return recorded;
     } catch (e) {
       if (attempt >= RECORD_ATTEMPTS) {
         console.error(JSON.stringify({ level: "error", msg: "usage.record_failed", error: (e as Error).message, ctx: { ...ctx }, record: { ...r, error: r.error ? redactSecrets(r.error).slice(0, 500) : undefined, costUsd: cost } }));
-        return cost;
+        return recorded;
       }
       await new Promise((res) => setTimeout(res, 100 * 4 ** (attempt - 1)));
     }
@@ -228,7 +234,7 @@ export async function chat(req: ChatRequest): Promise<ChatResult> {
     return {
       content: hit.content, toolCalls: [], stopReason: "end_turn", model: hit.model, provider: hit.provider as ProviderId,
       assistantContent: (hit.content ? [{ type: "text", text: hit.content, citations: null }] : []) as unknown as AssistantContent,
-      usage: { promptTokens: 0, completionTokens: 0, costUsd: 0 }, usedFallback: false, cached: true, cacheKey: key,
+      usage: { promptTokens: 0, completionTokens: 0, costUsd: 0, priceSar: 0, pricingStatus: "free" }, usedFallback: false, cached: true, cacheKey: key,
     };
   }
   const res = await callModel(req);
@@ -244,6 +250,9 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   await assertAccountActive(req.ctx.workspaceId);
   await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
+  // Mock calls are never priced (no rate card entry for "mock") and so are never charged; blocking them on an empty
+  // wallet would serve no billing purpose and would make every mock-mode test depend on wallet fixtures.
+  if (!isMockMode()) await enforceCredits((await billingScopeOf(req.ctx.workspaceId)).customer);
   const tier = req.tier ?? "standard";
   const decision = await route({
     workspaceId: req.ctx.workspaceId, settings, tier, classification: req.classification,
@@ -262,11 +271,11 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
       ...r.toolCalls.map((t) => ({ type: "tool_use", id: t.id, name: t.name, input: t.input })),
     ] as unknown as AssistantContent;
     const c0 = decision.candidates[0];
-    const cost = await recordUsage(req.ctx, { model: "mock", provider: c0.provider, input: r.promptTokens, output: r.completionTokens, latencyMs: Date.now() - started,
+    const recorded = await recordUsage(req.ctx, { model: "mock", provider: c0.provider, input: r.promptTokens, output: r.completionTokens, latencyMs: Date.now() - started,
       success: true, routeReason: decision.explanation });
     return {
       content: r.content, toolCalls: r.toolCalls, assistantContent, stopReason: r.toolCalls.length ? "tool_use" : "end_turn",
-      model: "mock", usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, costUsd: cost }, usedFallback: false, provider: c0.provider,
+      model: "mock", usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, ...recorded }, usedFallback: false, provider: c0.provider,
     };
   }
 
@@ -286,7 +295,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
         maxTokens: req.maxTokens ?? 32_000, tier,
       });
       const promptTokens = res.usage.input + res.usage.cacheRead + res.usage.cacheWrite;
-      const cost = await recordUsage(req.ctx, {
+      const recorded = await recordUsage(req.ctx, {
         model: res.model, provider: cand.provider, input: res.usage.input, output: res.usage.output, cacheRead: res.usage.cacheRead, cacheWrite: res.usage.cacheWrite,
         cacheWrite1h: res.usage.cacheWrite1h, searches: res.usage.searches, reasoning: res.usage.reasoning, requestId: res.requestId,
         latencyMs: Date.now() - started, success: !res.refusal, error: res.refusal ? `declined: ${res.refusal}` : undefined, routeReason: reason, fallbackFrom: previous,
@@ -294,7 +303,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
       if (res.refusal) throw new AppError(422, "model_refusal", `The model declined this request (${res.refusal}).`);
       return {
         content: res.content, toolCalls: res.toolCalls, assistantContent: res.assistantContent, stopReason: res.stopReason, model: res.model,
-        usage: { promptTokens, completionTokens: res.usage.output, costUsd: cost }, usedFallback: i > 0, provider: cand.provider,
+        usage: { promptTokens, completionTokens: res.usage.output, ...recorded }, usedFallback: i > 0, provider: cand.provider,
       };
     } catch (e) {
       if (e instanceof AppError) throw e; // refusal: do not shop the request around to other models
