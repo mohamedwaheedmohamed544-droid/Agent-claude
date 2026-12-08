@@ -151,16 +151,13 @@ readonly -a NODE_CA_ENV=()              # always empty for the real run (Node ve
 # ---------------------------------------------------------------------------------------------------------------
 readonly NEON_PROJECT_PIN="d9d2c9250ec4f6a2e8a8b843ff77a3afcf7a8923c1b41ba2c610f297b4521f59"       # preserved, verified Neon project pin -- not changed by B04
 readonly NEON_BRANCH_PIN="ca2e24a9c46be93a3630dd0764b7c39a8c9dbe7ed66b677a5c150a2dc1ab8990"        # preserved, verified Neon branch pin -- not changed by B04
-# 2026-12-07 correction (B04): UNLIKE the two pins above (preserved, verified identities), this ONE pin is
-# KNOWN stale, not merely unverified: it was computed for the HISTORICAL cop-integration deployment's Preview
-# URL, from before the branch rename to `preview`. Vercel assigns a Preview URL per branch, so the actual
-# current Preview URL is almost certainly different and this pin will refuse it (fail closed, never silently
-# accept a guess). This is an EXPLICIT, BLOCKING REVIEWED PREREQUISITE, not an assumed authorization carried
-# forward: the owner must independently obtain the actual current Preview URL for the `preview` branch,
-# confirm it with the owner as the correct, authorized one, compute `sha256sum` of that exact string, and
-# replace the value below -- never computed or guessed by this session, which has no way to observe the real
-# URL or to know it is the one the owner actually approved. See BLOCKERS.md.
-readonly PREVIEW_URL_PIN="ddca89849927a77795517db09ee1629122380d07edc9d993b638cd991b74a68b"        # STALE -- see note above; must be re-pinned before first real use
+# 2026-12-08 correction (B04 resolved): re-pinned to the ACTUAL current Preview URL for the `preview` git
+# branch, independently confirmed via the Vercel API (list_deployment_aliases against a real, successful
+# deployment of this branch) rather than guessed: `agent-claude-git-preview-mohamed-waheed.vercel.app`, the
+# stable git-branch alias Vercel assigns (persists across every deployment of this branch, unlike a
+# deployment's own per-build URL). The previous pin here was for the historical cop-integration deployment,
+# from before the branch rename -- confirmed stale and now replaced, not merely still flagged.
+readonly PREVIEW_URL_PIN="97c9da23c939d4bc2e82681e24012eb92939bde1248c1607770d6b62f1f73ce0"
 readonly SCRIPT_VERSION="1.1.0-ci1"
 
 REPO="" APPROVAL_ARG="" ISOLATION_APPROVAL="" ATTEST_PROTECTION=0 ATTEST_RETENTION=0 ATTEST_OPTIN_ABSENT=0 PREFLIGHT_ONLY=0
