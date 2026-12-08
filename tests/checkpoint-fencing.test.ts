@@ -30,6 +30,9 @@ const model = {
   // When true, keeps answering with a tool call every round (ignoring a round's own tool_result) instead of
   // finalizing as soon as one is available — used to drive a step all the way to MAX_ROUNDS.
   keepCallingTools: false,
+  // What the scripted model answers on the MAX_ROUNDS fallback ("agent_step_final") call specifically: "text" is the
+  // normal case; the other three probe a provider that still tries to call a tool on that call.
+  finalMode: "text" as "text" | "toolOnly" | "toolAndText" | "empty",
 };
 // ── External effects.
 const effects = { counter: 0, slowStarted: 0, slowGates: new Map() as Gate, holdSlow: false, approvalStarted: 0, approvalGates: new Map() as Gate, holdApproval: false };
@@ -98,6 +101,21 @@ vi.mock("@/lib/ai/llm", async (importOriginal) => {
       const hasResults = Array.isArray(last?.content) && last.content.some((b) => (b as { type: string }).type === "tool_result");
       const isFinal = req.ctx.purpose === "agent_step_final"; // the MAX_ROUNDS fallback call: always answers in text
       const usage = { promptTokens: 1, completionTokens: 1, costUsd: 0 };
+      if (isFinal && model.finalMode !== "text") {
+        // Probes a provider that still tries a tool call on the round-limit fallback call, despite the user turn
+        // asking for a final answer. The fallback call never runs completeToolRound, so any tool_use here must be
+        // ignored, never executed — these only vary content/toolCalls, never stopReason/assistantContent shape.
+        const toolUse = { type: "tool_use" as const, id: `call_final_${n}`, name: "test_counter", input: {} };
+        if (model.finalMode === "toolOnly") {
+          return { content: null, toolCalls: [{ id: toolUse.id, name: toolUse.name, input: toolUse.input }], stopReason: "tool_use", model: "mock", usage, usedFallback: false, provider: "anthropic", assistantContent: [toolUse] } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+        }
+        if (model.finalMode === "toolAndText") {
+          const text = "final answer (with an unwanted tool call)";
+          return { content: text, toolCalls: [{ id: toolUse.id, name: toolUse.name, input: toolUse.input }], stopReason: "tool_use", model: "mock", usage, usedFallback: false, provider: "anthropic", assistantContent: [{ type: "text", text, citations: null }, toolUse] } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+        }
+        // "empty": no text, no tool call at all.
+        return { content: "", toolCalls: [], assistantContent: [], stopReason: "end_turn", model: "mock", usage, usedFallback: false, provider: "anthropic" } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+      }
       if (isFinal || (hasResults && !model.keepCallingTools) || model.finalOnly || !model.tools.length) {
         const text = `final answer${model.marker ? ` (${model.marker})` : ""}`;
         return { content: text, toolCalls: [], assistantContent: [{ type: "text", text, citations: null }], stopReason: "end_turn", model: "mock", usage, usedFallback: false, provider: "anthropic" } as unknown as Awaited<ReturnType<typeof actual.chat>>;
@@ -122,7 +140,7 @@ beforeAll(async () => {
   }
 });
 beforeEach(() => {
-  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false, toolsSeen: [], keepCallingTools: false });
+  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false, toolsSeen: [], keepCallingTools: false, finalMode: "text" });
   Object.assign(effects, { counter: 0, slowStarted: 0, slowGates: new Map(), holdSlow: false, approvalStarted: 0, approvalGates: new Map(), holdApproval: false });
   Object.assign(lookups, { calls: 0, holdAt: new Set(), gates: new Map() });
   Object.assign(agentTools, { names: TEST_TOOLS.map((t) => t.name) }); // the usual default: every test tool granted
@@ -320,5 +338,122 @@ describe("MAX_ROUNDS final-answer call", () => {
     for (const seen of model.toolsSeen) expect(seen).toContain("test_counter"); // including the final call
     const [{ content }] = await finalMessages(t.taskId);
     expect(content).toContain("final answer"); // the fallback call answered in text, not with another tool call
+  });
+
+  it("tool calls with no text on the fallback call: fails cleanly, never runs the extra tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "toolOnly";
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS); // only the per-round calls; the fallback call's own tool_use never ran
+    const step = (await queryOne<{ status: string }>("SELECT status FROM task_steps WHERE id=$1", [t.step]))!;
+    expect(step.status).toBe("failed");
+  });
+
+  it("tool calls with text on the fallback call: completes from the text, ignores the tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "toolAndText";
+    expect(await runTask(t.taskId)).toBe("completed");
+    expect(effects.counter).toBe(MAX_ROUNDS); // the fallback call's own tool_use never ran
+    const [{ content }] = await finalMessages(t.taskId);
+    expect(content).toContain("final answer (with an unwanted tool call)");
+  });
+
+  it("empty output on the fallback call: fails cleanly instead of returning an empty result", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "empty";
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS);
+  });
+
+  it("retrying a failed fallback call does not duplicate the budget-exhausted instruction or redo any tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "empty"; // first attempt: the fallback call fails
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS);
+    const countBudgetMsgs = (cpJson: string) => (cpJson.match(/Tool budget exhausted/g) ?? []).length;
+    expect(countBudgetMsgs(await checkpoint(t.step))).toBe(1);
+
+    // Re-queue the failed step on the same checkpoint, the same way the task-level "retry" action does.
+    model.finalMode = "text"; // this time the provider answers properly
+    await query("UPDATE task_steps SET status='pending', attempts=0, error=NULL, completed_at=NULL WHERE id=$1", [t.step]);
+    await query("UPDATE tasks SET status='running', error=NULL, completed_at=NULL WHERE id=$1", [t.taskId]);
+    expect(await runTask(t.taskId)).toBe("completed");
+
+    expect(effects.counter).toBe(MAX_ROUNDS); // no extra tool round ran on the retry
+    expect(countBudgetMsgs(await checkpoint(t.step))).toBe(1); // still exactly one, not duplicated
+  });
+});
+
+describe("Legacy checkpoint recovery (written before `tools`/`systemStableChars` existed on it)", () => {
+  it("drops a pre-existing thinking block and computes tools/systemStableChars fresh on first touch, instead of crashing or resending a block signed over an unknown context", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    model.tools = [{ name: "test_send", input }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval"); // checkpoint created, paused on approval
+
+    // Simulate a checkpoint written before this build added `tools`/`systemStableChars`, carrying a thinking block
+    // from a provider turn this build has no record of, plus an allowedTools change made in the interim (e.g. a
+    // workforce edit) that such a checkpoint has no way to know about.
+    const row = (await queryOne<{ checkpoint: Record<string, unknown> }>("SELECT checkpoint FROM task_steps WHERE id=$1", [t.step]))!;
+    const cp = row.checkpoint as { tools?: unknown; systemStableChars?: unknown; messages: Array<{ role: string; content: unknown }> };
+    delete cp.tools;
+    delete cp.systemStableChars;
+    const lastMsg = cp.messages[cp.messages.length - 1] as { role: string; content: Array<Record<string, unknown>> };
+    expect(lastMsg.role).toBe("assistant");
+    lastMsg.content = [{ type: "thinking", thinking: "reasoning from a past, now-unverifiable context", signature: "stale-sig" }, ...lastMsg.content];
+    await query("UPDATE task_steps SET checkpoint=$2 WHERE id=$1", [t.step, cp]);
+    agentTools.names = agentTools.names.filter((n) => n !== "test_counter"); // the "in-between" permission change
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed"); // doesn't crash on the legacy checkpoint
+
+    const after = JSON.parse(await checkpoint(t.step)) as { tools: Array<{ name: string }>; systemStableChars: number; messages: Array<{ role: string; content: unknown }> };
+    expect(after.tools.map((x) => x.name)).not.toContain("test_counter"); // computed fresh from the now-current allowedTools
+    expect(typeof after.systemStableChars).toBe("number");
+    // The stale thinking block is gone from every message, never resent against a tools/system boundary it was
+    // never actually verified against in this run.
+    for (const m of after.messages) {
+      const blocks = Array.isArray(m.content) ? (m.content as Array<{ type: string }>) : [];
+      expect(blocks.some((b) => b.type === "thinking")).toBe(false);
+    }
+  });
+});
+
+describe("Revoked tool permission enforced at execution time", () => {
+  it("blocks a tool revoked between a paused approval and its resume, even though the frozen tools list still advertises it to the model: no external effect, no stale permission restored", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    // One round, two tool calls: the approval-gated one first, then a plain one that gets revoked while the first
+    // is still awaiting approval.
+    model.tools = [{ name: "test_send", input }, { name: "test_counter", input: {} }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval");
+    expect(effects.counter).toBe(0); // the round stopped at the approval-gated call; test_counter never ran
+
+    agentTools.names = agentTools.names.filter((n) => n !== "test_counter"); // revoked before resume
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed"); // test_send runs; test_counter is blocked but the step still finishes
+    expect(effects.counter).toBe(0); // the revoked tool never actually ran: no external effect
+    expect(effects.approvalStarted).toBe(1); // the approved tool still ran exactly once
+
+    const after = JSON.parse(await checkpoint(t.step)) as { toolCalls: Array<{ name: string; status: string }> };
+    const counterCall = after.toolCalls.find((c) => c.name === "test_counter")!;
+    expect(counterCall.status).toBe("blocked"); // no stale permission silently restored for it
+
+    // What's advertised to the model stays frozen (same invariant as "Tool list frozen" above); the live permission
+    // check that actually blocked execution is a separate, independent enforcement point.
+    expect(model.toolsSeen[0]).toContain("test_counter");
   });
 });
