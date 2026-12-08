@@ -235,6 +235,33 @@ export async function consumeCredits(p: {
   });
 }
 
+// ───────────────────────── Signup trial ─────────────────────────
+
+export const TRIAL_CREDITS = 300;
+export const TRIAL_DAYS = 7;
+
+/**
+ * One-time free-trial grant for a brand-new workspace (never for a user joining an existing one via invite — that
+ * workspace already has its own billing state). Idempotent per workspace: safe to call more than once (e.g. a
+ * retried signup request) — a repeat is a no-op, not a second grant. Credits land in the promotional wallet (the
+ * wallet type already built for time-limited, non-purchased credits) and expire after TRIAL_DAYS even if unused.
+ */
+export async function grantSignupTrial(workspaceId: string): Promise<void> {
+  const accountId = await ensureBillingAccount({ kind: "workspace", id: workspaceId });
+  await transaction(async (c) => {
+    await lockAccount(c, accountId);
+    const r = await grantInTx(c, {
+      accountId, walletType: "promotional", amount: TRIAL_CREDITS, expiresAt: new Date(Date.now() + TRIAL_DAYS * 86_400_000),
+      source: "trial", reason: `${TRIAL_DAYS}-day free trial`, actorLabel: "system", refType: "signup", refId: workspaceId,
+      idempotencyKey: `signup_trial:${workspaceId}`,
+    });
+    if (!r.duplicate) {
+      await platformAudit({ actorLabel: "system", action: "billing.trial.granted", targetType: "workspace", targetId: workspaceId,
+        customerRef: workspaceId, reason: `${TRIAL_DAYS}-day free trial on signup`, metadata: { credits: TRIAL_CREDITS, days: TRIAL_DAYS, lotId: r.lotId } }, c);
+    }
+  });
+}
+
 // ───────────────────────── Admin operations (audited) ─────────────────────────
 
 function expiryFromDays(days: number | null): Date | null {

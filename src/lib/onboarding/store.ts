@@ -338,7 +338,7 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   const current = await getWorkspaceSettings(workspaceId);
   const nextSettings = { ...current, autoApproveLevel3: bp.settings.autoApproveLevel3, autoApproveAgentMemories: bp.settings.autoApproveAgentMemories };
   await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [workspaceId, nextSettings]);
-  await audit({ workspaceId, userId, actorType: "user", action: "settings.updated", targetType: "workspace", targetId: workspaceId, metadata: { source: "blueprint", autoApproveLevel3: nextSettings.autoApproveLevel3, autoApproveAgentMemories: false } });
+  await audit({ workspaceId, userId, actorType: "user", action: "settings.updated", targetType: "workspace", targetId: workspaceId, metadata: { source: "blueprint", autoApproveLevel3: nextSettings.autoApproveLevel3, autoApproveAgentMemories: nextSettings.autoApproveAgentMemories } });
   report.settings = bp.settings;
 
   // 6. Integrations are prepared, never activated.

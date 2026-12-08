@@ -145,11 +145,14 @@ async function recordUsage(ctx: CallContext, r: UsageRecord): Promise<number> {
     pricing.status, pricing.costSar, pricing.priceSar, pricing.versions];
   for (let attempt = 1; ; attempt++) {
     try {
+      // ON CONFLICT guards a retry of this same call (below) seeing a transient failure after the previous attempt's
+      // INSERT actually committed — without it, that retry would double-record the same provider call's cost.
       await query(
         `INSERT INTO usage_records(workspace_id, user_id, task_id, agent_slug, model, purpose, prompt_tokens, completion_tokens, cost_usd, latency_ms, success, error,
            provider, route_reason, fallback_from, input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, search_requests, reasoning_tokens, provider_request_id,
            pricing_status, cost_sar, price_sar, pricing)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`, params);
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+         ON CONFLICT (workspace_id, provider, provider_request_id) WHERE provider_request_id IS NOT NULL DO NOTHING`, params);
       return cost;
     } catch (e) {
       if (attempt >= RECORD_ATTEMPTS) {
