@@ -73,8 +73,13 @@ export interface Checkpoint {
    */
   tools?: ToolSpec[];
   /**
-   * Prompt-cache boundary within `system`, resolved once (see `stablePrefix`) and reused on every later call, like
-   * `tools`. Recomputing it live from the agent's *current* `systemPrompt` on resume doesn't change what `system`
+   * Prompt-cache boundary within `system`, resolved once (see `stablePrefix`) to a definite value — a non-negative
+   * offset, or -1 meaning "resolved: no stable prefix exists" — and reused on every later call, like `tools`.
+   * -1, not `undefined`, marks "no stable prefix": `JSON.stringify` drops a key whose value is `undefined`, so a
+   * literal `undefined` here would round-trip through the checkpoint's JSONB storage as an absent key, making
+   * "resolved to no prefix" indistinguishable on the next resume from "never resolved" and triggering exactly the
+   * live recompute this field exists to prevent. Recomputing it live from the agent's *current* `systemPrompt` on
+   * resume doesn't change what `system`
    * text is sent (always the frozen `cp.system`) but does change how it is split into cache_control blocks; freezing
    * it removes any dependence on live agent config at resume time, the same reasoning as freezing `tools`.
    */
@@ -182,9 +187,10 @@ async function buildInitialCheckpoint(agent: AgentConfig, s: StepContext): Promi
 
 /**
  * The agent's compiled prompt is the stable, cacheable prefix of every step's system prompt (when it still matches).
- * Only used to fill `cp.systemStableChars` for a checkpoint that predates that field (see executeStep); every other
- * call reads the already-frozen value instead of recomputing this from the agent's current (possibly since-changed)
- * systemPrompt.
+ * Only used to fill `cp.systemStableChars` for a checkpoint that has never resolved it (see executeStep); every
+ * other call reads the already-frozen value instead of recomputing this from the agent's current (possibly
+ * since-changed) systemPrompt. Returns `undefined`, not -1, for "no stable prefix" — it has no checkpoint to know
+ * the JSONB-round-trip caveat about; the caller is the one that must turn that into the persisted -1 sentinel.
  */
 function stablePrefix(agent: AgentConfig, cp: Checkpoint): number | undefined {
   return cp.system.startsWith(agent.systemPrompt) ? agent.systemPrompt.length : undefined;
@@ -274,15 +280,19 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     cp.attemptCostUsd = (cp.attemptCostUsd ?? 0) + r.usage.costUsd;
     cp.attemptTokens = (cp.attemptTokens ?? 0) + r.usage.promptTokens + r.usage.completionTokens;
   };
-  // A checkpoint written before `tools` existed on it: any thinking block already in cp.messages was signed over
-  // whatever tools/system-cache-boundary an earlier build happened to compute for that call, which this build has no
-  // record of and cannot verify. Drop them now (the same documented-safe recovery compactHistory uses) rather than
-  // risk resending a signature bound to an unknown context once tools/systemStableChars below are (re)computed.
-  if (cp.tools === undefined) stripThinkingFrom(cp.messages, -1);
+  // A checkpoint that has never resolved `tools` and/or `systemStableChars` (predates one or both fields, or
+  // predates the -1-sentinel fix below for a checkpoint that resolved "no stable prefix" and had that collapse to
+  // an absent key on save): any thinking block already in cp.messages was signed over whatever tools/system-cache-
+  // boundary an earlier build happened to compute for that call, which this build has no record of and cannot
+  // verify. Drop them now (the same documented-safe recovery compactHistory uses) rather than risk resending a
+  // signature bound to an unknown context once tools/systemStableChars below are (re)computed.
+  if (cp.tools === undefined || cp.systemStableChars === undefined) stripThinkingFrom(cp.messages, -1);
   // Frozen once per checkpoint (see Checkpoint.tools / Checkpoint.systemStableChars): never recomputed from the
-  // agent's current config on a later resume.
+  // agent's current config on a later resume. -1 (not undefined) marks "resolved: no stable prefix" so it survives
+  // the checkpoint's JSONB round-trip and isn't mistaken for "never resolved" on the next resume (see
+  // Checkpoint.systemStableChars).
   cp.tools ??= toolSpecs(agent.allowedTools);
-  cp.systemStableChars ??= stablePrefix(agent, cp);
+  cp.systemStableChars ??= stablePrefix(agent, cp) ?? -1;
   const tools = cp.tools;
   const toolCtx = { workspaceId: s.workspaceId, userId: s.userId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, conversationId: s.conversationId,
     allowedIntegrations: agent.permissions.integrations ?? null };
