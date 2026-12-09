@@ -16,6 +16,7 @@ export interface WorkspaceSettings {
     monthlyCreditLimit: number; alertAtPct: number; timezone: string;
     departments: Record<string, { dailyCredits?: number; monthlyCredits?: number }>;
     agents: Record<string, { dailyCredits?: number; monthlyCredits?: number }>;
+    maxCreditsPerTask: number;
   };
   autoApproveAgentMemories: boolean;
   ai: AiPolicy;

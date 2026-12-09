@@ -9,7 +9,7 @@ import { redactSecrets } from "../security/crypto";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
-import { enforceBudgets } from "../budgets";
+import { enforceBudgets, enforceTaskBudget } from "../budgets";
 import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyFingerprint } from "../optimizer/cache";
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
@@ -251,6 +251,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   await assertAccountActive(req.ctx.workspaceId);
   await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
+  await enforceTaskBudget(req.ctx.workspaceId, settings, req.ctx.taskId);
   // Mock calls are never priced (no rate card entry for "mock") and so are never charged; blocking them on an empty
   // wallet would serve no billing purpose and would make every mock-mode test depend on wallet fixtures.
   if (!isMockMode()) await enforceCredits((await billingScopeOf(req.ctx.workspaceId)).customer);
@@ -432,6 +433,7 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
     return JSON.parse(searchHit.content ?? "{}") as WebSearchResult;
   }
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
+  await enforceTaskBudget(ctx.workspaceId, settings, ctx.taskId);
   const customer = (await billingScopeOf(ctx.workspaceId)).customer;
   await enforceCredits(customer);
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];

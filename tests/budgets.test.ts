@@ -3,9 +3,10 @@
  * periods in the budget time zone, threshold alerts recorded once, and hard stops that name the exhausted budget.
  * Budgets are credit limits; usage is credits consumed by the workspace (seeded through the credit ledger).
  */
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { chat } from "@/lib/ai/llm";
-import { budgetStatus } from "@/lib/budgets";
+import { budgetStatus, enforceTaskBudget } from "@/lib/budgets";
 import { query, queryOne } from "@/lib/db";
 import { getWorkspaceSettings, WorkspaceSettingsSchema } from "@/lib/settings";
 import { listAgentRecords } from "@/lib/agents/registry";
@@ -36,7 +37,7 @@ async function teamOf(workspaceId: string) {
 
 describe("Budgets", () => {
   it("validates the budget settings (time zone, alert range) and keeps sensible defaults", () => {
-    expect(WorkspaceSettingsSchema.parse({}).budgets).toEqual({ monthlyCreditLimit: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {} });
+    expect(WorkspaceSettingsSchema.parse({}).budgets).toEqual({ monthlyCreditLimit: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {}, maxCreditsPerTask: 500 });
     expect(WorkspaceSettingsSchema.safeParse(budgets({ timezone: "Mars/Olympus" })).success).toBe(false);
     expect(WorkspaceSettingsSchema.safeParse(budgets({ alertAtPct: 100 })).success).toBe(false);
     expect(WorkspaceSettingsSchema.safeParse(budgets({ agents: { x: { dailyCredits: -1 } } })).success).toBe(false);
@@ -106,5 +107,65 @@ describe("Budgets", () => {
     await setSettings(u.workspaceId, budgets({ monthlyCreditLimit: 5_000 }));
     await spend(other.workspaceId, 50_000);
     await expect(call(u.workspaceId)).resolves.toBeTruthy();
+  });
+});
+
+/**
+ * Per-task credit ceiling (enforceTaskBudget): a hard safety-net backstop against one runaway task, independent of
+ * whether an admin has ever configured a workspace/department/agent budget (those default to 0 = unlimited; this
+ * does not), so it protects a workspace from day one.
+ */
+describe("Per-task credit ceiling (safety-net backstop)", () => {
+  const callForTask = (workspaceId: string, taskId: string) =>
+    chat({ system: "s", messages: [{ role: "user", content: "hello" }], ctx: { workspaceId, taskId, purpose: "test" } });
+
+  it("defaults to a 500-credit safety limit even when no budget has ever been configured", async () => {
+    const u = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 499, { taskId });
+    await expect(callForTask(u.workspaceId, taskId)).resolves.toBeTruthy();
+    await recordCreditUse(u.workspaceId, 1, { taskId });
+    await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({
+      status: 402, code: "task_budget_exceeded", message: expect.stringMatching(/500-credit safety limit/),
+    });
+  });
+
+  it("is not tripped by another task's or another workspace's spend", async () => {
+    const u = await makeUser();
+    const other = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 600, { taskId: randomUUID() }); // a different task in the same workspace
+    await recordCreditUse(other.workspaceId, 600, { taskId }); // the same task id, in a different workspace
+    await expect(callForTask(u.workspaceId, taskId)).resolves.toBeTruthy();
+  });
+
+  it("can be raised, lowered or disabled (0) by an admin", async () => {
+    const unlimited = await makeUser();
+    const taskA = randomUUID();
+    await setSettings(unlimited.workspaceId, budgets({ maxCreditsPerTask: 0 }));
+    await recordCreditUse(unlimited.workspaceId, 10_000, { taskId: taskA });
+    await expect(callForTask(unlimited.workspaceId, taskA)).resolves.toBeTruthy();
+
+    const tight = await makeUser();
+    const taskB = randomUUID();
+    await setSettings(tight.workspaceId, budgets({ maxCreditsPerTask: 50 }));
+    await recordCreditUse(tight.workspaceId, 50, { taskId: taskB });
+    await expect(callForTask(tight.workspaceId, taskB)).rejects.toMatchObject({ code: "task_budget_exceeded" });
+  });
+
+  it("is a no-op for calls outside of a task", async () => {
+    const u = await makeUser();
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    await recordCreditUse(u.workspaceId, 10_000, { taskId: null });
+    await expect(enforceTaskBudget(u.workspaceId, settings, null)).resolves.toBeUndefined();
+    await expect(enforceTaskBudget(u.workspaceId, settings, undefined)).resolves.toBeUndefined();
+  });
+
+  it("audits the stop against the task, so it shows up in the task's own history", async () => {
+    const u = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 500, { taskId });
+    await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({ code: "task_budget_exceeded" });
+    expect(await queryOne("SELECT 1 FROM audit_logs WHERE workspace_id=$1 AND action='budget.task_exhausted' AND target_id=$2", [u.workspaceId, taskId])).not.toBeNull();
   });
 });

@@ -27,7 +27,7 @@ export function publicError(e: unknown): PublicError {
   const raw = e instanceof Error ? e.message : String(e ?? "");
   const technical = redactSecrets(raw).slice(0, 1000);
   if (e instanceof AppError) {
-    if (e.code === "budget_exceeded" || e.code === "emergency_stop" || e.code === "agent_unavailable") {
+    if (e.code === "budget_exceeded" || e.code === "task_budget_exceeded" || e.code === "emergency_stop" || e.code === "agent_unavailable") {
       return { code: e.code, message: TECHNICAL.test(e.message) ? PUBLIC_MESSAGES[e.code] : e.message, technical };
     }
     if (e.code === "ai_account_error") {

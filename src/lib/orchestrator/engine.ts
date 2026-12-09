@@ -203,7 +203,7 @@ async function loadSteps(taskId: string): Promise<StepRow[]> {
 
 function isRecoverable(e: unknown): boolean {
   if (e instanceof AppError) {
-    if (["budget_exceeded", "ai_credit_exhausted", "ai_auth_error", "ai_permission_error"].includes(e.code)) return false;
+    if (["budget_exceeded", "task_budget_exceeded", "ai_credit_exhausted", "ai_auth_error", "ai_permission_error"].includes(e.code)) return false;
     return [429, 500, 502, 503, 504].includes(e.status);
   }
   const msg = e instanceof Error ? e.message : "";

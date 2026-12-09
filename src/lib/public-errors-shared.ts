@@ -5,6 +5,7 @@
 /** English messages per code; keep in sync with `errors.*` keys in src/i18n/messages/common.ts. */
 export const PUBLIC_MESSAGES: Record<string, string> = {
   budget_exceeded: "The AI budget for this period has been reached. An admin can raise it in Settings → Budgets; the task can then be retried.",
+  task_budget_exceeded: "This task reached its per-task credit safety limit. An admin can raise it in Settings → Budgets, or review the task before resuming it.",
   ai_credit_exhausted: "The AI provider account has run out of credit. An admin needs to add credit with the provider; the task can then be retried.",
   ai_auth_error: "The AI provider rejected the platform's API key. An admin needs to check the key in the deployment settings.",
   ai_permission_error: "The AI provider does not allow this request with the current key. An admin needs to check the provider account.",

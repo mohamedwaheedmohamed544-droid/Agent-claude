@@ -8,7 +8,7 @@
  * the call (402 budget_exceeded, naming the budget); crossing the alert threshold records one alert per budget and
  * period (audit log + budget_alerts) so admins are warned before work stops.
  */
-import { query } from "./db";
+import { query, queryOne } from "./db";
 import { AppError } from "./errors";
 import { audit } from "./audit";
 import type { WorkspaceSettings } from "./settings";
@@ -132,6 +132,32 @@ export async function enforceBudgets(workspaceId: string, settings: WorkspaceSet
     throw new AppError(402, "budget_exceeded",
       `The ${hit.period === "day" ? "daily" : "monthly"} credit budget of ${hit.limit.toLocaleString("en")} credits for ${name} has been reached. An admin can raise it in Settings → Budgets.`,
       { scope: hit.scope, key: hit.key, period: hit.period, limit: hit.limit, used: hit.used });
+  }
+}
+
+/**
+ * Hard per-task credit ceiling (Product Master V1.1 §9 extension). The workspace/department/agent budgets above
+ * default to 0 = unlimited, so an admin who has never opened Settings → Budgets has no protection at all; this does
+ * not default to unlimited, so every task is covered from the start. It measures one task's own lifetime spend
+ * (not a calendar period), so a tool-call loop that keeps escalating, or a meeting that keeps re-convening, is
+ * always stopped and flagged before it can silently run up hundreds of credits in a single task. An admin can
+ * still raise, lower or (by setting it to 0) disable it in Settings → Budgets.
+ */
+export async function enforceTaskBudget(workspaceId: string, settings: WorkspaceSettings, taskId: string | null | undefined): Promise<void> {
+  const limit = settings.budgets.maxCreditsPerTask;
+  if (!limit || !taskId) return;
+  const row = await queryOne<{ used: string }>(
+    `SELECT -COALESCE(sum(amount),0)::bigint AS used FROM credit_ledger_entries
+      WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND metadata->>'taskId'=$2`,
+    [workspaceId, taskId]);
+  const used = Number(row?.used ?? 0);
+  if (used >= limit) {
+    await audit({ workspaceId, actorType: "system", action: "budget.task_exhausted", targetType: "task", targetId: taskId,
+      metadata: { limitCredits: limit, usedCredits: used } });
+    throw new AppError(402, "task_budget_exceeded",
+      `This task has used ${used.toLocaleString("en")} credits, reaching its ${limit.toLocaleString("en")}-credit safety limit. ` +
+      `An admin can raise it in Settings → Budgets, or review the task before resuming it.`,
+      { limit, used, taskId });
   }
 }
 
