@@ -51,6 +51,44 @@ export function registry(settings: WorkspaceSettings): RegistryModel[] {
   return out;
 }
 
+export interface SplitPriceGap {
+  tier: ModelTier;
+  cheapest: { provider: ProviderId; model: string; priceIn1k: number };
+  priciest: { provider: ProviderId; model: string; priceIn1k: number };
+  ratio: number;
+}
+
+/**
+ * The largest per-tier price gap among the providers a "split" policy actually weights (weight > 0), so a config
+ * change can surface it before it becomes a cost surprise: a split sends a real share of calls to every weighted
+ * provider, and two providers' models for the "same" tier are not necessarily priced alike. Null when there is
+ * nothing to compare (fewer than two weighted providers with a known price) or every gap found is under
+ * `threshold` (default 2×).
+ */
+export function splitPriceSpread(
+  settings: WorkspaceSettings, approvedProviders: ProviderId[], trafficSplit: Partial<Record<ProviderId, number>>, threshold = 2,
+): SplitPriceGap | null {
+  const weighted = approvedProviders.filter((p) => (trafficSplit[p] ?? 0) > 0);
+  if (weighted.length < 2) return null;
+  const reg = registry(settings);
+  let worst: SplitPriceGap | null = null;
+  for (const tier of ["fast", "standard", "advanced"] as const) {
+    const entries = weighted.map((p) => reg.find((m) => m.provider === p && m.tier === tier)!).filter((m) => m.priceIn1k > 0);
+    if (entries.length < 2) continue;
+    const cheapest = entries.reduce((a, b) => (b.priceIn1k < a.priceIn1k ? b : a));
+    const priciest = entries.reduce((a, b) => (b.priceIn1k > a.priceIn1k ? b : a));
+    const ratio = priciest.priceIn1k / cheapest.priceIn1k;
+    if (ratio >= threshold && (!worst || ratio > worst.ratio)) {
+      worst = {
+        tier, ratio: Math.round(ratio * 10) / 10,
+        cheapest: { provider: cheapest.provider, model: cheapest.model, priceIn1k: cheapest.priceIn1k },
+        priciest: { provider: priciest.provider, model: priciest.model, priceIn1k: priciest.priceIn1k },
+      };
+    }
+  }
+  return worst;
+}
+
 export const providerConfigured = (p: ProviderId) => process.env.NEXUS_LLM_PROVIDER === "mock" || ADAPTERS[p].configured();
 
 // ───────────────────────── Health & quality signals ─────────────────────────

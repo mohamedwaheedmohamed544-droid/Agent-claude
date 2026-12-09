@@ -9,6 +9,7 @@ import { z } from "zod";
 import { query, queryOne, transaction } from "../db";
 import { badRequest, conflict, notFound } from "../errors";
 import { parseSettings, WorkspaceSettingsSchema, type WorkspaceSettings } from "../settings";
+import { splitPriceSpread } from "../ai/router";
 import { platformAudit } from "./audit";
 
 export const AI_PROVIDERS = ["anthropic", "openai", "google"] as const;
@@ -109,6 +110,9 @@ export const AiPolicyPatch = z.object({
   fallback: z.enum(["same_provider", "approved_providers"]),
   preferredProvider: provider.nullable(),
   trafficSplit: z.object({ anthropic: z.number().min(0).max(1000), openai: z.number().min(0).max(1000), google: z.number().min(0).max(1000) }).partial(),
+  /** Confirms a "split" policy whose weighted providers have a large per-tier price gap (see splitPriceSpread).
+   * Not stored: it only lets this one call through the check below. */
+  acknowledgeCostGap: z.boolean(),
 }).partial().strict();
 export type AiPolicyPatchInput = z.infer<typeof AiPolicyPatch>;
 
@@ -130,16 +134,29 @@ export async function getWorkspaceAiPolicy(workspaceId: string): Promise<Workspa
  */
 export async function updateWorkspaceAiPolicy(a: { workspaceId: string; patch: AiPolicyPatchInput; actorLabel: string; reason: string; ip?: string | null }): Promise<WorkspaceSettings["ai"]> {
   if (a.reason.trim().length < 3) throw badRequest("A reason is required.");
+  const { acknowledgeCostGap, ...patch } = a.patch;
   return transaction(async (c) => {
     const current = await loadWorkspaceSettings(a.workspaceId, c);
     const next = WorkspaceSettingsSchema.shape.ai.parse({
-      ...current.ai, ...a.patch,
-      classificationCeiling: { ...current.ai.classificationCeiling, ...(a.patch.classificationCeiling ?? {}) },
-      trafficSplit: a.patch.trafficSplit ?? current.ai.trafficSplit,
+      ...current.ai, ...patch,
+      classificationCeiling: { ...current.ai.classificationCeiling, ...(patch.classificationCeiling ?? {}) },
+      trafficSplit: patch.trafficSplit ?? current.ai.trafficSplit,
     });
+    // A "split" policy sends a real share of calls to every weighted provider; two providers' models for the "same"
+    // tier are not necessarily priced alike, so an uninformed split can quietly cost far more than a single
+    // provider would have. Surfaced here, not in the router, so it is seen once at configuration time rather than
+    // discovered later as a bill. Mirrors pricing.ts's publishCard: refused by default, proceeds once acknowledged.
+    const gap = next.routing === "split" ? splitPriceSpread({ ...current, ai: next }, next.approvedProviders, next.trafficSplit) : null;
+    if (gap && !acknowledgeCostGap) {
+      throw badRequest(
+        `This split would send real traffic to ${gap.priciest.provider} at about ${gap.ratio}x the per-call cost of ` +
+        `${gap.cheapest.provider} for the ${gap.tier} tier (${gap.priciest.model} vs ${gap.cheapest.model}). ` +
+        `Resend with acknowledgeCostGap: true to proceed anyway.`,
+      );
+    }
     await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [a.workspaceId, { ...current, ai: next }], c);
     await platformAudit({ actorLabel: a.actorLabel, action: "platform.workspace.ai_policy.changed", targetType: "workspace", targetId: a.workspaceId,
-      customerRef: a.workspaceId, reason: a.reason, ip: a.ip ?? null, metadata: { from: current.ai, to: next } }, c);
+      customerRef: a.workspaceId, reason: a.reason, ip: a.ip ?? null, metadata: { from: current.ai, to: next, costGapAcknowledged: gap ? true : undefined, costGap: gap } }, c);
     return next;
   });
 }

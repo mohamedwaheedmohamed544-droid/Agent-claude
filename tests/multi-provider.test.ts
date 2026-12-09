@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson } from "@/lib/ai/llm";
-import { route, resetRouterSignals, weightedPick } from "@/lib/ai/router";
+import { route, resetRouterSignals, weightedPick, splitPriceSpread } from "@/lib/ai/router";
 import { isStrictCompatible, toOpenAIMessages } from "@/lib/ai/providers/openai";
 import { toGeminiSchema } from "@/lib/ai/providers/google";
 import { query, queryOne } from "@/lib/db";
@@ -497,5 +497,33 @@ describe("Traffic split routing (Blueprint §8.4 extension)", () => {
     const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", trafficSplit: { openai: 1, google: 99 } } });
     const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", agentProvider: "openai", rand: () => 0.999 });
     expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
+  });
+});
+
+describe("splitPriceSpread (pure)", () => {
+  it("flags a large per-tier price gap between weighted providers", () => {
+    // openai's "fast" tier pointed at full gpt-5 instead of gpt-5-mini: a realistic misconfiguration, priced far
+    // above google's default fast tier (gemini-2.5-flash).
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], models: { openai: { fast: "gpt-5", standard: "gpt-5", advanced: "gpt-5" } } } });
+    const gap = splitPriceSpread(settings, ["openai", "google"], { openai: 70, google: 30 });
+    expect(gap).not.toBeNull();
+    expect(gap!.ratio).toBeGreaterThan(2);
+    expect([gap!.cheapest.provider, gap!.priciest.provider].sort()).toEqual(["google", "openai"]);
+  });
+
+  it("returns null when every weighted provider is priced closely (openai vs google)", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"] } });
+    expect(splitPriceSpread(settings, ["openai", "google"], { openai: 50, google: 50 })).toBeNull();
+  });
+
+  it("returns null with fewer than two weighted providers", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["anthropic", "openai"] } });
+    expect(splitPriceSpread(settings, ["anthropic", "openai"], { anthropic: 100, openai: 0 })).toBeNull();
+  });
+
+  it("ignores a provider that is approved but not weighted in this split", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["anthropic", "openai", "google"] } });
+    // anthropic (expensive) has zero weight, so only openai vs google (close) should be compared.
+    expect(splitPriceSpread(settings, ["anthropic", "openai", "google"], { anthropic: 0, openai: 50, google: 50 })).toBeNull();
   });
 });

@@ -247,3 +247,55 @@ describe("Per-workspace AI policy (admin)", () => {
     expect(d.candidates[0].reason).toContain("traffic split (100% weight this call)");
   });
 });
+
+describe("Split-policy cost-gap guard (Blueprint §8.4 extension)", () => {
+  // openai's "fast" tier pointed at full gpt-5 instead of gpt-5-mini (set directly, since AiPolicyPatch doesn't
+  // expose `models` itself): a realistic misconfiguration, priced far above google's default fast tier.
+  const seedExpensiveOpenaiFastTier = (workspaceId: string) =>
+    query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [workspaceId, JSON.stringify({ models: { openai: { fast: "gpt-5", standard: "gpt-5", advanced: "gpt-5" } } })]);
+
+  it("refuses a split with a large per-tier price gap between weighted providers unless acknowledged", async () => {
+    const u = await makeUser();
+    await seedExpensiveOpenaiFastTier(u.workspaceId);
+    await expect(updateWorkspaceAiPolicy({
+      workspaceId: u.workspaceId,
+      patch: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 70, google: 30 } },
+      actorLabel: "admin-panel", reason: "test split",
+    })).rejects.toMatchObject({ status: 400 });
+    expect(await getWorkspaceAiPolicy(u.workspaceId)).toMatchObject({ approvedProviders: ["anthropic"], routing: "balanced" }); // left unchanged
+  });
+
+  it("proceeds once the gap is acknowledged, and records it in the audit log", async () => {
+    const u = await makeUser();
+    await seedExpensiveOpenaiFastTier(u.workspaceId);
+    await updateWorkspaceAiPolicy({
+      workspaceId: u.workspaceId,
+      patch: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 70, google: 30 }, acknowledgeCostGap: true },
+      actorLabel: "admin-panel", reason: "test split, acknowledged",
+    });
+    expect(await getWorkspaceAiPolicy(u.workspaceId)).toMatchObject({ routing: "split", trafficSplit: { openai: 70, google: 30 } });
+    const e = await queryOne<{ metadata: { costGapAcknowledged?: boolean; costGap?: { ratio: number } } }>(
+      "SELECT metadata FROM platform_audit_log WHERE action='platform.workspace.ai_policy.changed' AND target_id=$1 ORDER BY occurred_at DESC LIMIT 1", [u.workspaceId]);
+    expect(e?.metadata.costGapAcknowledged).toBe(true);
+    expect(e?.metadata.costGap?.ratio).toBeGreaterThan(2);
+  });
+
+  it("does not block a split between similarly-priced providers, acknowledged or not", async () => {
+    const u = await makeUser();
+    await expect(updateWorkspaceAiPolicy({
+      workspaceId: u.workspaceId,
+      patch: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 50, google: 50 } },
+      actorLabel: "admin-panel", reason: "close pricing",
+    })).resolves.toBeTruthy();
+  });
+
+  it("does not block non-split routing even with an extreme (irrelevant) trafficSplit left over", async () => {
+    const u = await makeUser();
+    await expect(updateWorkspaceAiPolicy({
+      workspaceId: u.workspaceId,
+      patch: { approvedProviders: ["anthropic", "openai"], routing: "balanced", trafficSplit: { anthropic: 70, openai: 30 } },
+      actorLabel: "admin-panel", reason: "balanced, not split",
+    })).resolves.toBeTruthy();
+  });
+});
