@@ -4,8 +4,9 @@ import { query } from "../db";
 import { assertAccountActive } from "../platform/accounts";
 import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
-import { getWorkspaceSettings } from "../settings";
+import { getWorkspaceSettings, type WorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
+import type { Level } from "../security/classification";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
@@ -403,6 +404,33 @@ export interface WebSearchResult {
   sources: Array<{ title: string; url: string }>;
 }
 
+/** Narrows an arbitrary parsed value to a well-formed WebSearchResult; a cached entry that fails this is corrupt. */
+function isWebSearchResult(v: unknown): v is WebSearchResult {
+  return !!v && typeof v === "object" && typeof (v as WebSearchResult).answer === "string"
+    && Array.isArray((v as WebSearchResult).sources)
+    && (v as WebSearchResult).sources.every((s) => s && typeof s.title === "string" && typeof s.url === "string");
+}
+
+/**
+ * Searches currently paying the provider, keyed by workspace + normalized query, so that several callers asking the
+ * same question at the same moment (e.g. a meeting's simultaneous participant turns, or a retried step racing its
+ * own predecessor) share one provider call and one charge instead of each running the budget/credit checks and the
+ * search independently. This is a process-local join on an in-memory Promise — it does not span multiple server
+ * instances or processes, and it only covers calls that are *already in flight* when a new one arrives; it is not a
+ * new billing-reservation architecture (nothing is locked or pre-debited, and a cache hit still short-circuits
+ * before this map is ever consulted).
+ */
+const inFlightSearches = new Map<string, Promise<WebSearchResult>>();
+
+function dedupeInFlightSearch(workspaceId: string, searchKey: string, run: () => Promise<WebSearchResult>): Promise<WebSearchResult> {
+  const dedupeKey = `${workspaceId}:${searchKey}`;
+  const existing = inFlightSearches.get(dedupeKey);
+  if (existing) return existing;
+  const started = run().finally(() => inFlightSearches.delete(dedupeKey));
+  inFlightSearches.set(dedupeKey, started);
+  return started;
+}
+
 /** Live web search with Claude's `web_search` server tool; returns a cited summary and source list. */
 export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchResult> {
   const settings = await getWorkspaceSettings(ctx.workspaceId);
@@ -423,15 +451,39 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   // workspace's own cache instead of re-paying the provider's per-search fee and re-running the tool-call loop.
   // Scoped like every other cached answer (never shared across workspaces, invalidated by a policy change) even
   // though the result itself is public web content, so one governance rule covers every cache in the codebase.
+  // Normalization only folds case and collapses whitespace runs — it never strips or reorders any other character,
+  // so two queries only ever share a key when they are equal up to case and spacing; purpose ("web_search") is
+  // itself part of the hashed key (see cacheKey), so a search entry can never be mistaken for a cached planning or
+  // condition decision, and the row lookup is additionally scoped by workspace_id, so two workspaces normalizing to
+  // the same key never share an entry either.
   const normalized = q.trim().toLowerCase().replace(/\s+/g, " ");
   const searchKey = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
   const searchPolicyHash = policyFingerprint(settings);
   const searchCheck = { classification: cacheLevel(null)!, policyHash: searchPolicyHash, ai: settings.ai };
   const searchHit = await cacheGet(ctx.workspaceId, searchKey, searchCheck);
   if (searchHit) {
-    await logEvent(ctx.workspaceId, "cache_hit", { agentSlug: ctx.agentSlug, purpose: "web_search", tokensSaved: searchHit.promptTokens + searchHit.completionTokens, usdSaved: searchHit.costUsd });
-    return JSON.parse(searchHit.content ?? "{}") as WebSearchResult;
+    // A cached entry's `content` is JSON written by this same function (cachePut below), but it is still untrusted
+    // once read back: a schema change, a hand-edited row, or any other corruption must never crash this call or
+    // hand the caller a malformed result. Parse failure or a shape that isn't a well-formed WebSearchResult is
+    // treated exactly like a cache miss — the bad entry is dropped and a real search runs.
+    let parsed: unknown;
+    try { parsed = JSON.parse(searchHit.content ?? "null"); } catch { parsed = null; }
+    if (isWebSearchResult(parsed)) {
+      await logEvent(ctx.workspaceId, "cache_hit", { agentSlug: ctx.agentSlug, purpose: "web_search", tokensSaved: searchHit.promptTokens + searchHit.completionTokens, usdSaved: searchHit.costUsd });
+      return parsed;
+    }
+    await cacheDrop(ctx.workspaceId, searchKey);
   }
+  // Join an identical search already in flight for this workspace (see dedupeInFlightSearch) instead of running the
+  // budget/credit checks and the provider call a second time — this is what actually prevents the duplicate-charge
+  // case, not a lock around charging: there is only ever one real call per key to join.
+  return dedupeInFlightSearch(ctx.workspaceId, searchKey, () => runWebSearch(q, ctx, model, settings, searchKey, searchCheck, searchPolicyHash));
+}
+
+async function runWebSearch(
+  q: string, ctx: CallContext, model: string, settings: WorkspaceSettings, searchKey: string,
+  searchCheck: { classification: Level; policyHash: string; ai: WorkspaceSettings["ai"] }, searchPolicyHash: string,
+): Promise<WebSearchResult> {
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
   await enforceTaskBudget(ctx.workspaceId, settings, ctx.taskId);
   const customer = (await billingScopeOf(ctx.workspaceId)).customer;

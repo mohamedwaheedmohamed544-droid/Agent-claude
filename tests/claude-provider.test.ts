@@ -9,6 +9,8 @@ import { chat, chatJson, webSearch, embed } from "@/lib/ai/llm";
 import { query } from "@/lib/db";
 import { billingScopeOf } from "@/lib/billing/customer";
 import { balancesOf, ensureBillingAccount } from "@/lib/billing/wallets";
+import { cacheKey, cachePut, cacheLevel, policyFingerprint } from "@/lib/optimizer/cache";
+import { getWorkspaceSettings } from "@/lib/settings";
 import { fundWorkspace, makeUser } from "./helpers";
 
 type Captured = { headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
@@ -236,6 +238,153 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer for B." }] }];
     await webSearch("shared query text", { workspaceId: b.workspaceId, purpose: "web_search" });
     expect(captured.length - before).toBe(2); // each workspace's first search still reaches the provider
+  });
+
+  it("a cache row with unparseable JSON content is treated as a miss, not a crash", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    const normalized = "corrupt json entry".trim().toLowerCase().replace(/\s+/g, " ");
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    await cachePut(u.workspaceId, key, "web_search", {
+      content: "{this is not valid json", model: "claude-opus-5-5", provider: "anthropic",
+      promptTokens: 10, completionTokens: 10, costUsd: 0.01,
+      classification: cacheLevel(null)!, policyHash: policyFingerprint(settings),
+    });
+    const row = (await query<{ response: { content: string } }>("SELECT response FROM llm_cache WHERE workspace_id=$1 AND key_hash=$2", [u.workspaceId, key]))[0];
+    expect(row.response.content).toBe("{this is not valid json"); // seeded row confirmed corrupt before the call
+
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "A fresh, valid answer." }] }];
+    const result = await webSearch("corrupt json entry", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1); // the corrupt entry was not served; a real search ran instead
+    expect(result.answer).toContain("fresh, valid answer");
+
+    const after = (await query<{ response: { content: string } }>("SELECT response FROM llm_cache WHERE workspace_id=$1 AND key_hash=$2", [u.workspaceId, key]))[0];
+    expect(after.response.content).not.toBe("{this is not valid json"); // the bad entry was dropped and replaced
+  });
+
+  it("a cache row with valid JSON that is the wrong shape is treated as a miss, not returned as-is", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    const normalized = "wrong shape entry".trim().toLowerCase().replace(/\s+/g, " ");
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    // Valid JSON, but missing the WebSearchResult shape entirely (e.g. a row from a schema that changed).
+    await cachePut(u.workspaceId, key, "web_search", {
+      content: JSON.stringify({ unrelatedField: "not a WebSearchResult" }), model: "claude-opus-5-5", provider: "anthropic",
+      promptTokens: 10, completionTokens: 10, costUsd: 0.01,
+      classification: cacheLevel(null)!, policyHash: policyFingerprint(settings),
+    });
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Another fresh answer." }] }];
+    const result = await webSearch("wrong shape entry", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1); // malformed-shape entry was not served; a real search ran
+    expect(result.answer).toContain("Another fresh answer");
+    expect(result.sources).toEqual([]);
+  });
+
+  it("a cache row with a sources array of the wrong element shape is also treated as a miss", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    const normalized = "bad source shape entry".trim().toLowerCase().replace(/\s+/g, " ");
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    // answer/sources are present, but one source element is missing its url — still corrupt by isWebSearchResult's check.
+    await cachePut(u.workspaceId, key, "web_search", {
+      content: JSON.stringify({ answer: "stale", sources: [{ title: "Missing URL" }] }), model: "claude-opus-5-5", provider: "anthropic",
+      promptTokens: 10, completionTokens: 10, costUsd: 0.01,
+      classification: cacheLevel(null)!, policyHash: policyFingerprint(settings),
+    });
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Replacement answer." }] }];
+    const result = await webSearch("bad source shape entry", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1);
+    expect(result.answer).toContain("Replacement answer");
+  });
+
+  it("queries that differ by more than case or whitespace never collide in the cache, even when very similar", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer for the hyphenated form." }] }];
+    const a = await webSearch("dubai-logistics hub", { workspaceId: u.workspaceId, purpose: "web_search" });
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer for the spaced form." }] }];
+    const b = await webSearch("dubai logistics hub", { workspaceId: u.workspaceId, purpose: "web_search" });
+    // A hyphen is not whitespace, so normalization never folds "dubai-logistics" into "dubai logistics": two
+    // distinct provider calls, two distinct answers, no accidental collision from normalization.
+    expect(captured.length - before).toBe(2);
+    expect(a.answer).not.toBe(b.answer);
+  });
+
+  it("simultaneous identical searches share one provider call and one charge, not one per caller", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    // Large enough usage that the rate card prices it above zero credits, so a real duplicate charge (not just a
+    // duplicate provider call) would be visible on the ledger if the dedup failed to prevent it.
+    nextResponses = [{
+      stop: "end_turn",
+      usage: { input_tokens: 5000, output_tokens: 500, server_tool_use: { web_search_requests: 3 } },
+      blocks: [{ type: "text", text: "Shared concurrent answer.", citations: [{ type: "web_search_result_location", url: "https://example.org/x", title: "X", cited_text: "x", encrypted_index: "e" }] }],
+    }];
+    // Five callers ask the exact same question at the same moment — e.g. several agent steps or meeting
+    // participants all triggering the same lookup before any of them has a cached answer to reuse. Without the
+    // in-flight join (dedupeInFlightSearch in llm.ts), each would independently pass its own budget/credit check
+    // and hit the provider, so this would be 5 provider calls and 5 billing/usage records for one real question.
+    const concurrency = 5;
+    const results = await Promise.all(Array.from({ length: concurrency }, () => webSearch("concurrent dedup query", { workspaceId: u.workspaceId, purpose: "web_search" })));
+    expect(captured.length - before).toBe(1); // only one of the five actually reached the provider
+    for (const r of results) expect(r).toEqual(results[0]); // every caller got the same answer
+    // recordUsage always writes a usage_records row on success, so this is reliable regardless of pricing: exactly
+    // one row for the round, not five.
+    const usageRows = await query<{ id: number; price_sar: string }>("SELECT id, price_sar FROM usage_records WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+    expect(usageRows.length).toBe(1);
+    // chargeForUsage/chargeAttempt only ever write a ledger row when the priced amount rounds to >0 credits, so a
+    // genuinely free-tier rate card could legitimately leave this at 0 — but it can never be more than 1, which is
+    // the actual duplicate-charge case this dedup prevents. The usage here is sized so the rate card in these tests
+    // prices it above zero, so a real duplicate charge would show up as 2+ rows if the dedup were not working.
+    const ledgerRows = await query<{ id: number }>(
+      "SELECT id FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND ref_type='web_search'", [u.workspaceId]);
+    expect(ledgerRows.length).toBeLessThanOrEqual(1);
+    if (Number(usageRows[0].price_sar) > 0) expect(ledgerRows.length).toBe(1);
+    const ledgerRowsAfterFirstRound = ledgerRows.length;
+    // A second, later batch after the first has fully settled is a fresh round, served from the now-populated
+    // cache (not the in-flight map, which is already empty): still no further provider calls or usage/ledger rows.
+    const secondBatch = await Promise.all(Array.from({ length: concurrency }, () => webSearch("concurrent dedup query", { workspaceId: u.workspaceId, purpose: "web_search" })));
+    expect(captured.length - before).toBe(1);
+    for (const r of secondBatch) expect(r).toEqual(results[0]);
+    expect((await query<{ id: number }>("SELECT id FROM usage_records WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId])).length).toBe(1);
+    expect((await query<{ id: number }>(
+      "SELECT id FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND ref_type='web_search'", [u.workspaceId])).length).toBe(ledgerRowsAfterFirstRound);
+  });
+
+  it("concurrent searches for genuinely different queries are never deduped against each other", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    nextResponses = [
+      { stop: "end_turn", blocks: [{ type: "text", text: "Answer one." }] },
+      { stop: "end_turn", blocks: [{ type: "text", text: "Answer two." }] },
+      { stop: "end_turn", blocks: [{ type: "text", text: "Answer three." }] },
+    ];
+    const [a, b, c] = await Promise.all([
+      webSearch("dedup distinct query one", { workspaceId: u.workspaceId, purpose: "web_search" }),
+      webSearch("dedup distinct query two", { workspaceId: u.workspaceId, purpose: "web_search" }),
+      webSearch("dedup distinct query three", { workspaceId: u.workspaceId, purpose: "web_search" }),
+    ]);
+    expect(captured.length - before).toBe(3); // the in-flight map is keyed by query, so distinct queries never join
+    expect(new Set([a.answer, b.answer, c.answer]).size).toBe(3);
+  });
+
+  it("a search cache entry can never be served to a non-search caller: purpose is part of the hashed key", async () => {
+    // Seed a well-formed *search* cache entry's key, then confirm its key differs from the key an internal "test"
+    // purpose chat() call would use for literally the same normalized text, so a search answer can never be
+    // returned in place of a planning/condition decision (or vice versa) purely because the text coincides.
+    const normalized = "shared text across purposes";
+    const searchKeyForText = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    const chatKeyForText = cacheKey({ purpose: "test", tier: "fast", system: "s", messages: [{ role: "user", content: normalized }], classification: null });
+    expect(searchKeyForText).not.toBe(chatKeyForText);
   });
 
   it("an exhausted credit balance becomes a clear, non-retryable error (no fallback, no retries)", async () => {

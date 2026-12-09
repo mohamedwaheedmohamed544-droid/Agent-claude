@@ -44,10 +44,11 @@ export const WorkspaceSettingsSchema = z.object({
     /** Keyed by agent slug. */
     agents: z.record(z.string().max(80), limitPair).default({}),
     /**
-     * Hard safety-net ceiling on one task's own lifetime credit spend (see enforceTaskBudget). Unlike every other
-     * limit on this object, 0 does NOT mean unlimited here by default — the default is a sane non-zero ceiling, so
-     * a workspace that has never touched Settings → Budgets is still protected from a single runaway task. An
-     * admin may still set 0 to disable it.
+     * Pre-call safety threshold on one task's own lifetime credit spend — not a guaranteed hard ceiling; see
+     * enforceTaskBudget for exactly what it does and does not guarantee under concurrency and retries. Unlike
+     * every other limit on this object, 0 does NOT mean unlimited here by default — the default is a sane
+     * non-zero value, so a workspace that has never touched Settings → Budgets is still protected from a single
+     * runaway task. An admin may still set 0 to disable it.
      */
     maxCreditsPerTask: creditLimit.default(500),
   }).default({ monthlyCreditLimit: 0, alertAtPct: 80, timezone: "Asia/Riyadh", departments: {}, agents: {}, maxCreditsPerTask: 500 }),

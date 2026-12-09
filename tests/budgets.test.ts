@@ -111,22 +111,28 @@ describe("Budgets", () => {
 });
 
 /**
- * Per-task credit ceiling (enforceTaskBudget): a hard safety-net backstop against one runaway task, independent of
- * whether an admin has ever configured a workspace/department/agent budget (those default to 0 = unlimited; this
- * does not), so it protects a workspace from day one.
+ * Per-task safety threshold (enforceTaskBudget): a **pre-call check, not a guaranteed hard ceiling**. It sums the
+ * task's already-charged ledger entries and compares that sum to the limit before a call runs; nothing is locked,
+ * reserved or pre-debited. That gives it real, tested limits — covered explicitly below — which this PR does not
+ * paper over with a new billing-reservation/lock architecture:
+ *  - sequential overshoot: the call that crosses the threshold is itself never blocked, only the next one is;
+ *  - concurrent overshoot: two or more calls for the same task, in flight at once, each read the same pre-call sum
+ *    independently and can all be let through, so the total can overshoot by more than one call's worth;
+ *  - it is unconditional for an admin who has never configured a workspace/department/agent budget (those default
+ *    to 0 = unlimited; this does not), so it protects a workspace from day one.
  */
-describe("Per-task credit ceiling (safety-net backstop)", () => {
+describe("Per-task safety threshold (enforceTaskBudget) — pre-call check, not a hard ceiling", () => {
   const callForTask = (workspaceId: string, taskId: string) =>
     chat({ system: "s", messages: [{ role: "user", content: "hello" }], ctx: { workspaceId, taskId, purpose: "test" } });
 
-  it("defaults to a 500-credit safety limit even when no budget has ever been configured", async () => {
+  it("defaults to a 500-credit safety threshold even when no budget has ever been configured", async () => {
     const u = await makeUser();
     const taskId = randomUUID();
     await recordCreditUse(u.workspaceId, 499, { taskId });
     await expect(callForTask(u.workspaceId, taskId)).resolves.toBeTruthy();
     await recordCreditUse(u.workspaceId, 1, { taskId });
     await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({
-      status: 402, code: "task_budget_exceeded", message: expect.stringMatching(/500-credit safety limit/),
+      status: 402, code: "task_budget_exceeded", message: expect.stringMatching(/500-credit safety threshold/),
     });
   });
 
@@ -153,12 +159,15 @@ describe("Per-task credit ceiling (safety-net backstop)", () => {
     await expect(callForTask(tight.workspaceId, taskB)).rejects.toMatchObject({ code: "task_budget_exceeded" });
   });
 
-  it("is a no-op for calls outside of a task", async () => {
+  it("is a no-op for calls with no task attribution (null or undefined taskId)", async () => {
     const u = await makeUser();
     const settings = await getWorkspaceSettings(u.workspaceId);
+    // Spend attributed to no task at all must never be summed by a taskId-scoped query.
     await recordCreditUse(u.workspaceId, 10_000, { taskId: null });
     await expect(enforceTaskBudget(u.workspaceId, settings, null)).resolves.toBeUndefined();
     await expect(enforceTaskBudget(u.workspaceId, settings, undefined)).resolves.toBeUndefined();
+    // The same holds end-to-end through chat(): a call made with no ctx.taskId is never checked against this threshold.
+    await expect(chat({ system: "s", messages: [{ role: "user", content: "hello" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } })).resolves.toBeTruthy();
   });
 
   it("audits the stop against the task, so it shows up in the task's own history", async () => {
@@ -167,5 +176,49 @@ describe("Per-task credit ceiling (safety-net backstop)", () => {
     await recordCreditUse(u.workspaceId, 500, { taskId });
     await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({ code: "task_budget_exceeded" });
     expect(await queryOne("SELECT 1 FROM audit_logs WHERE workspace_id=$1 AND action='budget.task_exhausted' AND target_id=$2", [u.workspaceId, taskId])).not.toBeNull();
+  });
+
+  it("sequential overshoot: the call that crosses the threshold is itself never blocked, only the next one is", async () => {
+    const u = await makeUser();
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    const taskId = randomUUID();
+    // One credit under the 500 default: the pre-call check passes...
+    await recordCreditUse(u.workspaceId, 499, { taskId });
+    await expect(enforceTaskBudget(u.workspaceId, settings, taskId)).resolves.toBeUndefined();
+    // ...so the call it was guarding is allowed to run and gets charged, taking the task to 549 — 49 credits over
+    // the 500 threshold. enforceTaskBudget never clamps or reverses that charge: it has no reservation to release.
+    await recordCreditUse(u.workspaceId, 50, { taskId });
+    const overshotRow = await queryOne<{ used: string }>(
+      "SELECT -sum(amount)::bigint AS used FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'taskId'=$1", [taskId]);
+    expect(Number(overshotRow!.used)).toBe(549);
+    // Only the *next* call sees the now-over-threshold sum and is blocked.
+    await expect(enforceTaskBudget(u.workspaceId, settings, taskId)).rejects.toMatchObject({ code: "task_budget_exceeded", details: { used: 549, limit: 500 } });
+  });
+
+  it("concurrent overshoot: calls in flight at once can all pass the same pre-call check, since nothing is locked or reserved", async () => {
+    const u = await makeUser();
+    const settings = await getWorkspaceSettings(u.workspaceId);
+    const taskId = randomUUID();
+    // Seed one credit under the threshold, then fire several concurrent checks before any of them charges anything.
+    await recordCreditUse(u.workspaceId, 499, { taskId });
+    const concurrency = 5;
+    const results = await Promise.allSettled(Array.from({ length: concurrency }, () => enforceTaskBudget(u.workspaceId, settings, taskId)));
+    // Every one of them reads the same pre-call sum (499) independently and passes: there is no lock serializing
+    // them against each other, so if each proceeded to charge even 1 credit, the task would land at 504 — 4 credits
+    // over the threshold on the very first round, not caught until the round after. This is the documented
+    // concurrent-overshoot limitation, not a bug: making it atomic needs a reservation around charging (out of
+    // scope for this PR).
+    expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+  });
+
+  it("retries re-check the threshold like any other attempt: once over, every attempt is blocked, not just the first", async () => {
+    const u = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 500, { taskId }); // already at the threshold
+    // Three simulated attempts at the same step (e.g. a retry after a transient provider failure): none gets a
+    // free pass just because an earlier attempt already failed the same check.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({ code: "task_budget_exceeded" });
+    }
   });
 });
