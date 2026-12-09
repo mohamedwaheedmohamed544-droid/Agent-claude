@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson, webSearch, embed } from "@/lib/ai/llm";
-import { query } from "@/lib/db";
+import { query, queryOne } from "@/lib/db";
 import { billingScopeOf } from "@/lib/billing/customer";
 import { balancesOf, ensureBillingAccount } from "@/lib/billing/wallets";
 import { cacheKey, cachePut, cacheLevel, policyFingerprint } from "@/lib/optimizer/cache";
@@ -385,6 +385,96 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     const searchKeyForText = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
     const chatKeyForText = cacheKey({ purpose: "test", tier: "fast", system: "s", messages: [{ role: "user", content: normalized }], classification: null });
     expect(searchKeyForText).not.toBe(chatKeyForText);
+  });
+
+  // ───────────────────────── QA#4: web-search cache governance ─────────────────────────
+
+  it("a web-search cache entry past its TTL is a miss: the provider is called again, not the stale answer", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Original, soon-to-expire answer." }] }];
+    const first = await webSearch("ttl expiry query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(first.answer).toContain("Original");
+    // CACHEABLE.web_search is a 1-hour TTL (see src/lib/optimizer/cache.ts); force it into the past rather than
+    // waiting, the same technique the generic cache-governance suite uses for the "condition" purpose.
+    const exp = await queryOne<{ hours: number }>(
+      "SELECT round(extract(epoch FROM expires_at - created_at)/3600)::int AS hours FROM llm_cache WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+    expect(exp!.hours).toBe(1);
+    await query("UPDATE llm_cache SET expires_at = now() - interval '1 second' WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Fresh answer after expiry." }] }];
+    const second = await webSearch("ttl expiry query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1); // the expired entry was not served; a real search ran
+    expect(second.answer).toContain("Fresh answer after expiry");
+  });
+
+  it("a workspace AI policy change invalidates its web-search cache, the same as every other cached answer", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the old policy." }] }];
+    const first = await webSearch("policy change query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(first.answer).toContain("old policy");
+    expect(await queryOne("SELECT 1 FROM llm_cache WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId])).not.toBeNull();
+    // An admin tightens (or loosens) what Anthropic may receive. Anthropic stays approved — a cache *lookup* must
+    // still be attempted — but policyFingerprint() changes, so the stored entry can no longer be trusted. Replace
+    // the whole `ai` object (not a deep jsonb_set path) since workspaces.settings starts as '{}' for a fresh
+    // workspace and jsonb_set does not create missing intermediate objects along a multi-level path.
+    const before1 = await getWorkspaceSettings(u.workspaceId);
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ ...before1.ai, classificationCeiling: { ...before1.ai.classificationCeiling, anthropic: "restricted" } })]);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the new policy." }] }];
+    const second = await webSearch("policy change query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1); // the stale-policy entry was not served; a real search ran
+    expect(second.answer).toContain("new policy");
+    const rows = await query<{ policy_hash: string }>("SELECT policy_hash FROM llm_cache WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+    expect(rows).toHaveLength(1); // the stale entry was replaced by one written under the new policy, not duplicated
+  });
+
+  it("emergency stop blocks web search outright — a cache hit does not bypass it, and nothing is charged", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const accountId = await ensureBillingAccount((await billingScopeOf(u.workspaceId)).customer);
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer before emergency stop." }] }];
+    await webSearch("emergency stop query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(await queryOne("SELECT 1 FROM llm_cache WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId])).not.toBeNull();
+    const balanceBeforeStop = (await balancesOf(accountId)).total;
+
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{emergencyStop}', 'true'::jsonb) WHERE id=$1", [u.workspaceId]);
+    const before = captured.length;
+    // The same query that is a valid, unexpired, same-policy cache hit is still refused: emergency stop is checked
+    // before the cache lookup is even reached (see webSearch in llm.ts), exactly like chat()/callModel().
+    await expect(webSearch("emergency stop query", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "emergency_stop", status: 423 });
+    // A genuinely new query is refused the same way, not just the one that happened to be cached.
+    await expect(webSearch("a brand new query never searched before", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "emergency_stop" });
+    expect(captured.length - before).toBe(0); // neither attempt reached the provider
+    expect((await balancesOf(accountId)).total).toBe(balanceBeforeStop); // neither attempt was charged
+  });
+
+  it("a cache hit never writes a second usage or ledger row: duplicate-charge prevention also holds without concurrency", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    nextResponses = [{
+      stop: "end_turn",
+      usage: { input_tokens: 5000, output_tokens: 500, server_tool_use: { web_search_requests: 3 } },
+      blocks: [{ type: "text", text: "Answer that gets reused from cache." }],
+    }];
+    await webSearch("sequential duplicate-charge query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    const usageAfterFirst = await query<{ id: number }>("SELECT id FROM usage_records WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+    const ledgerAfterFirst = await query<{ id: number }>(
+      "SELECT id FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND ref_type='web_search'", [u.workspaceId]);
+    expect(usageAfterFirst.length).toBe(1);
+    expect(ledgerAfterFirst.length).toBeLessThanOrEqual(1);
+
+    const before = captured.length;
+    // Three later, plain sequential repeats (no concurrency involved at all) of the exact same question.
+    for (let i = 0; i < 3; i++) await webSearch("sequential duplicate-charge query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(0); // every repeat was served from cache
+    // Neither table grew: a cache hit is never itself billed, so it can never add a second consume entry — checked
+    // directly on the ledger, not inferred from the HTTP call count or the wallet's rounded total.
+    expect((await query<{ id: number }>("SELECT id FROM usage_records WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId])).length).toBe(1);
+    expect((await query<{ id: number }>(
+      "SELECT id FROM credit_ledger_entries WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND ref_type='web_search'", [u.workspaceId])).length).toBe(ledgerAfterFirst.length);
   });
 
   it("an exhausted credit balance becomes a clear, non-retryable error (no fallback, no retries)", async () => {

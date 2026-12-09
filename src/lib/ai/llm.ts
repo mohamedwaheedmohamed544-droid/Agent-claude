@@ -434,6 +434,9 @@ function dedupeInFlightSearch(workspaceId: string, searchKey: string, run: () =>
 /** Live web search with Claude's `web_search` server tool; returns a cited summary and source list. */
 export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchResult> {
   const settings = await getWorkspaceSettings(ctx.workspaceId);
+  // Checked before even a cache lookup, matching chat()/callModel(): an admin who has hit emergency stop expects
+  // every AI-driven call to halt, cached answers included, not just newly-billed ones.
+  if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   if (!settings.ai.approvedProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
   }

@@ -7,9 +7,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { Client } from "pg";
 
-const ADMIN_URL = (process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_test").replace(/\/[^/]+$/, "/postgres");
+// Swap only the path (database name), via the URL class, never a trailing-segment regex: a Unix-socket connection
+// string carries its own "/" characters in the query string (e.g. ?host=/var/run/postgresql), which a regex like
+// /\/[^/]+$/ matches instead of the actual database name, silently producing a connection string with the right
+// database but a mangled host (ENOENT on a socket path that was never meant to be touched).
+function withDb(url: string, name: string): string {
+  const u = new URL(url);
+  u.pathname = `/${name}`;
+  return u.toString();
+}
+const BASE_URL = process.env.TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_test";
+const ADMIN_URL = withDb(BASE_URL, "postgres");
 const DB = "nexus_signup_race_test";
-const URL_ = ADMIN_URL.replace(/\/postgres$/, `/${DB}`);
+const URL_ = withDb(BASE_URL, DB);
 
 async function admin(sql: string) { const c = new Client({ connectionString: ADMIN_URL }); await c.connect(); await c.query(sql); await c.end(); }
 
