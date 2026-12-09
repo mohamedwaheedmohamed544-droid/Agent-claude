@@ -30,7 +30,12 @@ vi.mock("@/lib/ai/llm", async (importOriginal) => {
   return {
     ...actual,
     chat: (req: Parameters<typeof actual.chat>[0]) => req.ctx.purpose !== "consolidation" ? actual.chat(req) : new Promise((resolve, reject) => {
-      consolidations.push({ resolve: (text) => resolve({ content: text } as Awaited<ReturnType<typeof actual.chat>>), reject });
+      consolidations.push({
+        resolve: (text) => resolve({
+          content: text, usage: { promptTokens: 0, completionTokens: 0, costUsd: 0, priceSar: 0, pricingStatus: "free" },
+        } as Awaited<ReturnType<typeof actual.chat>>),
+        reject,
+      });
     }),
   };
 });

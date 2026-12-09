@@ -22,6 +22,7 @@ import { AppError, badRequest, notFound } from "../errors";
 import { canonicalJson, sha256 } from "../security/crypto";
 import { platformAudit } from "../platform/audit";
 import { getBillingSettings, WALLET_TYPES, type WalletType } from "./settings";
+import { creditsFor } from "./pricing";
 
 export const GENESIS_HASH = "0".repeat(64);
 export type CustomerKind = "organization" | "workspace";
@@ -311,6 +312,26 @@ export async function chargeAttempt(p: {
     }
     return { charged, shortfall };
   });
+}
+
+/**
+ * Rounds an already-finished call's exact SAR price to credits (creditsFor — once, never per individual AI call) and
+ * charges it, for callers outside the per-step-attempt path (runner.ts has its own, equivalent chargeStepAttempt).
+ * Idempotent per idempotencyKey. Never throws: the provider has already done and been paid for the work, so a
+ * billing hiccup here is logged, not surfaced — mirrors chargeStepAttempt's contract. A no-cost call (unpriced or
+ * free) charges nothing.
+ */
+export async function chargeForUsage(p: {
+  customer: CustomerRef; priceSar: number; refType: string; refId: string; idempotencyKey: string; usage: UsageAttribution;
+}): Promise<void> {
+  if (p.priceSar <= 0) return;
+  try {
+    const [accountId, billingSettings] = await Promise.all([ensureBillingAccount(p.customer), getBillingSettings()]);
+    const credits = creditsFor(p.priceSar, billingSettings);
+    await chargeAttempt({ accountId, amount: credits, refType: p.refType, refId: p.refId, idempotencyKey: p.idempotencyKey, usage: p.usage });
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", msg: "billing.charge_attempt_failed", refType: p.refType, refId: p.refId, error: e instanceof Error ? e.message : String(e) }));
+  }
 }
 
 // ───────────────────────── Admin operations (audited) ─────────────────────────

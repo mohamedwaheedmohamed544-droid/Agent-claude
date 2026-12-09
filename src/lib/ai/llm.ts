@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { createHash, randomUUID } from "node:crypto";
 import { query } from "../db";
 import { assertAccountActive } from "../platform/accounts";
 import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
@@ -13,7 +14,7 @@ import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyF
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
 import { priceCall } from "../billing/pricing";
-import { enforceCredits } from "../billing/wallets";
+import { chargeForUsage, enforceCredits } from "../billing/wallets";
 import { billingScopeOf } from "../billing/customer";
 import { providerTimeoutMs } from "./providers/types";
 
@@ -353,25 +354,42 @@ export async function embed(
   if (isMockMode()) return { vectors: texts.map(mockEmbed), model: "mock-embedding" };
   const key = process.env.VOYAGE_API_KEY;
   if (!key) throw new AppError(503, "embeddings_unavailable", "Semantic embeddings are not configured (VOYAGE_API_KEY); keyword search is used instead.");
+  const customer = (await billingScopeOf(ctx.workspaceId)).customer;
+  await enforceCredits(customer);
   const model = resolveModels().embedding;
   const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 128) {
-    const batch = texts.slice(i, i + 128).map((t) => t.slice(0, 32_000));
-    const started = Date.now();
-    try {
-      const res = await fetch("https://api.voyageai.com/v1/embeddings", {
-        method: "POST",
-        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-        body: JSON.stringify({ input: batch, model, input_type: inputType, output_dimension: EMBEDDING_DIMENSIONS }),
-        signal: AbortSignal.timeout(60_000),
+  let totalPriceSar = 0;
+  try {
+    for (let i = 0; i < texts.length; i += 128) {
+      const batch = texts.slice(i, i + 128).map((t) => t.slice(0, 32_000));
+      const started = Date.now();
+      try {
+        const res = await fetch("https://api.voyageai.com/v1/embeddings", {
+          method: "POST",
+          headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+          body: JSON.stringify({ input: batch, model, input_type: inputType, output_dimension: EMBEDDING_DIMENSIONS }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const body = (await res.json().catch(() => null)) as { data?: Array<{ embedding: number[]; index: number }>; usage?: { total_tokens?: number }; detail?: string } | null;
+        if (!res.ok || !body?.data) throw new Error(`HTTP ${res.status}${body?.detail ? `: ${body.detail}` : ""}`);
+        const recorded = await recordUsage(ctx, { model, provider: "voyage", input: body.usage?.total_tokens ?? 0, output: 0, latencyMs: Date.now() - started, success: true });
+        totalPriceSar += recorded.priceSar;
+        out.push(...body.data.sort((a, b) => a.index - b.index).map((d) => d.embedding));
+      } catch (e) {
+        await recordUsage(ctx, { model, provider: "voyage", input: 0, output: 0, latencyMs: Date.now() - started, success: false, error: e instanceof Error ? e.message : String(e), costUsd: 0 });
+        throw new AppError(502, "embedding_error", `Embedding failed: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+      }
+    }
+  } finally {
+    // Charged once for the whole call (never per Voyage batch — see creditsFor's rounding contract), even on a
+    // partial failure: batches that already succeeded were already paid for. Content-keyed so a literal repeat of
+    // the same texts for the same purpose (e.g. a retried request) is not charged twice.
+    if (totalPriceSar > 0) {
+      const contentKey = createHash("sha256").update(`${ctx.workspaceId}:${ctx.purpose}:${inputType}:${texts.join("\u0000")}`).digest("hex");
+      await chargeForUsage({
+        customer, priceSar: totalPriceSar, refType: "embedding", refId: contentKey, idempotencyKey: `embedding:${contentKey}`,
+        usage: { workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug ?? null, taskId: ctx.taskId ?? null },
       });
-      const body = (await res.json().catch(() => null)) as { data?: Array<{ embedding: number[]; index: number }>; usage?: { total_tokens?: number }; detail?: string } | null;
-      if (!res.ok || !body?.data) throw new Error(`HTTP ${res.status}${body?.detail ? `: ${body.detail}` : ""}`);
-      await recordUsage(ctx, { model, provider: "voyage", input: body.usage?.total_tokens ?? 0, output: 0, latencyMs: Date.now() - started, success: true });
-      out.push(...body.data.sort((a, b) => a.index - b.index).map((d) => d.embedding));
-    } catch (e) {
-      await recordUsage(ctx, { model, provider: "voyage", input: 0, output: 0, latencyMs: Date.now() - started, success: false, error: e instanceof Error ? e.message : String(e), costUsd: 0 });
-      throw new AppError(502, "embedding_error", `Embedding failed: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   }
   return { vectors: out, model };
@@ -401,6 +419,8 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   }
   if (isMockMode()) return mockWebSearch(q);
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
+  const customer = (await billingScopeOf(ctx.workspaceId)).customer;
+  await enforceCredits(customer);
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];
   const sources: WebSearchResult["sources"] = [];
   let answer = "";
@@ -439,15 +459,23 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
       if (res.stop_reason !== "pause_turn") break;
       messages.push({ role: "assistant", content: res.content });
     }
-    await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
+    const recorded = await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
       requestId, latencyMs: Date.now() - started, success: true, costUsd: totals.cost, routeReason: "web search (Claude server tool)" });
+    // requestId (when present) is Anthropic's own id for this call, so it also tells apart two genuinely separate
+    // searches for the same query — a content hash would not.
+    const chargeId = requestId ?? randomUUID();
+    await chargeForUsage({ customer, priceSar: recorded.priceSar, refType: "web_search", refId: chargeId, idempotencyKey: `web_search:${chargeId}`,
+      usage: { workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug ?? null, taskId: ctx.taskId ?? null } });
     if (!answer.trim() && !sources.length) throw new Error("Web search returned no results");
     return { answer: answer.trim(), sources: sources.slice(0, 20) };
   } catch (e) {
     if (e instanceof AppError) throw e;
     // Searches already run are billed by the provider even when the call fails afterwards: record what was used.
-    await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
+    const recorded = await recordUsage(ctx, { model, provider: "anthropic", input: totals.input, output: totals.output, cacheRead: totals.read, cacheWrite: totals.write, searches: totals.searches,
       requestId, latencyMs: Date.now() - started, success: false, error: e instanceof Error ? e.message : String(e), costUsd: totals.cost });
+    const chargeId = requestId ?? randomUUID();
+    await chargeForUsage({ customer, priceSar: recorded.priceSar, refType: "web_search", refId: chargeId, idempotencyKey: `web_search:${chargeId}`,
+      usage: { workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug ?? null, taskId: ctx.taskId ?? null } });
     const acct = accountError(e);
     if (acct) throw acct;
     throw new AppError(502, "web_search_error", `Web search failed: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);

@@ -7,6 +7,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson, webSearch, embed } from "@/lib/ai/llm";
 import { query } from "@/lib/db";
+import { billingScopeOf } from "@/lib/billing/customer";
+import { balancesOf, ensureBillingAccount } from "@/lib/billing/wallets";
 import { fundWorkspace, makeUser } from "./helpers";
 
 type Captured = { headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
@@ -215,5 +217,55 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     const u = await makeUser();
     await fundWorkspace(u.workspaceId);
     await expect(embed(["hello"], { workspaceId: u.workspaceId, purpose: "test" })).rejects.toThrow(/VOYAGE_API_KEY/);
+  });
+
+  // embed() and webSearch() call Voyage/Anthropic directly and bypass callModel() entirely, so they need their own
+  // credit pre-flight check (callModel()'s enforceCredits does not cover them) — this is exactly the gap a user hit
+  // in production: AI calls that were metered but never blocked, or charged, against an empty wallet.
+  it("embed() enforces the credit pre-flight check on an empty wallet, same as chat()", async () => {
+    const u = await makeUser(); // not funded
+    process.env.VOYAGE_API_KEY = "voyage-test-key";
+    try {
+      await expect(embed(["hello"], { workspaceId: u.workspaceId, purpose: "embedding" })).rejects.toMatchObject({ code: "insufficient_credits" });
+    } finally {
+      delete process.env.VOYAGE_API_KEY;
+    }
+  });
+
+  it("webSearch() enforces the credit pre-flight check on an empty wallet, same as chat()", async () => {
+    const u = await makeUser(); // not funded
+    await expect(webSearch("GCC events", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "insufficient_credits" });
+  });
+
+  it("batches Voyage calls at 128 texts and never charges a repeated identical call twice", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    process.env.VOYAGE_API_KEY = "voyage-test-key";
+    const realFetch = globalThis.fetch;
+    let voyageCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith("https://api.voyageai.com/")) {
+        voyageCalls++;
+        const body = JSON.parse(String(init?.body)) as { input: string[] };
+        return new Response(JSON.stringify({ data: body.input.map((_, i) => ({ index: i, embedding: new Array(1024).fill(0.01) })), usage: { total_tokens: 37 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const accountId = await ensureBillingAccount((await billingScopeOf(u.workspaceId)).customer);
+      const texts = Array.from({ length: 140 }, (_, i) => `doc ${i}`); // > 128: two Voyage batches, one charge
+      const before = (await balancesOf(accountId)).total;
+      await embed(texts, { workspaceId: u.workspaceId, purpose: "embedding" });
+      expect(voyageCalls).toBe(2); // accumulated across batches and charged once (asserted directly on chargeForUsage in billing.test.ts)
+      const afterFirst = (await balancesOf(accountId)).total;
+      expect(afterFirst).toBeLessThanOrEqual(before);
+      voyageCalls = 0;
+      await embed(texts, { workspaceId: u.workspaceId, purpose: "embedding" }); // identical content+ctx: same content-hash idempotency key
+      expect(voyageCalls).toBe(2); // Voyage is still called again (no response caching)...
+      expect((await balancesOf(accountId)).total).toBe(afterFirst); // ...but the wallet is not charged a second time
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.VOYAGE_API_KEY;
+    }
   });
 });
