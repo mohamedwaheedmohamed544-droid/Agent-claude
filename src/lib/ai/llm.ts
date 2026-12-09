@@ -418,6 +418,19 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
     throw new AppError(403, "model_not_allowed", `Web search uses ${model}, which is not allowed on this platform.`);
   }
   if (isMockMode()) return mockWebSearch(q);
+  // Dedupe a repeated search: the same question asked again within the TTL (see CACHEABLE) is served from the
+  // workspace's own cache instead of re-paying the provider's per-search fee and re-running the tool-call loop.
+  // Scoped like every other cached answer (never shared across workspaces, invalidated by a policy change) even
+  // though the result itself is public web content, so one governance rule covers every cache in the codebase.
+  const normalized = q.trim().toLowerCase().replace(/\s+/g, " ");
+  const searchKey = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+  const searchPolicyHash = policyFingerprint(settings);
+  const searchCheck = { classification: cacheLevel(null)!, policyHash: searchPolicyHash, ai: settings.ai };
+  const searchHit = await cacheGet(ctx.workspaceId, searchKey, searchCheck);
+  if (searchHit) {
+    await logEvent(ctx.workspaceId, "cache_hit", { agentSlug: ctx.agentSlug, purpose: "web_search", tokensSaved: searchHit.promptTokens + searchHit.completionTokens, usdSaved: searchHit.costUsd });
+    return JSON.parse(searchHit.content ?? "{}") as WebSearchResult;
+  }
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
   const customer = (await billingScopeOf(ctx.workspaceId)).customer;
   await enforceCredits(customer);
@@ -467,7 +480,12 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
     await chargeForUsage({ customer, priceSar: recorded.priceSar, refType: "web_search", refId: chargeId, idempotencyKey: `web_search:${chargeId}`,
       usage: { workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug ?? null, taskId: ctx.taskId ?? null } });
     if (!answer.trim() && !sources.length) throw new Error("Web search returned no results");
-    return { answer: answer.trim(), sources: sources.slice(0, 20) };
+    const result: WebSearchResult = { answer: answer.trim(), sources: sources.slice(0, 20) };
+    await cachePut(ctx.workspaceId, searchKey, "web_search", {
+      content: JSON.stringify(result), model, provider: "anthropic", promptTokens: totals.input + totals.read + totals.write, completionTokens: totals.output,
+      costUsd: recorded.costUsd, classification: searchCheck.classification, policyHash: searchPolicyHash,
+    });
+    return result;
   } catch (e) {
     if (e instanceof AppError) throw e;
     // Searches already run are billed by the provider even when the call fails afterwards: record what was used.

@@ -199,6 +199,45 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     expect(tools[0].type).toBe("web_search_20260209");
   });
 
+  it("a repeated identical search is served from cache: no provider call, no second charge", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const accountId = await ensureBillingAccount((await billingScopeOf(u.workspaceId)).customer);
+    nextResponses = [{
+      stop: "end_turn",
+      usage: { server_tool_use: { web_search_requests: 1 } },
+      blocks: [{ type: "text", text: "Dubai is the largest hub.", citations: [{ type: "web_search_result_location", url: "https://example.org/hub", title: "Hub Report", cited_text: "hub", encrypted_index: "e" }] }],
+    }];
+    const before = captured.length;
+    const first = await webSearch("Dubai logistics hub", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1);
+    const balanceAfterFirst = (await balancesOf(accountId)).total;
+
+    // Different case/whitespace, same normalized query: still a hit.
+    const second = await webSearch("  Dubai Logistics   hub  ", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1); // no new provider call
+    expect(second).toEqual(first);
+    expect((await balancesOf(accountId)).total).toBe(balanceAfterFirst); // not charged again
+
+    // A genuinely different query is not a hit.
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Unrelated answer." }] }];
+    await webSearch("something else entirely", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(2);
+  });
+
+  it("the search cache is never shared across workspaces", async () => {
+    const a = await makeUser();
+    const b = await makeUser();
+    await fundWorkspace(a.workspaceId);
+    await fundWorkspace(b.workspaceId);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer for A." }] }];
+    await webSearch("shared query text", { workspaceId: a.workspaceId, purpose: "web_search" });
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer for B." }] }];
+    await webSearch("shared query text", { workspaceId: b.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(2); // each workspace's first search still reaches the provider
+  });
+
   it("an exhausted credit balance becomes a clear, non-retryable error (no fallback, no retries)", async () => {
     const u = await makeUser();
     await fundWorkspace(u.workspaceId);
