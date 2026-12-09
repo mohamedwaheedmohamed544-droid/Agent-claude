@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { query, queryOne } from "@/lib/db";
 import { ensureSystemAgents } from "@/lib/agents/store";
+import { MAX_ROUNDS } from "@/lib/agents/runner";
 import { syncToolRegistry } from "@/lib/tools/registry";
 import { defineTool, type ToolDefinition } from "@/lib/tools/types";
 import { approvalHash } from "@/lib/tools/executor";
@@ -21,11 +22,32 @@ const hold = (gates: Gate, n: number) => new Promise<void>((r) => gates.set(n, r
 const release = (gates: Gate, n: number) => { gates.get(n)!(); gates.delete(n); };
 
 // ── Scripted model: answers with the configured tool calls until tool results arrive, then with a final text.
-const model = { calls: 0, holdAt: new Set<number>(), gates: new Map() as Gate, tools: [] as Array<{ name: string; input: object }>, marker: "", finalOnly: false };
+const model = {
+  calls: 0, holdAt: new Set<number>(), gates: new Map() as Gate, tools: [] as Array<{ name: string; input: object }>, marker: "", finalOnly: false,
+  // Tool specs (names) the mocked chat() actually received on each call, in order — used to prove the tools array
+  // sent alongside a checkpoint's messages stays the one resolved when the checkpoint was created/first resumed.
+  toolsSeen: [] as Array<string[]>,
+  // When true, keeps answering with a tool call every round (ignoring a round's own tool_result) instead of
+  // finalizing as soon as one is available — used to drive a step all the way to MAX_ROUNDS.
+  keepCallingTools: false,
+  // What the scripted model answers on the MAX_ROUNDS fallback ("agent_step_final") call specifically: "text" is the
+  // normal case; the other three probe a provider that still tries to call a tool on that call.
+  finalMode: "text" as "text" | "toolOnly" | "toolAndText" | "empty",
+  // Tier (hence model) the mocked chat() actually received on each call, in order — used to document that, unlike
+  // `tools`/`systemStableChars`, nothing freezes this across a checkpoint retry (see "Model/tier changes" below).
+  tiersSeen: [] as Array<string | undefined>,
+};
+// Deterministic tier escalation for the "Model/tier changes across a checkpoint retry" case: the real chooseTier
+// reads workspace history from the DB, which this suite doesn't script — it is swapped out only for that one
+// describe block, keyed purely off retryAfterFailure so the test is reproducible.
+const tierPolicy = { escalateOnRetry: false };
 // ── External effects.
 const effects = { counter: 0, slowStarted: 0, slowGates: new Map() as Gate, holdSlow: false, approvalStarted: 0, approvalGates: new Map() as Gate, holdApproval: false };
 // ── Agent lookups (runStep fetches the agent right before announcing the delegation).
 const lookups = { calls: 0, holdAt: new Set<number>(), gates: new Map() as Gate };
+// ── Extra tools granted to the "operations" agent on top of its normal allowedTools — mutable so a test can change
+// an agent's tool permissions between two runAgentStep/runTask invocations on the same checkpoint.
+const agentTools = { names: [] as string[] };
 
 const counterTool = defineTool({
   name: "test_counter", description: "test: counted read", category: "operations", riskLevel: 1,
@@ -67,9 +89,19 @@ vi.mock("@/lib/agents/store", async (importOriginal) => {
       if (cfg && args[1] === "operations") {
         const n = lookups.calls++;
         if (lookups.holdAt.has(n)) await hold(lookups.gates, n);
-        return { ...cfg, allowedTools: [...cfg.allowedTools, ...TEST_TOOLS.map((t) => t.name)], permissions: { ...cfg.permissions, maxRiskLevel: 4 } };
+        return { ...cfg, allowedTools: [...cfg.allowedTools, ...agentTools.names], permissions: { ...cfg.permissions, maxRiskLevel: 4 } };
       }
       return cfg;
+    },
+  };
+});
+vi.mock("@/lib/optimizer/policy", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/optimizer/policy")>();
+  return {
+    ...actual,
+    chooseTier: async (p: Parameters<typeof actual.chooseTier>[0]) => {
+      if (!tierPolicy.escalateOnRetry) return actual.chooseTier(p);
+      return { tier: p.retryAfterFailure ? "advanced" : "fast", reason: p.retryAfterFailure ? "escalate" : "configured", explored: false } as const;
     },
   };
 });
@@ -80,11 +112,29 @@ vi.mock("@/lib/ai/llm", async (importOriginal) => {
     chat: async (req: Parameters<typeof actual.chat>[0]) => {
       if (req.ctx.purpose !== "agent_step" && req.ctx.purpose !== "agent_step_final") return actual.chat(req);
       const n = model.calls++;
+      model.toolsSeen.push((req.tools ?? []).map((t) => t.name));
+      model.tiersSeen.push(req.tier);
       if (model.holdAt.has(n)) await hold(model.gates, n);
       const last = req.messages[req.messages.length - 1];
       const hasResults = Array.isArray(last?.content) && last.content.some((b) => (b as { type: string }).type === "tool_result");
+      const isFinal = req.ctx.purpose === "agent_step_final"; // the MAX_ROUNDS fallback call: always answers in text
       const usage = { promptTokens: 1, completionTokens: 1, costUsd: 0 };
-      if (hasResults || model.finalOnly || !model.tools.length) {
+      if (isFinal && model.finalMode !== "text") {
+        // Probes a provider that still tries a tool call on the round-limit fallback call, despite the user turn
+        // asking for a final answer. The fallback call never runs completeToolRound, so any tool_use here must be
+        // ignored, never executed — these only vary content/toolCalls, never stopReason/assistantContent shape.
+        const toolUse = { type: "tool_use" as const, id: `call_final_${n}`, name: "test_counter", input: {} };
+        if (model.finalMode === "toolOnly") {
+          return { content: null, toolCalls: [{ id: toolUse.id, name: toolUse.name, input: toolUse.input }], stopReason: "tool_use", model: "mock", usage, usedFallback: false, provider: "anthropic", assistantContent: [toolUse] } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+        }
+        if (model.finalMode === "toolAndText") {
+          const text = "final answer (with an unwanted tool call)";
+          return { content: text, toolCalls: [{ id: toolUse.id, name: toolUse.name, input: toolUse.input }], stopReason: "tool_use", model: "mock", usage, usedFallback: false, provider: "anthropic", assistantContent: [{ type: "text", text, citations: null }, toolUse] } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+        }
+        // "empty": no text, no tool call at all.
+        return { content: "", toolCalls: [], assistantContent: [], stopReason: "end_turn", model: "mock", usage, usedFallback: false, provider: "anthropic" } as unknown as Awaited<ReturnType<typeof actual.chat>>;
+      }
+      if (isFinal || (hasResults && !model.keepCallingTools) || model.finalOnly || !model.tools.length) {
         const text = `final answer${model.marker ? ` (${model.marker})` : ""}`;
         return { content: text, toolCalls: [], assistantContent: [{ type: "text", text, citations: null }], stopReason: "end_turn", model: "mock", usage, usedFallback: false, provider: "anthropic" } as unknown as Awaited<ReturnType<typeof actual.chat>>;
       }
@@ -108,9 +158,11 @@ beforeAll(async () => {
   }
 });
 beforeEach(() => {
-  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false });
+  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false, toolsSeen: [], keepCallingTools: false, finalMode: "text", tiersSeen: [] });
+  tierPolicy.escalateOnRetry = false;
   Object.assign(effects, { counter: 0, slowStarted: 0, slowGates: new Map(), holdSlow: false, approvalStarted: 0, approvalGates: new Map(), holdApproval: false });
   Object.assign(lookups, { calls: 0, holdAt: new Set(), gates: new Map() });
+  Object.assign(agentTools, { names: TEST_TOOLS.map((t) => t.name) }); // the usual default: every test tool granted
 });
 
 async function makeTask() {
@@ -264,5 +316,266 @@ describe("Delegation ownership", () => {
     expect(await sendAgentMessage({ ...base, requireStepOwner: "current-runner" })).toBeTruthy();
     expect(await sendAgentMessage(base)).toBeTruthy(); // ungated messages behave as before
     expect(await count("SELECT 1 FROM agent_messages WHERE step_id=$1", [t.step])).toBe(2);
+  });
+});
+
+describe("Tool list frozen across a checkpoint resume", () => {
+  it("keeps sending the tools array resolved at checkpoint creation, even after the agent's allowedTools changes before resume", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    model.tools = [{ name: "test_send", input }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval"); // pauses after the first (checkpoint-creating) model call
+    expect(model.toolsSeen).toHaveLength(1);
+    const firstCallTools = model.toolsSeen[0];
+    expect(firstCallTools).toContain("test_counter"); // granted when the checkpoint was built
+
+    // An agent permission edit between the paused attempt and its resume (e.g. a workforce edit revoking a tool).
+    // A real model's earlier thinking block (if any) was signed over the tools array sent on the first call; sending
+    // a different, narrower array on resume would invalidate it.
+    agentTools.names = agentTools.names.filter((n) => n !== "test_counter");
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed"); // resumes the same checkpoint with the now-narrower allowedTools
+    expect(model.toolsSeen).toHaveLength(2);
+    // Still the array resolved at checkpoint creation, not one recomputed from the current (narrower) allowedTools.
+    expect(model.toolsSeen[1]).toEqual(firstCallTools);
+    expect(model.toolsSeen[1]).toContain("test_counter");
+  });
+});
+
+describe("MAX_ROUNDS final-answer call", () => {
+  it("still sends the step's tools on the round-limit fallback call, same as every earlier round", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true; // never finalizes on its own: forces the step all the way to MAX_ROUNDS
+    expect(await runTask(t.taskId)).toBe("completed");
+    expect(effects.counter).toBe(MAX_ROUNDS); // one tool call per round, each one completed
+    // One real model call per round, plus the final fallback call once the round budget is exhausted.
+    expect(model.toolsSeen).toHaveLength(MAX_ROUNDS + 1);
+    for (const seen of model.toolsSeen) expect(seen).toContain("test_counter"); // including the final call
+    const [{ content }] = await finalMessages(t.taskId);
+    expect(content).toContain("final answer"); // the fallback call answered in text, not with another tool call
+  });
+
+  it("tool calls with no text on the fallback call: fails cleanly, never runs the extra tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "toolOnly";
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS); // only the per-round calls; the fallback call's own tool_use never ran
+    const step = (await queryOne<{ status: string }>("SELECT status FROM task_steps WHERE id=$1", [t.step]))!;
+    expect(step.status).toBe("failed");
+  });
+
+  it("tool calls with text on the fallback call: completes from the text, ignores the tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "toolAndText";
+    expect(await runTask(t.taskId)).toBe("completed");
+    expect(effects.counter).toBe(MAX_ROUNDS); // the fallback call's own tool_use never ran
+    const [{ content }] = await finalMessages(t.taskId);
+    expect(content).toContain("final answer (with an unwanted tool call)");
+  });
+
+  it("empty output on the fallback call: fails cleanly instead of returning an empty result", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "empty";
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS);
+  });
+
+  it("retrying a failed fallback call does not duplicate the budget-exhausted instruction or redo any tool call", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "empty"; // first attempt: the fallback call fails
+    expect(await runTask(t.taskId)).toBe("failed");
+    expect(effects.counter).toBe(MAX_ROUNDS);
+    const countBudgetMsgs = (cpJson: string) => (cpJson.match(/Tool budget exhausted/g) ?? []).length;
+    expect(countBudgetMsgs(await checkpoint(t.step))).toBe(1);
+
+    // Re-queue the failed step on the same checkpoint, the same way the task-level "retry" action does.
+    model.finalMode = "text"; // this time the provider answers properly
+    await query("UPDATE task_steps SET status='pending', attempts=0, error=NULL, completed_at=NULL WHERE id=$1", [t.step]);
+    await query("UPDATE tasks SET status='running', error=NULL, completed_at=NULL WHERE id=$1", [t.taskId]);
+    expect(await runTask(t.taskId)).toBe("completed");
+
+    expect(effects.counter).toBe(MAX_ROUNDS); // no extra tool round ran on the retry
+    expect(countBudgetMsgs(await checkpoint(t.step))).toBe(1); // still exactly one, not duplicated
+  });
+});
+
+describe("Legacy checkpoint recovery (written before `tools`/`systemStableChars` existed on it)", () => {
+  it("drops a pre-existing thinking block and computes tools/systemStableChars fresh on first touch, instead of crashing or resending a block signed over an unknown context", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    model.tools = [{ name: "test_send", input }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval"); // checkpoint created, paused on approval
+
+    // Simulate a checkpoint written before this build added `tools`/`systemStableChars`, carrying a thinking block
+    // from a provider turn this build has no record of, plus an allowedTools change made in the interim (e.g. a
+    // workforce edit) that such a checkpoint has no way to know about.
+    const row = (await queryOne<{ checkpoint: Record<string, unknown> }>("SELECT checkpoint FROM task_steps WHERE id=$1", [t.step]))!;
+    const cp = row.checkpoint as { tools?: unknown; systemStableChars?: unknown; messages: Array<{ role: string; content: unknown }> };
+    delete cp.tools;
+    delete cp.systemStableChars;
+    const lastMsg = cp.messages[cp.messages.length - 1] as { role: string; content: Array<Record<string, unknown>> };
+    expect(lastMsg.role).toBe("assistant");
+    lastMsg.content = [{ type: "thinking", thinking: "reasoning from a past, now-unverifiable context", signature: "stale-sig" }, ...lastMsg.content];
+    await query("UPDATE task_steps SET checkpoint=$2 WHERE id=$1", [t.step, cp]);
+    agentTools.names = agentTools.names.filter((n) => n !== "test_counter"); // the "in-between" permission change
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed"); // doesn't crash on the legacy checkpoint
+
+    const after = JSON.parse(await checkpoint(t.step)) as { tools: Array<{ name: string }>; systemStableChars: number; messages: Array<{ role: string; content: unknown }> };
+    expect(after.tools.map((x) => x.name)).not.toContain("test_counter"); // computed fresh from the now-current allowedTools
+    expect(typeof after.systemStableChars).toBe("number");
+    // The stale thinking block is gone from every message, never resent against a tools/system boundary it was
+    // never actually verified against in this run.
+    for (const m of after.messages) {
+      const blocks = Array.isArray(m.content) ? (m.content as Array<{ type: string }>) : [];
+      expect(blocks.some((b) => b.type === "thinking")).toBe(false);
+    }
+  });
+});
+
+describe("Revoked tool permission enforced at execution time", () => {
+  it("blocks a tool revoked between a paused approval and its resume, even though the frozen tools list still advertises it to the model: no external effect, no stale permission restored", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    // One round, two tool calls: the approval-gated one first, then a plain one that gets revoked while the first
+    // is still awaiting approval.
+    model.tools = [{ name: "test_send", input }, { name: "test_counter", input: {} }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval");
+    expect(effects.counter).toBe(0); // the round stopped at the approval-gated call; test_counter never ran
+
+    agentTools.names = agentTools.names.filter((n) => n !== "test_counter"); // revoked before resume
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed"); // test_send runs; test_counter is blocked but the step still finishes
+    expect(effects.counter).toBe(0); // the revoked tool never actually ran: no external effect
+    expect(effects.approvalStarted).toBe(1); // the approved tool still ran exactly once
+
+    const after = JSON.parse(await checkpoint(t.step)) as { toolCalls: Array<{ name: string; status: string }> };
+    const counterCall = after.toolCalls.find((c) => c.name === "test_counter")!;
+    expect(counterCall.status).toBe("blocked"); // no stale permission silently restored for it
+
+    // What's advertised to the model stays frozen (same invariant as "Tool list frozen" above); the live permission
+    // check that actually blocked execution is a separate, independent enforcement point.
+    expect(model.toolsSeen[0]).toContain("test_counter");
+  });
+});
+
+describe("Legacy checkpoint recovery: tools resolved but systemStableChars never was", () => {
+  it("drops a pre-existing thinking block and resolves systemStableChars, for a checkpoint written between the tools-freeze and the systemStableChars-freeze", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    model.tools = [{ name: "test_send", input }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval");
+
+    // Simulate a checkpoint from a build that already froze `tools` but not yet `systemStableChars` — unlike the
+    // fully-legacy case above, cp.tools is present here, so only the systemStableChars-undefined half of the guard
+    // is what must catch this.
+    const row = (await queryOne<{ checkpoint: Record<string, unknown> }>("SELECT checkpoint FROM task_steps WHERE id=$1", [t.step]))!;
+    const cp = row.checkpoint as { tools?: unknown; systemStableChars?: unknown; messages: Array<{ role: string; content: unknown }> };
+    expect(cp.tools).toBeDefined();
+    delete cp.systemStableChars;
+    const lastMsg = cp.messages[cp.messages.length - 1] as { role: string; content: Array<Record<string, unknown>> };
+    lastMsg.content = [{ type: "thinking", thinking: "reasoning signed before systemStableChars existed", signature: "stale-sig" }, ...lastMsg.content];
+    await query("UPDATE task_steps SET checkpoint=$2 WHERE id=$1", [t.step, cp]);
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed");
+
+    const after = JSON.parse(await checkpoint(t.step)) as { systemStableChars: number; messages: Array<{ role: string; content: unknown }> };
+    expect(typeof after.systemStableChars).toBe("number"); // resolved, not left undefined/absent
+    for (const m of after.messages) {
+      const blocks = Array.isArray(m.content) ? (m.content as Array<{ type: string }>) : [];
+      expect(blocks.some((b) => b.type === "thinking")).toBe(false); // stale block dropped even though cp.tools was fine
+    }
+  });
+});
+
+describe("systemStableChars \"no stable prefix\" sentinel survives a checkpoint resume", () => {
+  it("persists as -1, not as an absent key that would be recomputed from the agent's current systemPrompt next time", async () => {
+    const t = await makeTask();
+    const input = { to: "client@example.com" };
+    model.tools = [{ name: "test_send", input }];
+    expect(await runTask(t.taskId)).toBe("waiting_approval");
+
+    // Force stablePrefix(agent, cp) to resolve to "no stable prefix" (undefined) on the upcoming resume: corrupt
+    // cp.system so the live agent's systemPrompt is no longer a prefix of it, the same situation an agent prompt
+    // edit made after this checkpoint's creation would cause.
+    const row = (await queryOne<{ checkpoint: Record<string, unknown> }>("SELECT checkpoint FROM task_steps WHERE id=$1", [t.step]))!;
+    const cp = row.checkpoint as { system: string; systemStableChars?: unknown };
+    delete cp.systemStableChars;
+    cp.system = `unrelated prefix that does not match the agent's prompt\n\n${cp.system}`;
+    await query("UPDATE task_steps SET checkpoint=$2 WHERE id=$1", [t.step, cp]);
+
+    const approval = (await queryOne<{ id: string }>("SELECT id FROM approvals WHERE step_id=$1 AND status='pending'", [t.step]))!;
+    await decideApproval({ workspaceId: t.workspaceId, approvalId: approval.id, userId: t.userId, role: "owner", decision: "approve", paramsHash: approvalHash("test_send", input) });
+
+    expect(await runTask(t.taskId)).toBe("completed");
+
+    // Resolved to the persisted sentinel for "no stable prefix" — a real, JSON-round-trippable value, not undefined
+    // (which `JSON.stringify` would have dropped as a key, making this indistinguishable from "never resolved" and
+    // letting a later resume recompute it from whatever the agent's systemPrompt happens to be at that moment).
+    const after = JSON.parse(await checkpoint(t.step)) as { systemStableChars: number };
+    expect(after.systemStableChars).toBe(-1);
+  });
+});
+
+describe("Model/tier changes across a checkpoint retry — documented residual risk, not fixed by this round", () => {
+  it("lets tier (and so model) change across a quality-failure retry while old thinking blocks are resent unchanged", async () => {
+    // Unlike `tools` and `systemStableChars`, nothing in this checkpoint format freezes `tier` across a retry of
+    // the same checkpoint: runAgentStep re-resolves it via chooseTier(..., retryAfterFailure: true) whenever the
+    // previous attempt failed on quality, and the resolved tier feeds directly into which model is requested.
+    // Whether Anthropic's thinking-signature check is sensitive to model identity (as opposed to system/tools/
+    // messages) cannot be verified here — that needs a live call, and none was made. This test only documents the
+    // current, unchanged behavior: tier really does change across the retry, and the checkpoint's own messages
+    // (thinking blocks included) are carried forward exactly as they were, with no stripping or freezing applied
+    // on account of that change.
+    tierPolicy.escalateOnRetry = true;
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true;
+    model.finalMode = "empty"; // first attempt's fallback call fails on quality -> cp.lastAttemptFailed = true
+    expect(await runTask(t.taskId)).toBe("failed");
+    // The orchestrator itself already retries a quality failure a few times before giving up (independently of the
+    // manual re-queue below): tier already changed within this single runTask call, with no freezing in between.
+    expect(model.tiersSeen[0]).toBe("fast"); // attempt 1 started on the freshly-chosen tier
+    expect(model.tiersSeen).toContain("advanced"); // a later attempt already escalated, same checkpoint/messages
+
+    // A thinking block "signed" during attempt 1 (fast tier), still sitting in the checkpoint's history.
+    const row = (await queryOne<{ checkpoint: Record<string, unknown> }>("SELECT checkpoint FROM task_steps WHERE id=$1", [t.step]))!;
+    const cp = row.checkpoint as { messages: Array<{ role: string; content: unknown }> };
+    const firstAssistant = cp.messages.find((m) => m.role === "assistant") as { content: Array<Record<string, unknown>> };
+    firstAssistant.content = [{ type: "thinking", thinking: "reasoning produced on the fast tier", signature: "fast-tier-sig" }, ...firstAssistant.content];
+    await query("UPDATE task_steps SET checkpoint=$2 WHERE id=$1", [t.step, cp]);
+
+    model.finalMode = "text"; // the retry's fallback call succeeds
+    await query("UPDATE task_steps SET status='pending', attempts=0, error=NULL, completed_at=NULL WHERE id=$1", [t.step]);
+    await query("UPDATE tasks SET status='running', error=NULL, completed_at=NULL WHERE id=$1", [t.taskId]);
+    expect(await runTask(t.taskId)).toBe("completed");
+
+    expect(model.tiersSeen.at(-1)).toBe("advanced"); // the retry really did run on a different tier/model
+    const after = JSON.parse(await checkpoint(t.step)) as { messages: Array<{ role: string; content: Array<{ type: string }> }> };
+    const resent = after.messages.find((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "thinking"));
+    // Current behavior, not a desired one: the fast-tier-signed thinking block is still there, unstripped, about to
+    // be resent under the advanced tier's model on the very next call this checkpoint makes, if any.
+    expect(resent).toBeDefined();
   });
 });

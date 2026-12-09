@@ -22,6 +22,7 @@ import { AppError, badRequest, notFound } from "../errors";
 import { canonicalJson, sha256 } from "../security/crypto";
 import { platformAudit } from "../platform/audit";
 import { getBillingSettings, WALLET_TYPES, type WalletType } from "./settings";
+import { creditsFor } from "./pricing";
 
 export const GENESIS_HASH = "0".repeat(64);
 export type CustomerKind = "organization" | "workspace";
@@ -233,6 +234,104 @@ export async function consumeCredits(p: {
     return debitInTx(c, { accountId: p.accountId, amount: p.amount, entryType: "consume", refType: p.refType, refId: p.refId,
       idempotencyKey: p.idempotencyKey, actorLabel: p.actorLabel ?? "system", metadata: { ...(p.metadata ?? {}), ...attribution } });
   });
+}
+
+// ───────────────────────── Signup trial ─────────────────────────
+
+export const TRIAL_CREDITS = 300;
+export const TRIAL_DAYS = 7;
+
+/**
+ * One-time free-trial grant for a brand-new workspace (never for a user joining an existing one via invite — that
+ * workspace already has its own billing state). Idempotent per workspace: safe to call more than once (e.g. a
+ * retried signup request) — a repeat is a no-op, not a second grant. Credits land in the promotional wallet (the
+ * wallet type already built for time-limited, non-purchased credits) and expire after TRIAL_DAYS even if unused.
+ */
+export async function grantSignupTrial(workspaceId: string): Promise<void> {
+  const accountId = await ensureBillingAccount({ kind: "workspace", id: workspaceId });
+  await transaction(async (c) => {
+    await lockAccount(c, accountId);
+    const r = await grantInTx(c, {
+      accountId, walletType: "promotional", amount: TRIAL_CREDITS, expiresAt: new Date(Date.now() + TRIAL_DAYS * 86_400_000),
+      source: "trial", reason: `${TRIAL_DAYS}-day free trial`, actorLabel: "system", refType: "signup", refId: workspaceId,
+      idempotencyKey: `signup_trial:${workspaceId}`,
+    });
+    if (!r.duplicate) {
+      await platformAudit({ actorLabel: "system", action: "billing.trial.granted", targetType: "workspace", targetId: workspaceId,
+        customerRef: workspaceId, reason: `${TRIAL_DAYS}-day free trial on signup`, metadata: { credits: TRIAL_CREDITS, days: TRIAL_DAYS, lotId: r.lotId } }, c);
+    }
+  });
+}
+
+// ───────────────────────── Execution charging ─────────────────────────
+
+/**
+ * Hard pre-flight check before a new provider call: throws 402 insufficient_credits when the customer's spendable
+ * balance is at or below zero. Deliberately coarse (a balance check, not a cost estimate) — the exact price of the
+ * call that is about to happen isn't known yet, and billing_accounts not existing yet (a customer never billed
+ * before) is treated as zero balance, not as "unmetered".
+ */
+export async function enforceCredits(customer: CustomerRef): Promise<void> {
+  const accountId = await findBillingAccount(customer);
+  const available = accountId ? (await balancesOf(accountId)).total : 0;
+  if (available <= 0) {
+    throw new AppError(402, "insufficient_credits", "This workspace has run out of credits. Add credits in Settings → Billing to keep running tasks.", { available });
+  }
+}
+
+/**
+ * Charges an already-finished unit of work (e.g. one agent-step attempt) for `amount` credits, rounded and summed by
+ * the caller beforehand (never per individual AI call — see creditsFor). The work already happened and the provider
+ * has already been paid for it, so this never discards it: if the spendable balance can't cover the full amount, it
+ * charges whatever is available (down to zero, never negative — credit_lots.remaining can never go below zero) and
+ * records the gap as a platform-audited shortfall instead of throwing. Idempotent per idempotencyKey.
+ */
+export async function chargeAttempt(p: {
+  accountId: string; amount: number; refType: string; refId: string; idempotencyKey: string; usage: UsageAttribution;
+}): Promise<{ charged: number; shortfall: number }> {
+  return transaction(async (c) => {
+    await lockAccount(c, p.accountId);
+    const prior = await priorOperation(c, p.idempotencyKey);
+    if (prior) {
+      const rows = await query<{ amount: string }>("SELECT amount FROM credit_ledger_entries WHERE operation_id=$1", [prior], c);
+      const charged = rows.reduce((s, r) => s - Number(r.amount), 0);
+      return { charged, shortfall: Math.max(0, p.amount - charged) };
+    }
+    const available = await spendableTotal(c, p.accountId);
+    const charged = Math.min(p.amount, available);
+    const attribution = { workspaceId: p.usage.workspaceId, agentSlug: p.usage.agentSlug ?? null, taskId: p.usage.taskId ?? null };
+    if (charged > 0) {
+      await debitInTx(c, { accountId: p.accountId, amount: charged, entryType: "consume", refType: p.refType, refId: p.refId,
+        idempotencyKey: p.idempotencyKey, actorLabel: "system", metadata: { ...attribution, requestedCredits: p.amount } });
+    }
+    const shortfall = p.amount - charged;
+    if (shortfall > 0) {
+      await platformAudit({ actorLabel: "system", action: "billing.charge.shortfall", targetType: "workspace", targetId: p.usage.workspaceId,
+        customerRef: p.usage.workspaceId, reason: "An attempt's cost exceeded the available balance; charged what was available.",
+        metadata: { requestedCredits: p.amount, chargedCredits: charged, shortfallCredits: shortfall, refType: p.refType, refId: p.refId } }, c);
+    }
+    return { charged, shortfall };
+  });
+}
+
+/**
+ * Rounds an already-finished call's exact SAR price to credits (creditsFor — once, never per individual AI call) and
+ * charges it, for callers outside the per-step-attempt path (runner.ts has its own, equivalent chargeStepAttempt).
+ * Idempotent per idempotencyKey. Never throws: the provider has already done and been paid for the work, so a
+ * billing hiccup here is logged, not surfaced — mirrors chargeStepAttempt's contract. A no-cost call (unpriced or
+ * free) charges nothing.
+ */
+export async function chargeForUsage(p: {
+  customer: CustomerRef; priceSar: number; refType: string; refId: string; idempotencyKey: string; usage: UsageAttribution;
+}): Promise<void> {
+  if (p.priceSar <= 0) return;
+  try {
+    const [accountId, billingSettings] = await Promise.all([ensureBillingAccount(p.customer), getBillingSettings()]);
+    const credits = creditsFor(p.priceSar, billingSettings);
+    await chargeAttempt({ accountId, amount: credits, refType: p.refType, refId: p.refId, idempotencyKey: p.idempotencyKey, usage: p.usage });
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", msg: "billing.charge_attempt_failed", refType: p.refType, refId: p.refId, error: e instanceof Error ? e.message : String(e) }));
+  }
 }
 
 // ───────────────────────── Admin operations (audited) ─────────────────────────

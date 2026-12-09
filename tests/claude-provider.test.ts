@@ -7,7 +7,9 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson, webSearch, embed } from "@/lib/ai/llm";
 import { query } from "@/lib/db";
-import { makeUser } from "./helpers";
+import { billingScopeOf } from "@/lib/billing/customer";
+import { balancesOf, ensureBillingAccount } from "@/lib/billing/wallets";
+import { fundWorkspace, makeUser } from "./helpers";
 
 type Captured = { headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
 const captured: Captured[] = [];
@@ -73,6 +75,7 @@ afterAll(async () => {
 describe("Claude provider (real SDK path, local fake API)", () => {
   it("sends a well-formed request and parses tool calls while preserving thinking blocks", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextResponses = [{
       stop: "tool_use",
       blocks: [
@@ -107,6 +110,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("records every billable usage component and the provider's request id", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "done" }],
       usage: { input_tokens: 120, cache_read_input_tokens: 900, cache_creation_input_tokens: 300,
         cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 200 }, server_tool_use: { web_search_requests: 3 } } }];
@@ -124,6 +128,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("records Voyage embeddings as provider voyage, not anthropic", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     process.env.VOYAGE_API_KEY = "voyage-test-key";
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -144,6 +149,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("caches only the stable prefix of the system prompt when one is given", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await chat({ system: "STABLE AGENT PROMPT\n\nToday: 2026-12-02. Skills library: …", systemStableChars: "STABLE AGENT PROMPT".length,
       messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } });
     expect(captured.at(-1)!.body.system).toEqual([
@@ -154,6 +160,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("uses structured outputs for JSON and maps tiers to effort", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: '{"proceed":true,"reason":"ok"}' }] }];
     const { data } = await chatJson<{ proceed: boolean }>({
       system: "s", tier: "fast", messages: [{ role: "user", content: "x" }],
@@ -168,12 +175,14 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("surfaces refusals as a clear error", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextResponses = [{ stop: "refusal", blocks: [] }];
     await expect(chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } })).rejects.toThrow(/declined/);
   });
 
   it("web search uses Claude's server tool and collects cited sources", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextResponses = [{
       stop: "end_turn",
       usage: { server_tool_use: { web_search_requests: 1 } },
@@ -192,6 +201,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("an exhausted credit balance becomes a clear, non-retryable error (no fallback, no retries)", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     nextError = { status: 400, body: { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." } } };
     const before = captured.length;
     try {
@@ -205,6 +215,57 @@ describe("Claude provider (real SDK path, local fake API)", () => {
 
   it("without a Voyage key, embeddings are reported unavailable (keyword search is used)", async () => {
     const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
     await expect(embed(["hello"], { workspaceId: u.workspaceId, purpose: "test" })).rejects.toThrow(/VOYAGE_API_KEY/);
+  });
+
+  // embed() and webSearch() call Voyage/Anthropic directly and bypass callModel() entirely, so they need their own
+  // credit pre-flight check (callModel()'s enforceCredits does not cover them) — this is exactly the gap a user hit
+  // in production: AI calls that were metered but never blocked, or charged, against an empty wallet.
+  it("embed() enforces the credit pre-flight check on an empty wallet, same as chat()", async () => {
+    const u = await makeUser(); // not funded
+    process.env.VOYAGE_API_KEY = "voyage-test-key";
+    try {
+      await expect(embed(["hello"], { workspaceId: u.workspaceId, purpose: "embedding" })).rejects.toMatchObject({ code: "insufficient_credits" });
+    } finally {
+      delete process.env.VOYAGE_API_KEY;
+    }
+  });
+
+  it("webSearch() enforces the credit pre-flight check on an empty wallet, same as chat()", async () => {
+    const u = await makeUser(); // not funded
+    await expect(webSearch("GCC events", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "insufficient_credits" });
+  });
+
+  it("batches Voyage calls at 128 texts and never charges a repeated identical call twice", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    process.env.VOYAGE_API_KEY = "voyage-test-key";
+    const realFetch = globalThis.fetch;
+    let voyageCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith("https://api.voyageai.com/")) {
+        voyageCalls++;
+        const body = JSON.parse(String(init?.body)) as { input: string[] };
+        return new Response(JSON.stringify({ data: body.input.map((_, i) => ({ index: i, embedding: new Array(1024).fill(0.01) })), usage: { total_tokens: 37 } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const accountId = await ensureBillingAccount((await billingScopeOf(u.workspaceId)).customer);
+      const texts = Array.from({ length: 140 }, (_, i) => `doc ${i}`); // > 128: two Voyage batches, one charge
+      const before = (await balancesOf(accountId)).total;
+      await embed(texts, { workspaceId: u.workspaceId, purpose: "embedding" });
+      expect(voyageCalls).toBe(2); // accumulated across batches and charged once (asserted directly on chargeForUsage in billing.test.ts)
+      const afterFirst = (await balancesOf(accountId)).total;
+      expect(afterFirst).toBeLessThanOrEqual(before);
+      voyageCalls = 0;
+      await embed(texts, { workspaceId: u.workspaceId, purpose: "embedding" }); // identical content+ctx: same content-hash idempotency key
+      expect(voyageCalls).toBe(2); // Voyage is still called again (no response caching)...
+      expect((await balancesOf(accountId)).total).toBe(afterFirst); // ...but the wallet is not charged a second time
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.VOYAGE_API_KEY;
+    }
   });
 });

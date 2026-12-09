@@ -82,6 +82,23 @@ describe("onboarding → blueprint → approved workforce", () => {
     const pmSlug = r.agents.find((x) => x.key === "project_manager")!.slug;
     expect((await getAgentRecord(ws, pmSlug))!.office.departmentKey).toBe("delivery");
 
+    // Personalization: the business facts collected during sign-up (industry, "what should your digital
+    // team handle?") are folded into every generated agent's prompt, not just a generic role description.
+    expect(ea.ai.systemInstructions).toContain("Business context for Masar Advisory");
+    expect(ea.ai.systemInstructions).toContain("Industry: Consulting");
+    expect(ea.ai.systemInstructions).toContain("Asked for help with:");
+    expect(ea.ai.systemInstructions).toMatch(/Proposals & tenders|Reports & KPIs|Market & competitor research/);
+
+    // The workflows the blueprint proposed are real, runnable drafts now — not just names on a review screen.
+    expect(r.workflowsCreated.length).toBeGreaterThan(0);
+    const wfRows = await query<{ name: string; status: string; template_key: string }>(
+      "SELECT name, status, template_key FROM workflows WHERE workspace_id=$1 AND template_key LIKE 'blueprint:%'", [ws]);
+    expect(wfRows).toHaveLength(r.workflowsCreated.length);
+    expect(wfRows.every((w) => w.status === "draft")).toBe(true);
+    const versions = await query<{ definition: { steps: Array<{ kind: string }> } }>(
+      "SELECT v.definition FROM workflow_versions v JOIN workflows w ON w.id=v.workflow_id WHERE w.workspace_id=$1 AND w.template_key LIKE 'blueprint:%'", [ws]);
+    expect(versions.every((v) => v.definition.steps.length > 0 && v.definition.steps[0].kind === "agent")).toBe(true);
+
     expect((await getAgentRecord(ws, "writing"))!.lifecycle).toBe("inactive");
     expect((await getAgentRecord(ws, custom.slug))!.lifecycle).toBe("active");
     expect((await getAgentRecord(ws, "orchestrator"))!.lifecycle).toBe("active");
@@ -110,8 +127,13 @@ describe("onboarding → blueprint → approved workforce", () => {
     const qaSlug = prior!.report.agents.find((a) => a.key === "executive_assistant")!.slug;
     const pmSlug = prior!.report.agents.find((a) => a.key === "project_manager")!.slug;
     expect(impact.deactivate.map((d) => d.slug)).toEqual(expect.arrayContaining([qaSlug, pmSlug]));
+    const before = await query<{ count: string }>("SELECT count(*)::text FROM workflows WHERE workspace_id=$1 AND template_key LIKE 'blueprint:%'", [ws]);
     const done = await approveAndGenerate({ workspaceId: ws, userId: owner.userId, role: "owner", id: v2.id, hash: edited.hash });
     expect(done.status).toBe("applied");
+    // A revised blueprint proposes the same workflow keys again (same stored answers); re-approval must not
+    // create duplicate drafts for workflows this workspace already got from the first blueprint.
+    const after = await query<{ count: string }>("SELECT count(*)::text FROM workflows WHERE workspace_id=$1 AND template_key LIKE 'blueprint:%'", [ws]);
+    expect(after[0].count).toBe(before[0].count);
     expect((await getAgentRecord(ws, qaSlug))!.lifecycle).toBe("inactive");
     const v1 = await queryOne<{ status: string }>("SELECT status FROM workforce_blueprints WHERE workspace_id=$1 AND version=2", [ws]);
     expect(v1!.status).toBe("superseded");

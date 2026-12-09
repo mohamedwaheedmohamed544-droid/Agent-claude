@@ -16,9 +16,10 @@ import { createAgent, ensureWorkspaceSeeded, getAgentRecord, listAgentRecords, l
 import type { AgentDefinitionInput } from "../agents/types";
 import { getWorkspaceSettings } from "../settings";
 import { ROLE_RANK, type Role } from "../auth/session";
-import { QuickAnswersSchema, expandQuick, type Answers, type QuickAnswers } from "./schema";
+import { CHALLENGES, HELP_AREAS, INDUSTRIES, OBJECTIVES, QuickAnswersSchema, expandQuick, labelOf, type Answers, type QuickAnswers } from "./schema";
 import { ENGINE_VERSION, applyEdit, blueprintHash, buildOperatingProfile, generateBlueprint, BlueprintEditError } from "./engine";
 import type { BlueprintEdit, BlueprintRecord, BlueprintStatus, GenerationReport, OnboardingState, WorkforceBlueprint } from "./types";
+import { WorkflowDefinitionSchema } from "../workflows/schema";
 
 type Row = {
   id: string; version: number; status: BlueprintStatus; engine: string; blueprint: WorkforceBlueprint; blueprint_hash: string;
@@ -184,12 +185,17 @@ export async function approveAndGenerate(p: { workspaceId: string; userId: strin
 
   const report: GenerationReport = claimed.generation_report ?? {
     departmentsCreated: [], departmentsReused: [], departmentsRemoved: [], agents: [], deactivated: [], integrationsToConnect: [],
-    settings: claimed.blueprint.settings, validation: [],
+    workflowsCreated: [], settings: claimed.blueprint.settings, validation: [],
   };
+  report.workflowsCreated ??= []; // retries of a generation started before this field existed
   delete report.error;
   const save = () => query("UPDATE workforce_blueprints SET generation_report=$2, updated_at=now() WHERE id=$1", [p.id, report]);
+  // Answers may have changed or be incomplete since the blueprint was proposed; personalization is best-effort
+  // and never blocks workforce generation, so a missing/invalid set of answers just means a plainer prompt.
+  const storedAnswers = await loadAnswers(p.workspaceId);
+  const a = validateAll(storedAnswers?.answers ?? {}).answers;
   try {
-    await generateWorkforce(p.workspaceId, p.userId, claimed.blueprint, report, save, p.ip);
+    await generateWorkforce(p.workspaceId, p.userId, claimed.blueprint, a, report, save, p.ip);
   } catch (e) {
     report.error = e instanceof Error ? e.message.slice(0, 500) : String(e).slice(0, 500);
     await query("UPDATE workforce_blueprints SET status='failed', generation_report=$2, updated_at=now() WHERE id=$1", [p.id, report]);
@@ -239,7 +245,40 @@ const ROLE_AVATAR: Record<string, string> = {
   collections_coordinator: "analyst_blazer_hijab", hr_coordinator: "manager_blazer_hijab", recruiter: "consultant_suit",
 };
 
-function agentConfig(bp: WorkforceBlueprint, key: string, base: AgentDefinitionInput, slugOf: Map<string, string>, withRelations: boolean): AgentDefinitionInput {
+/**
+ * The business facts collected during onboarding (industry, offerings, target customers, objectives,
+ * challenges) that `Answers` holds but the blueprint itself discards — folded into every generated
+ * agent's system prompt so responses are tailored to this workspace instead of generic for the role.
+ * Best-effort: missing fields are omitted, and a null `a` (answers unavailable) yields an empty string.
+ */
+function businessContextBlock(bp: WorkforceBlueprint, a: Answers | null): string {
+  if (!a) return "";
+  const lang = bp.company.language === "ar" ? "ar" : "en";
+  const lines: string[] = [];
+  const industry = labelOf(INDUSTRIES, a.identity.industry, lang) + (a.identity.subIndustry ? ` (${a.identity.subIndustry})` : "");
+  lines.push(lang === "ar" ? `الصناعة: ${industry}` : `Industry: ${industry}`);
+  // helpAreas is what every workspace actually has today (the quick sign-up's "What should your digital
+  // team handle?"); offerings/targetCustomers/objectives/challenges only populate from the fuller
+  // questionnaire, which no live sign-up flow writes yet — included so they take effect the moment one does.
+  if (a.work.helpAreas.length) lines.push(lang === "ar"
+    ? `طُلبت المساعدة في: ${a.work.helpAreas.map((k) => labelOf(HELP_AREAS, k, lang)).join("، ")}`
+    : `Asked for help with: ${a.work.helpAreas.map((k) => labelOf(HELP_AREAS, k, lang)).join(", ")}`);
+  if (a.business.offerings.length) lines.push(lang === "ar" ? `ما نقدّمه: ${a.business.offerings.join("، ")}` : `What we offer: ${a.business.offerings.join(", ")}`);
+  if (a.business.targetCustomers) lines.push(lang === "ar" ? `العملاء المستهدفون: ${a.business.targetCustomers}` : `Target customers: ${a.business.targetCustomers}`);
+  if (a.business.objectives.length) lines.push(lang === "ar"
+    ? `الأهداف الرئيسية: ${a.business.objectives.map((k) => labelOf(OBJECTIVES, k, lang)).join("، ")}`
+    : `Key objectives: ${a.business.objectives.map((k) => labelOf(OBJECTIVES, k, lang)).join(", ")}`);
+  if (a.business.challenges.length) lines.push(lang === "ar"
+    ? `التحديات المعروفة: ${a.business.challenges.map((k) => labelOf(CHALLENGES, k, lang)).join("، ")}`
+    : `Known challenges: ${a.business.challenges.map((k) => labelOf(CHALLENGES, k, lang)).join(", ")}`);
+  const header = lang === "ar" ? `سياق الأعمال لشركة ${bp.company.name}:` : `Business context for ${bp.company.name}:`;
+  const footer = lang === "ar"
+    ? "خصّص كل إجابة لهذا النشاط التجاري بالتحديد — لا تقدّم نصائح عامة تنطبق على أي شركة."
+    : "Tailor every response to this business specifically — do not give generic advice that would apply to any company.";
+  return `\n\n${header}\n${lines.join("\n")}\n\n${footer}`;
+}
+
+function agentConfig(bp: WorkforceBlueprint, key: string, base: AgentDefinitionInput, slugOf: Map<string, string>, withRelations: boolean, a: Answers | null): AgentDefinitionInput {
   const ag = bp.agents.find((x) => x.key === key)!;
   const lang = bp.company.language === "ar" ? "ar" : "en";
   const duties = ag.customDuties ? ag.customDuties.split(/\n+/).map((s) => s.trim()).filter(Boolean) : ag.duties.map((d) => d[lang]);
@@ -250,7 +289,7 @@ function agentConfig(bp: WorkforceBlueprint, key: string, base: AgentDefinitionI
     nameEn: ag.nameEn, nameAr: ag.nameAr, roleTitle: ag.title.en, roleTitleAr: ag.title.ar,
     description: ag.summary.en, descriptionAr: ag.summary.ar,
     responsibilities: { ...base.responsibilities, main: ag.customDuties ? duties.join("; ") : ag.summary.en, deliverables: duties.slice(0, 12) },
-    ai: { ...base.ai, tier: ag.tier, systemInstructions: `Operating boundaries set during onboarding for ${bp.company.name}:\n${boundaries}`.slice(0, 4000) },
+    ai: { ...base.ai, tier: ag.tier, systemInstructions: `Operating boundaries set during onboarding for ${bp.company.name}:\n${boundaries}${businessContextBlock(bp, a)}`.slice(0, 4000) },
     tools: ag.tools,
     skills: ag.skills.map((s, i) => ({ key: s, mandatory: i === 0 })),
     permissions: { ...base.permissions, maxRiskLevel: ag.maxRiskLevel, alwaysApproveModify: ag.alwaysApproveModify },
@@ -273,7 +312,7 @@ function baseConfigFor(ag: WorkforceBlueprint["agents"][number]): AgentDefinitio
   return { ...cfg, office: { ...cfg.office, avatarPreset: preset.key, appearance: preset.appearance } };
 }
 
-async function generateWorkforce(workspaceId: string, userId: string, bp: WorkforceBlueprint, report: GenerationReport, save: () => Promise<unknown>, ip?: string) {
+async function generateWorkforce(workspaceId: string, userId: string, bp: WorkforceBlueprint, a: Answers | null, report: GenerationReport, save: () => Promise<unknown>, ip?: string) {
   await ensureWorkspaceSeeded(workspaceId);
 
   // 1. Departments (fixed keys; reuse seeded ones, aligning their names with the approved blueprint).
@@ -301,13 +340,13 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
     const reused = ag.reuse ? await getAgentRecord(workspaceId, ag.reuse) : null;
     if (reused) {
       if (reused.lifecycle === "archived") await setLifecycle(workspaceId, userId, reused.slug, "restore", { ip });
-      const cfg = agentConfig(bp, ag.key, stripRecord(reused), slugOf, false);
+      const cfg = agentConfig(bp, ag.key, stripRecord(reused), slugOf, false, a);
       await updateAgent(workspaceId, userId, reused.slug, cfg, `Reconfigured by approved workforce blueprint`, ip);
       if ((await getAgentRecord(workspaceId, reused.slug))!.lifecycle !== "active") await setLifecycle(workspaceId, userId, reused.slug, "activate", { ip });
       report.agents.push({ key: ag.key, slug: reused.slug, action: "reconfigured", name: ag.nameAr });
       slugOf.set(ag.key, reused.slug);
     } else {
-      const cfg = agentConfig(bp, ag.key, baseConfigFor(ag), slugOf, false);
+      const cfg = agentConfig(bp, ag.key, baseConfigFor(ag), slugOf, false, a);
       const rec = await createAgent(workspaceId, userId, cfg, { lifecycle: "active", templateKey: ag.templateKey, ip });
       report.agents.push({ key: ag.key, slug: rec.slug, action: "created", name: ag.nameAr });
       slugOf.set(ag.key, rec.slug);
@@ -319,18 +358,65 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   for (const ag of bp.agents) {
     const slug = slugOf.get(ag.key)!;
     const cur = (await getAgentRecord(workspaceId, slug))!;
-    const cfg = agentConfig(bp, ag.key, stripRecord(cur), slugOf, true);
+    const cfg = agentConfig(bp, ag.key, stripRecord(cur), slugOf, true, a);
     const same = cfg.relationships.supervisor === cur.relationships.supervisor
       && JSON.stringify(cfg.relationships.delegatesTo) === JSON.stringify(cur.relationships.delegatesTo)
       && JSON.stringify(cfg.relationships.collaboratesWith) === JSON.stringify(cur.relationships.collaboratesWith);
     if (!same) await updateAgent(workspaceId, userId, slug, { relationships: cfg.relationships }, "Reporting lines from approved workforce blueprint", ip);
   }
 
+  // 3b. Starter workflows the blueprint proposed (bp.workflows) become real, runnable workflows — as
+  //     drafts, so the customer reviews and publishes them rather than having them run unattended.
+  //     Idempotent across retries of this run (report.workflowsCreated) and across later blueprint
+  //     versions of the same workspace (the DB query): a workflow is proposed under its key at most once,
+  //     ever — the customer may already have edited or archived the draft, so it is never recreated.
+  const existingBlueprintWorkflows = new Set((await query<{ template_key: string }>(
+    "SELECT template_key FROM workflows WHERE workspace_id=$1 AND template_key LIKE 'blueprint:%'", [workspaceId]))
+    .map((w) => w.template_key.slice("blueprint:".length)));
+  const workflowsDone = new Set([...report.workflowsCreated.map((w) => w.key), ...existingBlueprintWorkflows]);
+  for (const wf of bp.workflows) {
+    if (workflowsDone.has(wf.key)) continue;
+    const slugs = wf.agents.map((k) => slugOf.get(k)).filter((s): s is string => Boolean(s));
+    if (slugs.length !== wf.agents.length) continue; // an agent this workflow needs wasn't created; skip rather than fail the whole apply
+    const lang = bp.company.language === "ar" ? "ar" : "en";
+    const steps: Record<string, unknown>[] = wf.agents.map((agentKey, i) => {
+      const slug = slugOf.get(agentKey)!;
+      const name = bp.agents.find((x) => x.key === agentKey)?.[lang === "ar" ? "nameAr" : "nameEn"] ?? "";
+      return {
+        key: `step_${i + 1}`, kind: "agent", agent: slug,
+        title: (i === 0 ? wf.name[lang] : (lang === "ar" ? `مراجعة ${name}` : `${name} reviews`)).slice(0, 160),
+        instruction: i === 0 ? wf.prompt[lang] : (lang === "ar" ? "راجع نتيجة الخطوة السابقة للدقة والجودة قبل تسليمها." : "Review the previous step's output for accuracy and quality before it is finalized."),
+        depends_on: i === 0 ? [] : [`step_${i}`],
+      };
+    });
+    if (wf.approvals.length) {
+      steps.push({
+        key: `step_${steps.length + 1}`, kind: "review",
+        title: lang === "ar" ? "اعتماد قبل الاستخدام" : "Approve before use",
+        instruction: wf.approvals.map((x) => x[lang]).join(" "),
+        depends_on: [`step_${steps.length}`],
+      });
+    }
+    const parsed = WorkflowDefinitionSchema.safeParse({ inputs: [], steps });
+    if (!parsed.success) continue; // never block workforce generation on a malformed workflow proposal
+    const id = await transaction(async (c) => {
+      const w = await queryOne<{ id: string }>(
+        `INSERT INTO workflows(workspace_id, name, description, template_key, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [workspaceId, wf.name[lang], wf.description[lang], `blueprint:${wf.key}`, userId], c);
+      await query(`INSERT INTO workflow_versions(workflow_id, version, definition, change_note, created_by) VALUES ($1,1,$2,$3,$4)`,
+        [w!.id, parsed.data, "Proposed by the workforce blueprint", userId], c);
+      return w!.id;
+    });
+    report.workflowsCreated.push({ key: wf.key, id, name: wf.name[lang] });
+    await audit({ workspaceId, userId, actorType: "user", action: "workflow.created", targetType: "workflow", targetId: id, metadata: { source: "blueprint", key: wf.key }, ip });
+  }
+  await save();
+
   // 4. Starter agents and agents from an earlier blueprint that are not in the approved workforce are
   //    deactivated (reversible), never deleted. Agents the customer built themselves are left untouched.
-  for (const a of await replaceableAgents(workspaceId, new Set(slugOf.values()))) {
-    await setLifecycle(workspaceId, userId, a.slug, "deactivate", { ip });
-    if (!report.deactivated.some((d) => d.slug === a.slug)) report.deactivated.push({ slug: a.slug, name: a.name });
+  for (const r of await replaceableAgents(workspaceId, new Set(slugOf.values()))) {
+    await setLifecycle(workspaceId, userId, r.slug, "deactivate", { ip });
+    if (!report.deactivated.some((d) => d.slug === r.slug)) report.deactivated.push({ slug: r.slug, name: r.name });
   }
   await save();
 
@@ -338,7 +424,7 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
   const current = await getWorkspaceSettings(workspaceId);
   const nextSettings = { ...current, autoApproveLevel3: bp.settings.autoApproveLevel3, autoApproveAgentMemories: bp.settings.autoApproveAgentMemories };
   await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [workspaceId, nextSettings]);
-  await audit({ workspaceId, userId, actorType: "user", action: "settings.updated", targetType: "workspace", targetId: workspaceId, metadata: { source: "blueprint", autoApproveLevel3: nextSettings.autoApproveLevel3, autoApproveAgentMemories: false } });
+  await audit({ workspaceId, userId, actorType: "user", action: "settings.updated", targetType: "workspace", targetId: workspaceId, metadata: { source: "blueprint", autoApproveLevel3: nextSettings.autoApproveLevel3, autoApproveAgentMemories: nextSettings.autoApproveAgentMemories } });
   report.settings = bp.settings;
 
   // 6. Integrations are prepared, never activated.

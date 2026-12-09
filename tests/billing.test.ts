@@ -8,7 +8,7 @@ import { query, queryOne } from "@/lib/db";
 import { costBudgetPerCredit, getBillingSettings, updateBillingSettings } from "@/lib/billing/settings";
 import { createPackage, createPlan, economics, updatePlan } from "@/lib/billing/catalog";
 import {
-  balancesOf, consumeCredits, deductCredits, ensureBillingAccount, expireDueLots, grantCredits, listLedger, verifyLedger, type CustomerRef,
+  balancesOf, chargeForUsage, consumeCredits, deductCredits, ensureBillingAccount, expireDueLots, grantCredits, listLedger, verifyLedger, type CustomerRef,
 } from "@/lib/billing/wallets";
 import { cancelSubscription, changePlan, liveSubscription, processRenewals, resumeSubscription, setPaymentState, subscribe } from "@/lib/billing/subscriptions";
 import { billingOverview } from "@/lib/billing/overview";
@@ -178,6 +178,49 @@ describe("Wallets and ledger", () => {
     expect((await verifyLedger(accountId)).ok).toBe(true);
     await expireDueLots(); // idempotent
     expect((await listLedger(accountId)).filter((e) => e.entryType === "expire")).toHaveLength(1);
+  });
+});
+
+describe("chargeForUsage (shared post-call charge used by embed/webSearch/consolidate/meeting turns)", () => {
+  let cust: CustomerRef;
+  beforeEach(async () => { cust = await customer(); });
+
+  it("rounds the exact SAR price to credits once and debits the wallet", async () => {
+    await grantCredits({ customer: cust, walletType: "purchased", amount: 1000, ...ACTOR });
+    const accountId = await ensureBillingAccount(cust);
+    const settings = await getBillingSettings();
+    const priceSar = settings.creditValueSar * 7.4; // not a whole number of credits
+    await chargeForUsage({
+      customer: cust, priceSar, refType: "embedding", refId: "doc-1", idempotencyKey: `embedding:${randomUUID()}`,
+      usage: { workspaceId: cust.id },
+    });
+    const b = await balancesOf(accountId);
+    expect(1000 - b.total).toBe(Math.ceil(priceSar / settings.creditValueSar - 1e-9)); // creditsFor's own rounding
+  });
+
+  it("is idempotent per idempotencyKey: a repeat with the same key charges nothing more", async () => {
+    await grantCredits({ customer: cust, walletType: "purchased", amount: 1000, ...ACTOR });
+    const accountId = await ensureBillingAccount(cust);
+    const key = `web_search:${randomUUID()}`;
+    await chargeForUsage({ customer: cust, priceSar: 5, refType: "web_search", refId: "req-1", idempotencyKey: key, usage: { workspaceId: cust.id } });
+    const after1 = (await balancesOf(accountId)).total;
+    await chargeForUsage({ customer: cust, priceSar: 5, refType: "web_search", refId: "req-1", idempotencyKey: key, usage: { workspaceId: cust.id } });
+    expect((await balancesOf(accountId)).total).toBe(after1); // same key: unchanged on the retry
+  });
+
+  it("does nothing for a free or unpriced call (priceSar 0) — never charges, never throws", async () => {
+    await grantCredits({ customer: cust, walletType: "purchased", amount: 1000, ...ACTOR });
+    const accountId = await ensureBillingAccount(cust);
+    await chargeForUsage({ customer: cust, priceSar: 0, refType: "web_search", refId: "req-free", idempotencyKey: randomUUID(), usage: { workspaceId: cust.id } });
+    expect((await balancesOf(accountId)).total).toBe(1000);
+  });
+
+  it("clamps to the available balance and audits the shortfall, rather than throwing, on a zero-balance workspace", async () => {
+    const accountId = await ensureBillingAccount(cust); // never funded
+    await chargeForUsage({ customer: cust, priceSar: 50, refType: "task_consolidation", refId: "task-1", idempotencyKey: randomUUID(), usage: { workspaceId: cust.id } });
+    expect((await balancesOf(accountId)).total).toBe(0); // never negative; no throw reached the caller
+    const audited = await query("SELECT 1 FROM platform_audit_log WHERE action='billing.charge.shortfall' AND customer_ref=$1", [cust.id]);
+    expect(audited.length).toBeGreaterThan(0);
   });
 });
 

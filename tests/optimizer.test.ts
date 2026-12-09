@@ -10,7 +10,7 @@ import { syncToolRegistry } from "@/lib/tools/registry";
 import { handleChatMessage } from "@/lib/orchestrator/chat";
 import { runTask } from "@/lib/orchestrator/engine";
 import { decideTier, recordOutcome, unitHash, wilsonLower, TIERS, type TierStats } from "@/lib/optimizer/policy";
-import { compactHistory, historyTokens } from "@/lib/optimizer/compaction";
+import { compactHistory, historyTokens, stripThinkingFrom } from "@/lib/optimizer/compaction";
 import { optimizerReport } from "@/lib/optimizer/report";
 import { submitFeedback } from "@/lib/learning";
 import type { ChatMessage } from "@/lib/ai/llm";
@@ -91,6 +91,58 @@ describe("Context compaction", () => {
   it("leaves small histories alone", () => {
     const msgs: ChatMessage[] = [{ role: "user", content: "short" }];
     expect(compactHistory(msgs)).toBe(0);
+  });
+
+  it("strips thinking blocks that come after a tool_result it truncates, since their signature no longer verifies", () => {
+    const big = "x".repeat(40_000);
+    const msgs: ChatMessage[] = [
+      { role: "user", content: "assignment" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "fetch_url", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: big }] }, // index 2: will be truncated
+      // This thinking block was signed over the full (untruncated) history above; once index 2 is cut, its signature
+      // no longer matches what will actually be resent, so it must be dropped rather than resent unchanged.
+      { role: "assistant", content: [{ type: "thinking", thinking: "reasoning about t1", signature: "sig-stale" }, { type: "tool_use", id: "t2", name: "fetch_url", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: big }] },
+      { role: "assistant", content: [{ type: "thinking", thinking: "reasoning about t2", signature: "sig-recent" }, { type: "tool_use", id: "t3", name: "fetch_url", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: big }] },
+    ];
+    const removed = compactHistory(msgs);
+    expect(removed).toBeGreaterThan(0);
+    // Only t1's result (index 2) was old enough to truncate; t2's and t3's results are within the protected recent
+    // window and stay full. But every thinking block from index 3 onward was signed over the full history including
+    // the now-truncated index 2, so truncating it invalidates all of them, not just the one immediately after it.
+    const blocksOf = (i: number) => msgs[i].content as Array<{ type: string }>;
+    expect(blocksOf(3).some((b) => b.type === "thinking")).toBe(false); // stale signature dropped
+    expect(blocksOf(3).some((b) => b.type === "tool_use")).toBe(true); // tool_use kept
+    expect(blocksOf(5).some((b) => b.type === "thinking")).toBe(false); // also stripped: it too was signed over index 2
+    expect(blocksOf(5).some((b) => b.type === "tool_use")).toBe(true);
+    expect((msgs[4].content as Array<{ content: string }>)[0].content).toBe(big); // protected tool_result: untouched
+    expect((msgs[6].content as Array<{ content: string }>)[0].content).toBe(big);
+    expect(compactHistory(msgs)).toBe(0); // idempotent: nothing left that a second pass would change
+  });
+
+  it("leaves thinking blocks alone when the history is under the threshold and nothing is truncated", () => {
+    const msgs: ChatMessage[] = [
+      { role: "user", content: "assignment" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "fetch_url", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "small result" }] },
+      { role: "assistant", content: [{ type: "thinking", thinking: "reasoning about t1", signature: "sig-valid" }, { type: "tool_use", id: "t2", name: "fetch_url", input: {} }] },
+    ];
+    expect(compactHistory(msgs)).toBe(0); // under threshold: nothing truncated, so nothing needs stripping either
+    expect((msgs[3].content as Array<{ type: string }>).some((b) => b.type === "thinking")).toBe(true);
+  });
+
+  it("stripThinkingFrom removes only thinking/redacted_thinking blocks, only after the given index", () => {
+    const msgs: ChatMessage[] = [
+      { role: "assistant", content: [{ type: "thinking", thinking: "a", signature: "s1" }, { type: "text", text: "hi", citations: null }] },
+      { role: "user", content: "ok" },
+      { role: "assistant", content: [{ type: "redacted_thinking", data: "opaque" }, { type: "tool_use", id: "t1", name: "x", input: {} }] },
+    ];
+    stripThinkingFrom(msgs, 0);
+    expect((msgs[0].content as Array<{ type: string }>).some((b) => b.type === "thinking")).toBe(true); // at/before afterIndex: untouched
+    const kept = msgs[2].content as Array<{ type: string }>;
+    expect(kept.some((b) => b.type === "redacted_thinking")).toBe(false);
+    expect(kept.some((b) => b.type === "tool_use")).toBe(true);
   });
 });
 

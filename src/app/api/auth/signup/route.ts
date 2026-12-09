@@ -2,6 +2,7 @@ import { z } from "zod";
 import { publicRoute, readJson } from "@/lib/api";
 import { queryOne } from "@/lib/db";
 import { createAccount } from "@/lib/auth/accounts";
+import { grantSignupTrial } from "@/lib/billing/wallets";
 import { audit } from "@/lib/audit";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { hashPassword, passwordPolicyError } from "@/lib/auth/password";
@@ -43,6 +44,15 @@ export const POST = publicRoute(async ({ req, ip }) => {
   const s = await createSession(userId, { ip, userAgent: req.headers.get("user-agent") });
   await setSessionCookie(s.token, s.expires);
   await audit({ workspaceId, userId, actorType: "user", action: "auth.signup", ip });
+  // A brand-new workspace (never one joined via invite — that workspace already has its own billing state) gets a
+  // one-time free trial. The account exists now; a billing hiccup here must not undo it.
+  if (!body.inviteToken) {
+    try {
+      await grantSignupTrial(workspaceId);
+    } catch (e) {
+      console.error("[signup] trial credit grant failed:", e instanceof Error ? e.message : e);
+    }
+  }
   // The account exists now; preparing the proposal must not undo it. If it fails, onboarding shows the form again.
   let proposalReady = false;
   if (body.onboarding && !body.inviteToken) {

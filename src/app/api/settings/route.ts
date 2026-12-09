@@ -58,26 +58,9 @@ export const PATCH = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
   if (rest.emergencyStop === false && current.emergencyStop && (await deletionStatus(workspaceId))) {
     throw new AppError(409, "deletion_scheduled", "This workspace is scheduled for deletion. Cancel the deletion to resume work.");
   }
-  let ai = current.ai;
-  if (rest.ai) {
-    const a = rest.ai;
-    const models = { ...current.ai.models };
-    for (const p of PROVIDERS) {
-      if (!a.models?.[p]) continue;
-      // Empty string clears a per-tier override (back to the platform default).
-      const merged = { ...(models[p] ?? {}), ...a.models[p] } as Record<string, string | undefined>;
-      for (const k of Object.keys(merged)) if (!merged[k]) delete merged[k];
-      models[p] = merged;
-    }
-    ai = { ...current.ai, ...a, classificationCeiling: { ...current.ai.classificationCeiling, ...(a.classificationCeiling ?? {}) }, models };
-    if (ai.preferredProvider && !ai.approvedProviders.includes(ai.preferredProvider)) ai = { ...ai, preferredProvider: null };
-  }
-  const next = WorkspaceSettingsSchema.parse({ ...current, ...rest, ai, models: { ...current.models, ...(rest.models ?? {}) } });
+  // `ai` can never be in `rest`: the guard above already rejected any request body that carries that key.
+  const next = WorkspaceSettingsSchema.parse({ ...current, ...rest, ai: current.ai, models: { ...current.models, ...(rest.models ?? {}) } });
   await query("UPDATE workspaces SET settings=$2, name=COALESCE($3,name), updated_at=now() WHERE id=$1", [workspaceId, next, workspaceName ?? null]);
   await audit({ workspaceId, userId: user.id, actorType: "user", action: "settings.updated", metadata: { changed: Object.keys(patch) }, ip });
-  if (rest.ai) {
-    // Which providers may receive customer data is a security decision: record the before/after policy.
-    await audit({ workspaceId, userId: user.id, actorType: "user", action: "ai_policy.updated", metadata: { before: current.ai, after: next.ai }, ip });
-  }
   return { settings: next };
 }, { minRole: "admin" });

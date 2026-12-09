@@ -126,6 +126,8 @@ export interface GenerationReport {
   agents: Array<{ key: string; slug: string; action: "created" | "reconfigured"; name: string }>;
   deactivated: Array<{ slug: string; name: string }>;
   integrationsToConnect: Array<{ key: string; name: Bi }>;
+  /** Starter workflows created as drafts from the blueprint's proposed bp.workflows (never auto-published). */
+  workflowsCreated: Array<{ key: string; id: string; name: string }>;
   settings: { autoApproveLevel3: boolean; autoApproveAgentMemories: boolean };
   validation: Array<{ slug: string; warnings: string[] }>;
   error?: string;

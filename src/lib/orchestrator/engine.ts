@@ -5,6 +5,8 @@ import type { PoolClient } from "pg";
 import { audit } from "../audit";
 import { AppError } from "../errors";
 import { chat, chatJson } from "../ai/llm";
+import { billingScopeOf } from "../billing/customer";
+import { chargeForUsage } from "../billing/wallets";
 import { getAgent } from "../agents/store";
 import { endRuntimeSession, startRuntimeSession } from "../agents/runtime";
 import { runAgentStep, StepLeaseLostError, type Checkpoint, type StepResult } from "../agents/runner";
@@ -500,6 +502,12 @@ async function consolidate(task: TaskRow, steps: StepRow[], owner: string, lease
     });
     result = redactSecrets((res.content ?? "").trim());
     if (!result) throw new AppError(502, "invalid_model_output", "Consolidation returned an empty result");
+    // Consolidation's pre-flight credit check already happened inside chat()->callModel(); charge once for this
+    // call now that its exact SAR price is known (never per individual AI call — see creditsFor's rounding contract).
+    await chargeForUsage({
+      customer: (await billingScopeOf(task.workspace_id)).customer, priceSar: res.usage.priceSar, refType: "task_consolidation", refId: task.id,
+      idempotencyKey: `task_consolidation:${task.id}`, usage: { workspaceId: task.workspace_id, agentSlug: "orchestrator", taskId: task.id },
+    });
   }
   const agents = [...new Set(done.map((s) => s.agent_slug))];
   const skipped = steps.filter((s) => s.status === "skipped").length;
