@@ -5,8 +5,10 @@
  * disallows. Customers' saved settings are not rewritten, so re-enabling a provider restores their previous choices.
  * Read through a short in-process cache (15 s); a change made on another server instance applies within that time.
  */
+import { z } from "zod";
 import { query, queryOne, transaction } from "../db";
-import { badRequest, conflict } from "../errors";
+import { badRequest, conflict, notFound } from "../errors";
+import { parseSettings, WorkspaceSettingsSchema, type WorkspaceSettings } from "../settings";
 import { platformAudit } from "./audit";
 
 export const AI_PROVIDERS = ["anthropic", "openai", "google"] as const;
@@ -87,5 +89,57 @@ export async function setToolEnabled(a: { name: string; enabled: boolean; actorU
         targetType: "tool", targetId: a.name, reason: a.reason, ip: a.ip }, c);
     }
     return true;
+  });
+}
+
+// ───────────────────────── Per-workspace AI policy (admin panel) ─────────────────────────
+// A workspace's own AI policy — which providers it approves, how it routes between them, and (routing="split") the
+// weights of a genuine multi-provider traffic split — is "managed by the platform administrator" (see
+// /api/settings's PATCH): the workspace route refuses to touch it, and until now nothing wrote it either, so in
+// practice every workspace was stuck on its schema default (Anthropic only). These are the admin-panel read/write
+// side of that policy, reusing WorkspaceSettingsSchema's own `ai` validation so it can never drift from what the
+// router actually enforces.
+
+const level = z.enum(["public", "internal", "confidential", "restricted"]);
+const provider = z.enum(AI_PROVIDERS);
+export const AiPolicyPatch = z.object({
+  approvedProviders: z.array(provider).min(1).max(3),
+  classificationCeiling: z.object({ anthropic: level, openai: level, google: level }).partial(),
+  routing: z.enum(["quality", "balanced", "cost", "split"]),
+  fallback: z.enum(["same_provider", "approved_providers"]),
+  preferredProvider: provider.nullable(),
+  trafficSplit: z.object({ anthropic: z.number().min(0).max(1000), openai: z.number().min(0).max(1000), google: z.number().min(0).max(1000) }).partial(),
+}).partial().strict();
+export type AiPolicyPatchInput = z.infer<typeof AiPolicyPatch>;
+
+async function loadWorkspaceSettings(workspaceId: string, c?: Parameters<typeof queryOne>[2]) {
+  const row = await queryOne<{ settings: unknown }>("SELECT settings FROM workspaces WHERE id=$1", [workspaceId], c);
+  if (!row) throw notFound("Workspace not found");
+  return parseSettings(row.settings);
+}
+
+/** The workspace's current AI policy (never the platform-wide narrowing policy above — see getPlatformAiPolicy). */
+export async function getWorkspaceAiPolicy(workspaceId: string): Promise<WorkspaceSettings["ai"]> {
+  return (await loadWorkspaceSettings(workspaceId)).ai;
+}
+
+/**
+ * Merges `patch` onto a workspace's AI policy and saves it. Every field is optional and merges onto the current
+ * value (an omitted field, including inside classificationCeiling/models, is left exactly as it was) — the same
+ * "never reset what wasn't sent" contract /api/settings's PATCH uses for the rest of a workspace's settings.
+ */
+export async function updateWorkspaceAiPolicy(a: { workspaceId: string; patch: AiPolicyPatchInput; actorLabel: string; reason: string; ip?: string | null }): Promise<WorkspaceSettings["ai"]> {
+  if (a.reason.trim().length < 3) throw badRequest("A reason is required.");
+  return transaction(async (c) => {
+    const current = await loadWorkspaceSettings(a.workspaceId, c);
+    const next = WorkspaceSettingsSchema.shape.ai.parse({
+      ...current.ai, ...a.patch,
+      classificationCeiling: { ...current.ai.classificationCeiling, ...(a.patch.classificationCeiling ?? {}) },
+      trafficSplit: a.patch.trafficSplit ?? current.ai.trafficSplit,
+    });
+    await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [a.workspaceId, { ...current, ai: next }], c);
+    await platformAudit({ actorLabel: a.actorLabel, action: "platform.workspace.ai_policy.changed", targetType: "workspace", targetId: a.workspaceId,
+      customerRef: a.workspaceId, reason: a.reason, ip: a.ip ?? null, metadata: { from: current.ai, to: next } }, c);
+    return next;
   });
 }

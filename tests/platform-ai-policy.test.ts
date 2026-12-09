@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { query, queryOne } from "@/lib/db";
-import { isModelBlocked, getPlatformAiPolicy, resetPlatformAiPolicyCache, setToolEnabled, updatePlatformAiPolicy } from "@/lib/platform/ai-policy";
+import { isModelBlocked, getPlatformAiPolicy, getWorkspaceAiPolicy, resetPlatformAiPolicyCache, setToolEnabled, updatePlatformAiPolicy, updateWorkspaceAiPolicy } from "@/lib/platform/ai-policy";
 import { registry, route } from "@/lib/ai/router";
 import { parseSettings, getWorkspaceSettings } from "@/lib/settings";
 import { cacheGet, cacheKey, cachePut, policyFingerprint } from "@/lib/optimizer/cache";
@@ -187,5 +187,63 @@ describe("Robustness", () => {
     expect((await getPlatformAiPolicy()).disabledProviders).toEqual([]);
     await updatePlatformAiPolicy({ disabledProviders: ["google"], blockedModels: [], actorUserId: o.userId, reason: "test" });
     expect((await getPlatformAiPolicy()).disabledProviders).toEqual(["google"]);
+  });
+});
+
+describe("Per-workspace AI policy (admin)", () => {
+  it("defaults to Anthropic only, since nothing had ever written this workspace's ai field before", async () => {
+    const u = await makeUser();
+    expect(await getWorkspaceAiPolicy(u.workspaceId)).toMatchObject({ approvedProviders: ["anthropic"], routing: "balanced", trafficSplit: {} });
+  });
+
+  it("merges a patch onto the current policy, leaving every field not sent exactly as it was", async () => {
+    const u = await makeUser();
+    await updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { approvedProviders: ["anthropic", "openai"], preferredProvider: "openai" }, actorLabel: "admin-panel", reason: "enable openai" });
+    const after1 = await getWorkspaceAiPolicy(u.workspaceId);
+    expect(after1).toMatchObject({ approvedProviders: ["anthropic", "openai"], preferredProvider: "openai", routing: "balanced" });
+
+    // A second, unrelated patch must not revert approvedProviders/preferredProvider set above.
+    await updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "split", trafficSplit: { anthropic: 70, openai: 30 } }, actorLabel: "admin-panel", reason: "start a 70/30 split" });
+    const after2 = await getWorkspaceAiPolicy(u.workspaceId);
+    expect(after2).toMatchObject({ approvedProviders: ["anthropic", "openai"], preferredProvider: "openai", routing: "split", trafficSplit: { anthropic: 70, openai: 30 } });
+  });
+
+  it("merges classificationCeiling per key instead of replacing the whole object", async () => {
+    const u = await makeUser();
+    await updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { classificationCeiling: { openai: "public" } }, actorLabel: "admin-panel", reason: "tighten openai" });
+    const after = await getWorkspaceAiPolicy(u.workspaceId);
+    expect(after.classificationCeiling).toMatchObject({ openai: "public", anthropic: "confidential", google: "internal" }); // untouched keys kept
+  });
+
+  it("rejects an invalid patch (bad weight, bad enum, unknown key) and changes nothing", async () => {
+    const u = await makeUser();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { trafficSplit: { anthropic: -5 } }, actorLabel: "admin-panel", reason: "test" })).rejects.toThrow();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "fastest" as never }, actorLabel: "admin-panel", reason: "test" })).rejects.toThrow();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: {}, actorLabel: "admin-panel", reason: "noop" })).resolves.toBeTruthy(); // empty patch is a no-op, not invalid
+    expect(await getWorkspaceAiPolicy(u.workspaceId)).toMatchObject({ approvedProviders: ["anthropic"], trafficSplit: {} });
+  });
+
+  it("requires a reason, and audits the change with before/after and who made it", async () => {
+    const u = await makeUser();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "cost" }, actorLabel: "admin-panel", reason: "okay" })).resolves.toBeTruthy();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "quality" }, actorLabel: "admin-panel", reason: "nope" })).resolves.toBeTruthy();
+    await expect(updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "cost" }, actorLabel: "admin-panel", reason: "" })).rejects.toMatchObject({ status: 400 });
+    const e = await queryOne<{ reason: string; target_id: string; metadata: { from: { routing: string }; to: { routing: string } } }>(
+      "SELECT reason, target_id, metadata FROM platform_audit_log WHERE action='platform.workspace.ai_policy.changed' AND target_id=$1 ORDER BY occurred_at DESC LIMIT 1", [u.workspaceId]);
+    expect(e).toMatchObject({ reason: "nope", target_id: u.workspaceId, metadata: { from: { routing: "cost" }, to: { routing: "quality" } } });
+  });
+
+  it("refuses an unknown workspace", async () => {
+    await expect(getWorkspaceAiPolicy("00000000-0000-0000-0000-000000000000")).rejects.toMatchObject({ status: 404 });
+    await expect(updateWorkspaceAiPolicy({ workspaceId: "00000000-0000-0000-0000-000000000000", patch: { routing: "cost" }, actorLabel: "admin-panel", reason: "test" })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("what the admin sets here is exactly what the router enforces — wired end to end, not just stored", async () => {
+    const u = await makeUser();
+    await updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { approvedProviders: ["anthropic", "openai"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 100 } }, actorLabel: "admin-panel", reason: "move all traffic to openai" });
+    const settings = parseSettings({ ai: await getWorkspaceAiPolicy(u.workspaceId) });
+    const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand: () => 0.5 });
+    expect(d.candidates[0].provider).toBe("openai");
+    expect(d.candidates[0].reason).toContain("traffic split (100% weight this call)");
   });
 });

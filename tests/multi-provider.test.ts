@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson } from "@/lib/ai/llm";
-import { route, resetRouterSignals } from "@/lib/ai/router";
+import { route, resetRouterSignals, weightedPick } from "@/lib/ai/router";
 import { isStrictCompatible, toOpenAIMessages } from "@/lib/ai/providers/openai";
 import { toGeminiSchema } from "@/lib/ai/providers/google";
 import { query, queryOne } from "@/lib/db";
@@ -418,5 +418,84 @@ describe("Model evaluation harness", () => {
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     await expect(evalTargets(u.workspaceId, "standard", [{ provider: "google", model: "gemini-2.5-flash" }])).rejects.toMatchObject({ code: "provider_not_allowed" });
     expect(await evalTargets(u.workspaceId, "standard")).toEqual([{ provider: "openai", model: "gpt-5-mini" }]);
+  });
+});
+
+describe("weightedPick (pure)", () => {
+  it("splits in exact proportion to weight: evenly spaced draws land each entry its share of the time", () => {
+    const weights: Array<["a" | "b" | "c", number]> = [["a", 80], ["b", 15], ["c", 5]];
+    const counts = { a: 0, b: 0, c: 0 };
+    const N = 1000;
+    for (let i = 0; i < N; i++) counts[weightedPick(weights, () => i / N)!]++;
+    expect(counts).toEqual({ a: 800, b: 150, c: 50 });
+  });
+
+  it("never returns an entry with weight 0, and returns null when every weight is 0", () => {
+    expect(weightedPick([["a", 0], ["b", 0]], () => 0.5)).toBeNull();
+    for (let i = 0; i < 50; i++) expect(weightedPick([["a", 0], ["b", 10]], () => i / 50)).toBe("b");
+  });
+
+  it("ignores a negative weight instead of letting it cancel another entry's share", () => {
+    expect(weightedPick([["a", -50], ["b", 10]], () => 0)).toBe("b");
+  });
+});
+
+describe("Traffic split routing (Blueprint §8.4 extension)", () => {
+  it("genuinely splits calls across approved providers by configured weight, not just a deterministic winner", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 80, google: 20 } } });
+    const N = 100;
+    const picks = { openai: 0, google: 0 };
+    for (let i = 0; i < N; i++) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand: () => i / N });
+      picks[d.candidates[0].provider as "openai" | "google"]++;
+    }
+    expect(picks).toEqual({ openai: 80, google: 20 });
+  });
+
+  it("records the split draw in the candidate's reason, including its share of this call", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 1, google: 3 } } });
+    const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand: () => 0.9 }); // 0.9*4=3.6 -> past openai's 1, into google's share
+    expect(d.candidates[0].provider).toBe("google");
+    expect(d.candidates[0].reason).toContain("traffic split (75% weight this call)");
+  });
+
+  it("a preferred provider overrides the split draw entirely, deterministically", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", preferredProvider: "google", trafficSplit: { openai: 99, google: 1 } } });
+    for (const rand of [() => 0, () => 0.5, () => 0.99]) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand });
+      expect(d.candidates[0].provider).toBe("google");
+    }
+  });
+
+  it("never rolls a provider the request's data classification excludes, however much weight it has", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: {
+      approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers",
+      classificationCeiling: { anthropic: "confidential", openai: "internal", google: "confidential" },
+      trafficSplit: { openai: 1, google: 99 }, // overwhelmingly weighted to the provider this call cannot use
+    } });
+    for (const rand of [() => 0, () => 0.5, () => 0.99]) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", classification: "confidential", rand });
+      expect(d.candidates.every((c) => c.provider === "google")).toBe(true); // openai excluded by ceiling, not by the roll
+    }
+  });
+
+  it("falls back to balanced ordering when routing is split but no weight has been configured yet", async () => {
+    const u = await makeUser();
+    const split = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers" } }); // trafficSplit defaults to {}
+    const balanced = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced", fallback: "approved_providers" } });
+    const a = await route({ workspaceId: u.workspaceId, settings: split, tier: "fast", rand: () => 0.5 });
+    const b = await route({ workspaceId: u.workspaceId, settings: balanced, tier: "fast" });
+    expect(a.candidates.map((c) => c.provider)).toEqual(b.candidates.map((c) => c.provider));
+  });
+
+  it("an agent pinned to one provider is unaffected by split weights (there is nothing to split among)", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", trafficSplit: { openai: 1, google: 99 } } });
+    const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", agentProvider: "openai", rand: () => 0.999 });
+    expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
   });
 });
