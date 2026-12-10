@@ -1,663 +1,441 @@
-# Credit reservation & settlement — design for review (V2)
+# Credit reservation & settlement — design for review (V3)
 
-**Status:** Proposed. V2 — supersedes the V1 draft that previously occupied this file (reviewed at PR#42
-commit `e552d7877f4de6a855dad7c885b792d08034a20d`). Still **not implemented**: no code in this repository
-implements any part of this document. Submitted per the "NEXUS AI — CREDIT RESERVATION DESIGN V2" directive,
-which accepted V1's reserve-before-execution *shape* in principle but found it underspecified against seven
-named findings (CR-01–CR-07) before implementation can be authorized.
+**Status:** Proposed. V3 — supersedes the V2 draft previously in this file (reviewed at commit `b6929ca`).
+Still **not implemented**: no code in this repository implements any part of this document, no migration has
+run, nothing has merged. Submitted per the "NEXUS AI — CREDIT RESERVATION FINAL IMPLEMENTATION CONDITIONS"
+directive, which conditionally accepted V2's architecture and asked for five mandatory corrections (CR-01V3
+style, numbered 1–5 below) plus a phased implementation sequence — explicitly gated ("subject to explicit
+owner authorization") and explicitly not yet authorized to push, migrate or deploy. This round's actual work
+is: the five corrections, and phase 1 of the sequence (read-only preflight), both below. Phases 2–8 are
+described but not started.
 
-**Freeze acknowledged.** PR #41 (`4f4e1b870b372db3d99dc27fe8c8e4ceaa64fd5c`) and PR #42
-(`e552d7877f4de6a855dad7c885b792d08034a20d`) are frozen at those revisions. This document changes no code on
-either branch; it only revises the design of the not-yet-built reservation layer that would sit in front of
-the unchanged `chargeAttempt`/ledger primitives both PRs already use. See §15 for the current regression
-evidence, which is unchanged from the last integration report because no code moved this round.
+**Retained, unchanged from V2, per the directive's own list** — none of this is touched by the corrections
+below: PostgreSQL-only (no Redis, no new microservice, no new paid infrastructure); lot-level earmarking
+(`credit_lots.reserved`) over a derived account-level number; one transaction boundary per operation with the
+`billing_accounts → credit_reservations → credit_lots` lock order; the existing append-only, hash-chained
+credit ledger, untouched in shape; rate-card/FX/settings versions frozen at authorization and reused at
+settlement; the task-budget check living inside the reservation's own locked transaction; the existing 65%
+target margin, SAR 0.01 credit value, and `creditsFor` rounding rules; the 300-credit/7-day trial, unchanged
+in size or mechanism; Vercel/Neon as the only infrastructure.
 
-## 0. What V1 got right, and what each finding changed
+## 0. Phase 1 — read-only preflight (done this round)
 
-V1's core idea — authorize a worst-case hold before a billable call runs, settle to actual cost after, with a
-backstop sweep for crashes — is kept. Seven things under it were not specified precisely enough to build on:
+**Migration numbering.** Checked every remote branch's `db/migrations/` tree
+(`git ls-tree -r origin/<branch> --name-only`, all ~60 branches, no exceptions) for any file numbered 047 or
+higher: **none exists anywhere in the repository right now.** `main`, both PR branches, and every
+`personalization/*` (COP) branch top out at `046_voyage_embedding_pricing.sql`; the COP branches are
+themselves still behind `main` (stopped at `044_shadow_pricing.sql`, missing `045`/`046`), which is a
+pre-existing staleness this document did not create and cannot fix by itself — it means COP's own next
+migration, whenever written, is also likely to claim a low-50s number from its own stale base, independent of
+this work. **047 is free today**, but because several lines of development (COP included) can each mint a
+"next" migration number from their own branch tip without a shared reservation mechanism, this is a
+point-in-time result, not a guarantee: re-run this same check (`git ls-tree` across remotes) immediately
+before actually writing migration 047, not only once at design time, and expect to renumber if something else
+has landed 047+ by then.
 
-| V1 said | Finding | V2 answer |
-|---|---|---|
-| `settleReservation()` calls `chargeAttempt()`, which opens its *own* `transaction(...)` | CR-01 | One transaction boundary. `chargeAttempt`'s debit logic is split into an inlinable core; settlement runs it inside its *own* already-open transaction, never as a nested `transaction()` call. |
-| "account-level... `available = spendable − held`" (a derived number, not a real hold) | CR-02 | Lot-level earmarking: a new `reserved` column on `credit_lots`, physically fenced off from expiry, admin deduction and subscription write-off — not just subtracted in one gate function. |
-| idempotency keys reused from existing per-attempt/content-hash keys, but only to make the *charge* idempotent | CR-03 | The same durable, pre-dispatch keys now also gate *dispatch itself* (cache + in-flight join), closing the embedding double-dispatch gap named by the review. |
-| statuses: `active` / `settled` / `released` / `expired` | CR-04 | Adds `dispatched` and `uncertain`. A reservation whose checkpoint is missing or unreadable is never auto-released — it is flagged, not resolved, until something affirmatively proves no cost was incurred. |
-| estimate = `creditsFor(priceForTokens(model, promptTokens, maxOutputTokens))` | CR-05 | A per-provider bound table: input/output/reasoning tokens, cache writes, search fees, retry/fallback multiplicity, embedding batch count. Unknown/unpriced work is refused, never silently treated as free. |
-| rate card / FX / settings versions: not addressed | CR-06 | Versions are read once and frozen on the reservation row at authorization time; settlement reuses those frozen versions, never "whatever is current now." |
-| "does not turn `enforceTaskBudget` into a reservation... stays a separate, coarser guard" | CR-07 | The task-budget check moves inside `reserveForAttempt`'s own locked transaction and now counts outstanding reservations for the task, not only already-charged ledger entries. |
+**What this preflight does not cover** (deliberately, per "do not produce another broad architecture
+redesign"): it is not a general audit of COP's own schema plans, and does not propose a cross-branch migration
+coordination process. If the owner wants one, that is a separate, infrastructure-process decision, not a
+billing-design one.
 
-## 1. CR-01 — One transaction boundary, one lock order
+## 1. Mandatory correction 1 — reservation-backed settlement must not go through the ordinary (expiry-filtered) debit path
 
-### 1.1 The nesting bug in V1
+### 1.1 The bug
 
-`transaction()` (`src/lib/db.ts`) always calls `getPool().connect()` for a **new** connection and runs its own
-`BEGIN`/`COMMIT`. It has no notion of "already inside a transaction." V1's `settleReservation()` wrapped its
-own body in `transaction(c => { ...; await chargeAttempt({...}); ...})`, and `chargeAttempt()` itself opens a
-*second*, independent `transaction(c2 => { await lockAccount(c2, ...); ... })`. Two consequences, both real:
+V2's `settleReservation` released a lot's earmark (`reserved -= amount`) and then called the ordinary debit
+logic (`chargeAttemptInTx` → the same lot-selection `debitInTx` uses), which filters candidate lots by
+`remaining − reserved > 0 AND (expires_at IS NULL OR expires_at > now())`. §2.5's own expiry fix means a lot
+backing a live reservation can have `expires_at` already in the past by the time settlement runs (that is the
+*point* of holding it past expiry). The moment settlement releases that lot's earmark, the very next line's
+debit query excludes that exact lot (`expires_at > now()` is false) — the money is sitting right there in
+`remaining`, but the ordinary debit path's eligibility filter, correctly built to stop *new* spending from an
+expired lot, also stops *this* settlement from reaching it. The practical failure: settlement either picks a
+different, unrelated lot (wrong lot attribution, violates "lot ownership") or finds nothing and records a
+shortfall for money that was never actually unavailable — reproducing the original incident's symptom through
+a different mechanism.
 
-* **Not atomic.** The outer transaction's `UPDATE credit_reservations SET status='settled'...` and the inner
-  transaction's ledger debit are two separate commits. A crash between them leaves a reservation `active`
-  with a ledger entry that already exists — recoverable only by the backstop sweep noticing the mismatch,
-  which V1 never specified it would check for.
-* **Lock-order risk.** Any future call site that locks the account *before* calling `settleReservation` (a
-  very natural thing to want, e.g. "settle several attempts for one account in one request") would deadlock
-  itself: connection A holds the `billing_accounts` row lock; connection B (opened by the nested
-  `chargeAttempt`) tries to acquire the same row lock and blocks forever on a lock its own caller already
-  holds, on a different connection, from the same logical operation.
+### 1.2 Fix: settle directly against the earmarked lots, by id, bypassing eligibility filters entirely
 
-### 1.2 Fix: split `chargeAttempt` into a lock-holding core and a lock-taking wrapper
-
-```ts
-// wallets.ts — unchanged public signature, now a thin wrapper:
-export async function chargeAttempt(p: ChargeAttemptInput): Promise<{ charged: number; shortfall: number }> {
-  return transaction(async (c) => { await lockAccount(c, p.accountId); return chargeAttemptInTx(c, p); });
-}
-
-// New: the actual debit logic, usable by a caller that already holds the account lock in `c`.
-export async function chargeAttemptInTx(c: Queryable, p: ChargeAttemptInput): Promise<{ charged: number; shortfall: number }> {
-  // exactly today's chargeAttempt body (idempotency check, clamp-and-debit, shortfall audit) — unchanged logic,
-  // just no longer wrapped in its own transaction() or its own lockAccount() call.
-}
-```
-
-`reserveForAttempt` and `settleReservation` both become **one** `transaction(...)` each: lock the account once,
-do everything (reservation-row read/write, lot earmarking, and — for settlement — the inlined
-`chargeAttemptInTx` debit) inside that one open connection, commit once. `chargeAttempt()` itself keeps its
-current external callers (`chargeForUsage`, any code outside the reservation path) working unchanged.
-
-### 1.3 One global lock order
-
-Every function that touches more than one of `billing_accounts` / `credit_reservations` / `credit_lots` must
-acquire them in this order, with no exception, including every function this document adds:
-
-```
-billing_accounts  (lockAccount, FOR UPDATE)
-  → credit_reservations  (+ its credit_reservation_lots rows, §2.2)
-    → credit_lots  (FOR UPDATE, as debitInTx already does)
-```
-
-This is not a new rule — every existing wallet function already locks `billing_accounts` first
-(`chargeAttempt`, `consumeCredits`, `grantCredits`, `deductCredits`, `subscribe`, `changePlan`,
-`cancelSubscription`, `setPaymentState`, `processRenewals` all call `lockAccount(c, accountId)` as their first
-statement). The reservation functions simply extend the same, already-established order by one link. Because
-every account-scoped operation takes the *same first lock*, reservation, settlement, expiry, admin deduction
-and subscription write-off against one account can never run concurrently with each other — they are fully
-serialized by Postgres, which is what makes §2's lot-earmarking invariant provable rather than merely likely.
-
-## 2. CR-02 — Lot-level earmarking, not a derived account-level number
-
-### 2.1 The decision
-
-V1 proposed a number computed at reservation time (`spendableTotal − activeReservationsTotal`) and never
-revisited that computation against anything that might shrink `spendableTotal` out from under an *existing*
-hold — an admin deduction, a subscription cancellation's write-off, or the expiry cron, all of which currently
-touch `credit_lots.remaining` directly and know nothing about `credit_reservations`. CR-02 asks this to be a
-real invariant ("every operation... must respect outstanding reservations"), not something that happens to
-hold only because nobody has raced it yet.
-
-**V2 answer: lot-level earmarking.** A reservation does not just subtract from a number — it marks exactly
-which lots, and how much of each, it is holding, via a new `reserved` amount on `credit_lots` itself. Every
-place in the codebase that currently asks "how much of this lot can a *new* consumer take" is updated to read
-`remaining − reserved`, not bare `remaining`. Once that's true everywhere, CR-02's four named operations
-(admin deduction, subscription changes, expiration, concurrent executions) are correct **for free** — none of
-them needs reservation-aware special-case code, because they already go through the one shared lot-selection
-and lot-zeroing logic this change updates.
-
-### 2.2 Schema
-
-```sql
--- Migration 047a: lot-level earmark tracking.
-ALTER TABLE credit_lots ADD COLUMN reserved bigint NOT NULL DEFAULT 0
-  CHECK (reserved >= 0 AND reserved <= remaining);
-
-CREATE TABLE credit_reservations (
-  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  account_id        uuid NOT NULL REFERENCES billing_accounts(id),
-  workspace_id      uuid NOT NULL,                      -- attribution; not a FK (orgs share an account)
-  task_id           uuid,
-  step_id           uuid,
-  attempt_id        text,
-  execution_id      text NOT NULL,                      -- CR-03: the durable pre-dispatch identity (see §3)
-  ref_type          text NOT NULL,                       -- 'agent_step_attempt' | 'web_search' | 'embedding' | ...
-  estimated_credits bigint NOT NULL CHECK (estimated_credits >= 0),
-  settled_credits   bigint,                              -- null until settled
-  status            text NOT NULL DEFAULT 'reserved'
-                      CHECK (status IN ('reserved','dispatched','settled','released','expired','uncertain')),
-  -- CR-06: the exact versions this estimate (and later this settlement) priced against.
-  rate_card_id      uuid, rate_card_version int, fx_version int, billing_settings_version int NOT NULL,
-  idempotency_key   text NOT NULL UNIQUE,
-  created_at        timestamptz NOT NULL DEFAULT now(),
-  dispatched_at     timestamptz,                          -- CR-04: first provider call sent for this execution
-  expires_at        timestamptz NOT NULL,                  -- hard backstop; see §4.3
-  resolved_at       timestamptz
-);
-CREATE INDEX credit_reservations_open_idx ON credit_reservations(account_id) WHERE status IN ('reserved','dispatched','uncertain');
-CREATE INDEX credit_reservations_expiry_idx ON credit_reservations(expires_at) WHERE status IN ('reserved','dispatched');
-CREATE INDEX credit_reservations_task_idx ON credit_reservations(task_id) WHERE status IN ('reserved','dispatched','uncertain');
-
--- Which lots back a reservation's hold, and how much of each (mirrors the per-lot "parts" debitInTx already
--- returns and records in ledger metadata — same granularity, just held instead of spent).
-CREATE TABLE credit_reservation_lots (
-  reservation_id uuid NOT NULL REFERENCES credit_reservations(id),
-  lot_id         uuid NOT NULL REFERENCES credit_lots(id),
-  amount         bigint NOT NULL CHECK (amount > 0),
-  PRIMARY KEY (reservation_id, lot_id)
-);
-```
-
-`SPENDABLE` (`wallets.ts`) changes from `remaining > 0 AND (expires_at IS NULL OR expires_at > now())` to
-`remaining - reserved > 0 AND (expires_at IS NULL OR expires_at > now())` everywhere it gates what a *new*
-consumer may take (`debitInTx`'s lot selection, the new `reserveForAttempt`'s own lot selection). A separate,
-unchanged `remaining > 0` keeps meaning "this lot still has money in it at all" for display/existence checks
-(`listLots`, `balancesOf`'s raw total) — `balancesOf` additionally gains a `held` field
-(`sum(reserved)` across spendable lots) so `total − held` is the true available-to-spend figure shown anywhere
-balance is shown today (billing dashboard, admin panel), matching what V1 wanted to expose but now backed by a
-real column instead of a derived cross-table sum.
-
-### 2.3 Reserve (lot selection mirrors `debitInTx`, but earmarks instead of debits)
+A reservation's settlement never asks "which lots are eligible right now" — it already knows exactly which
+lots it earmarked (`credit_reservation_lots`, written at reservation time) and consumes from exactly those, in
+the order they were earmarked (which was consumption order at that time), regardless of what has happened to
+those lots' `expires_at` since:
 
 ```ts
-async function reserveForAttempt(p: ReserveInput): Promise<ReserveResult> {
-  return transaction(async (c) => {
-    await lockAccount(c, p.accountId);                               // §1.3 order: account first
-    const existing = await queryOne(`SELECT id, status FROM credit_reservations WHERE idempotency_key=$1`, [p.idempotencyKey], c);
-    if (existing) return { reservationId: existing.id, status: existing.status };   // idempotent retry
-    // CR-07: this account's outstanding task liability counts toward the task budget inside the SAME lock —
-    // see §7 for why this must happen here, not in enforceTaskBudget's separate, unlocked pre-check.
-    await assertWithinTaskBudget(c, p);
-    const lots = await query(
-      `SELECT id, wallet_type, remaining, reserved FROM credit_lots
-        WHERE account_id=$1 AND wallet_type = ANY($2::text[]) AND remaining - reserved > 0
-              AND (expires_at IS NULL OR expires_at > now())
-        ORDER BY array_position($2::text[], wallet_type), expires_at ASC NULLS LAST, created_at, id
-        FOR UPDATE`, [p.accountId, consumptionOrder], c);               // same order debitInTx already uses
-    const available = lots.reduce((s, l) => s + (Number(l.remaining) - Number(l.reserved)), 0);
-    if (available < p.estimatedCredits) return { insufficientBy: p.estimatedCredits - available };
-    const row = await queryOne(`INSERT INTO credit_reservations(...) VALUES (...) RETURNING id`, [...], c);
-    let left = p.estimatedCredits;
-    for (const l of lots) {
-      if (left === 0) break;
-      const take = Math.min(left, Number(l.remaining) - Number(l.reserved));
-      await query(`UPDATE credit_lots SET reserved = reserved + $2 WHERE id=$1`, [l.id, take], c);
-      await query(`INSERT INTO credit_reservation_lots(reservation_id, lot_id, amount) VALUES ($1,$2,$3)`, [row.id, l.id, take], c);
+async function settleFromReservedLots(c: Queryable, reservationId: string, actualCredits: number, meta: SettleMeta): Promise<DebitResult> {
+  const held = await query<{ lot_id: string; wallet_type: WalletType; amount: string }>(
+    `SELECT crl.lot_id, cl.wallet_type, crl.amount FROM credit_reservation_lots crl
+       JOIN credit_lots cl ON cl.id = crl.lot_id WHERE crl.reservation_id=$1 ORDER BY crl.created_at FOR UPDATE OF cl`,
+    [reservationId], c);
+  let left = actualCredits;
+  const parts: DebitResult["parts"] = [];
+  for (const h of held) {
+    const take = Math.min(left, Number(h.amount));                       // never more than THIS reservation's own earmark on this lot
+    if (take > 0) {
+      await query(`UPDATE credit_lots SET remaining = remaining - $2, reserved = reserved - $2 WHERE id=$1`, [h.lot_id, take], c);
+      await appendEntry(c, { /* entryType: 'consume', amount: -take, lotId: h.lot_id, walletType: h.wallet_type, ... */ });
+      parts.push({ lotId: h.lot_id, walletType: h.wallet_type, credits: take });
       left -= take;
     }
-    return { reservationId: row.id, status: "reserved" };
-  });
+    const leftover = Number(h.amount) - take;                            // unused portion of this lot's earmark
+    if (leftover > 0) await query(`UPDATE credit_lots SET reserved = reserved - $2 WHERE id=$1`, [h.lot_id, leftover], c); // released, not charged
+  }
+  // Defensive only (should not happen if estimate >= actual, §2 below): if actualCredits somehow exceeds the
+  // total ever earmarked, fall back to the ordinary, eligibility-filtered debitInTx for the residual — the
+  // same clamp-and-record-shortfall behavior chargeAttempt already has today, now provably rare rather than
+  // the routine path it would have been under V2.
+  if (left > 0) { /* ordinary debitInTx(c, { amount: left, ... }), shortfall recorded if even that can't cover it */ }
+  return { operationId: randomUUID(), duplicate: false, parts, balanceAfter: await spendableTotal(c, accountId) };
 }
 ```
 
-Note what did *not* change: no ledger entry is written here. The hash-chained, append-only
-`credit_ledger_entries` table keeps meaning exactly what it means today — a real, final, settled consume —
-because `reserved` lives only on `credit_lots`, a mutable bookkeeping column, never in the ledger. This was
-V1's stated principle and nothing in CR-02 asks to change it; lot-level earmarking satisfies CR-02 without
-touching it.
+Each lot's full earmark (`amount`) is always released from `reserved` by the end of this loop, whether charged
+in full, in part, or not at all — a lot never leaves this function still partially earmarked for a reservation
+that has just resolved. The ledger entries this writes are identical in shape to what `debitInTx` writes today
+(same `appendEntry` call, same hash chain, same per-lot ledger rows `verifyLedger` already knows how to read)
+— only the *lot selection* changed, from "ask what's eligible now" to "use what was already promised then."
 
-### 2.4 Settle (one transaction; release-then-charge against the now-unprotected lots)
+### 1.3 The same fix applies to every ordinary debit, not only settlement
+
+"Ensure every debit uses `remaining` minus `reserved`, not merely a modified eligibility predicate" is a
+second, separate bug V2 left in place: `debitInTx`'s `WHERE` clause was updated (§2.2 of V2) to *exclude* a
+lot with no spendable headroom (`remaining − reserved > 0`), but the amount it then *takes* from a lot that
+passes that filter was left as `Math.min(left, Number(l.remaining))` — the bare `remaining`, not
+`remaining − reserved`. A **partially** earmarked lot (e.g. `remaining=100, reserved=40`) still passes the
+`WHERE` filter (`60 > 0`) and would incorrectly let an ordinary debit (an admin deduction, a direct
+`consumeCredits` call, anything outside the reservation path) take up to the full `100`, eating into another
+live reservation's earmarked `40`. Fixed by changing `debitInTx`'s take computation to
+`Math.min(left, Number(l.remaining) - Number(l.reserved))` — the same fix `reserveForAttempt`'s own lot
+selection already had in V2, now applied to the pre-existing ordinary debit path too, which is what actually
+makes CR-02's "every operation... must respect outstanding reservations" true for admin deduction and direct
+consumption, not just for expiry (which V2 already handled correctly in §2.5).
+
+### 1.4 Atomicity and ordering, restated
+
+`settleFromReservedLots` runs inside the one transaction `settleReservation` opens (per V2 §1's lock order,
+unchanged): lock the account, lock the reservation row and its `credit_reservation_lots` rows, then this
+function's per-lot updates and ledger appends, then the reservation's own status write — one commit, no
+nested `transaction()` call, exactly as V2's CR-01 fix already established; this correction only replaces
+*what* runs inside that transaction, not the transaction boundary itself.
+
+## 2. Mandatory correction 2 — incremental per-dispatch authorization, not one upfront estimate
+
+### 2.1 The bug
+
+V2 sized one estimate per *attempt* from a single call's worst case (`maxTokens` cap, one prompt). An agent
+step's attempt is not one call — it is up to `MAX_ROUNDS` (8) round-trip calls plus a final-answer call
+(`agent_step_final`), each able to use the full `maxTokens` cap again, plus however many retry/fallback
+candidates `callModel()` tries per round. A single-call estimate is not a worst-case bound on the *attempt*;
+it is a worst-case bound on *one dispatch*, silently reused as if it bounded up to nine. Multiplying it by
+`MAX_ROUNDS` upfront would "fix" this by making every reservation absurdly large (starving concurrent
+legitimate work on the same account — directly in tension with §13's free-tier concern), which is exactly the
+over-correction the directive's "do not produce another broad architecture redesign" and the preserved
+margin/UX goals argue against.
+
+### 2.2 Fix: authorize per dispatch, extend the same reservation, round once at the end
+
+One reservation still exists per *attempt* (`execution_id` = `attemptId`, unchanged) — it is opened with
+`estimated_credits = 0` the moment the attempt begins, and **grown** by one small, atomic extension
+immediately before each individual provider dispatch within that attempt (each round's call, the
+`agent_step_final` call, and — see §3 — each retry/fallback candidate the round-loop actually sends):
 
 ```ts
-async function settleReservation(p: { reservationId: string; actualCredits: number; refId: string }): Promise<SettleResult> {
+async function extendReservation(p: { reservationId: string; accountId: string; additionalEstimate: number }): Promise<{ ok: true } | { insufficientBy: number }> {
   return transaction(async (c) => {
-    const r = await queryOne(`SELECT cr.*, ba.id AS account_id FROM credit_reservations cr
-                               JOIN billing_accounts ba ON ba.id = cr.account_id WHERE cr.id=$1 FOR UPDATE OF ba, cr`, [p.reservationId], c);
-    // lockAccount is folded into this one FOR UPDATE OF ba — same row, same order (account, then reservation).
-    if (!r || !["reserved", "dispatched"].includes(r.status)) return { charged: 0, shortfall: 0, noop: true }; // idempotent
-    const held = await query(`SELECT lot_id, amount FROM credit_reservation_lots WHERE reservation_id=$1 FOR UPDATE`, [p.reservationId], c);
-    for (const h of held) await query(`UPDATE credit_lots SET reserved = reserved - $2 WHERE id=$1`, [h.lot_id, h.amount], c);
-    // The lots are now unearmarked; chargeAttemptInTx's normal consumption-order debit runs exactly as today,
-    // against the SAME still-held account lock — no window where the money is neither held nor charged.
-    const { charged, shortfall } = await chargeAttemptInTx(c, {
-      accountId: r.account_id, amount: p.actualCredits, refType: r.ref_type, refId: p.refId,
-      idempotencyKey: `settle:${r.idempotency_key}`, usage: { workspaceId: r.workspace_id, taskId: r.task_id },
-    });
-    await query(`UPDATE credit_reservations SET status='settled', settled_credits=$2, resolved_at=now() WHERE id=$1`, [p.reservationId, p.actualCredits], c);
-    return { charged, shortfall };
+    await lockAccount(c, p.accountId);
+    const held = await query(`SELECT id, status FROM credit_reservations WHERE id=$1 FOR UPDATE`, [p.reservationId], c);
+    // same lot-selection shape as reserveForAttempt's initial grant (§2.3, V2) — just called again, for a smaller amount, on an existing row.
+    const grant = await earmarkLots(c, p.accountId, p.additionalEstimate);             // reuses the exact function reserveForAttempt already needed
+    if ("insufficientBy" in grant) return grant;                                        // nothing earmarked; caller must not dispatch this call
+    await query(`UPDATE credit_reservations SET estimated_credits = estimated_credits + $2 WHERE id=$1`, [p.reservationId, p.additionalEstimate], c);
+    await query(`INSERT INTO credit_reservation_lots(reservation_id, lot_id, amount) SELECT $1, lot_id, amount FROM UNNEST(...) ...`, [...], c); // merge into existing earmark rows per lot, same lot may appear across multiple extensions
+    return { ok: true };
   });
 }
 ```
 
-Because `p.actualCredits <= estimated_credits` by construction (§5's bound), and the lots that just released
-`estimated_credits` worth of `reserved` are the same lots `chargeAttemptInTx` debits from in the same
-transaction, the debit can only fail to fully cover `actualCredits` if something *other* than this reservation
-also consumed from the account in between — impossible, because the account lock has been held continuously
-since the top of this function and nothing else can touch these rows meanwhile. `chargeAttempt`'s clamp
-branch stays in place purely as a defensive check against a logic error elsewhere (e.g. a pricing-table race
-within the same settlement, see §6); it should never actually fire for a reservation-backed settlement, and if
-it does, that is itself a signal worth alerting on, not routine.
+If an extension is refused (the account genuinely cannot cover one more dispatch's worst case), the caller
+must **not** send that dispatch — for the round loop, this means stopping the tool-use loop early and moving
+straight to a final-answer attempt (or, if even that cannot be authorized, failing the step with
+`insufficient_credits`, the same outcome `enforceCredits`'s existing coarse check already produces today, just
+reached earlier and more precisely). This is a real, new control-flow branch in `runner.ts`'s round loop (not
+yet written — implementation is phase 6), named here so the design is explicit that "can't authorize the next
+call" is a first-class outcome the loop must handle, not an edge case.
 
-Admin deduction and subscription write-off need **no reservation-aware code of their own** under this design:
-`deductCredits` → `debitInTx` and `expireAccountLotsInTx` both already go through the lot-selection and
-lot-zeroing logic this section updates (§2.5), so they automatically cannot touch a lot's earmarked share.
+**Rounding still happens exactly once per attempt.** Each extension's `additionalEstimate` is sized generously
+(per §5's — now per-dispatch — bound, itself already a ceiling), but the *actual* charge at settlement is
+still computed from the attempt's true summed SAR cost across every dispatch (`cp.attemptPriceSar`'s existing
+accumulation, unchanged) and rounded through `creditsFor` **once**, at `settleFromReservedLots` time — exactly
+as today. The incremental *holds* are a sequence of conservative reservations against the wallet; the *bill*
+remains one rounded number per attempt, never a sum of several separately-rounded per-call minimums. This is
+the reconciliation of "authorize incrementally" with "round once," asked for explicitly.
 
-### 2.5 Expiry must zero down to `reserved`, never below it
+### 2.3 What each increment must cover (replaces V2 §5's single-call table)
 
-```sql
--- expireAccountLotsInTx, today:          UPDATE credit_lots SET remaining = 0, expired_at = now() WHERE id=$1
--- expireAccountLotsInTx, V2:              UPDATE credit_lots SET remaining = reserved, expired_at = (CASE WHEN reserved = 0 THEN now() END) WHERE id=$1
-```
+Per dispatch (not per attempt), before sending it:
 
-A lot with an outstanding earmark expires down to exactly its held amount, not to zero, and is only marked
-fully `expired_at` once nothing is held against it — the write-off amount recorded in the ledger's `expire`
-entry is `old_remaining − reserved`, not the full `old_remaining`. The lot becomes unspendable to *new*
-consumers immediately (`remaining − reserved` is now `0`), but the money a live reservation is counting on is
-still physically present when that reservation settles, however long after the expiry sweep that happens —
-this is the concrete fix for "credit expiration during execution" (acceptance scenario 5, §12). Once the
-reservation resolves (settled or released), the ordinary `expireDueLots` cron picks up the now-fully-unheld,
-already-expired-by-date lot on its next pass and finishes writing off whatever is left.
-
-### 2.6 Subscription cancellation
-
-`cancelSubscription`'s immediate-cancel write-off calls the same `expireAccountLotsInTx` with `onlyLots` —
-already covered by §2.5's fix, no separate change needed. A scheduled (`atPeriodEnd`) cancellation or a
-downgrade (`changePlan`) only stops *future* grants; neither touches an existing lot's `remaining`/`reserved`,
-so neither interacts with open reservations at all.
-
-## 3. CR-03 — Execution identity: durable, pre-dispatch, and distinct from a provider request id
-
-### 3.1 Why a provider request id cannot be the identity
-
-A provider request id is returned only once the provider has already accepted and is processing the call — by
-definition unavailable at the moment the system must decide *whether to dispatch at all*. Any identity used to
-gate dispatch (cache lookup, in-flight join, reservation idempotency) must exist **before** the network call,
-built only from what is already known: the account, the logical unit of work, and (for content-addressable
-work) the content itself.
-
-This codebase already has exactly that, in two different shapes that this design reuses rather than replacing:
-
-* **Agent step attempts** (`runner.ts`): `cp.attemptId` — a `randomUUID()` minted once per attempt and reused
-  across every round and every retry of that same attempt (`task_step_attempt:{stepId}:{attemptId}` is already
-  the idempotency key `chargeStepAttempt` charges against).
-* **Content-addressed calls** (`llm.ts`): a SHA-256 of the exact request content — `embed()`'s `contentKey`
-  (`workspaceId:purpose:inputType:texts`) and `webSearch()`'s `searchKey`/`searchPolicyHash`-qualified cache
-  key (PR#42's own fix). Both are computed before any network call.
-
-**V2 answer:** these *are* the durable execution id for CR-03's purposes — `execution_id` on
-`credit_reservations` is exactly one of these two strings, never a provider request id. A provider request id
-is recorded only as observability metadata on the eventual usage record, after the fact, and never used to
-decide anything.
-
-### 3.2 Distinguishing a provider call, a step attempt, a retry, and a cache hit
-
-* **Step attempt** = one `execution_id` (`attemptId`), spanning however many rounds/provider calls it takes.
-  One reservation per attempt; its estimate (§5) must bound the *whole* attempt, not one round.
-* **Provider call** = one network dispatch within an attempt. Zero or more per attempt (an attempt that fails
-  before any model call never dispatches). Not separately reserved or settled — the attempt's own reservation
-  already covers the worst case of every round it might take, which is why `maxTokens`/`MAX_ROUNDS` bound the
-  estimate (§5) rather than per-call accounting.
-* **Retry** = a provider call repeated for the *same* logical attempt after a transient failure
-  (`callModel()`'s own candidate-fallback loop, or a step resumed after a crash with the same `attemptId`).
-  Reuses the same `execution_id`/reservation — never mints a new one, which is exactly why `attemptId` is
-  reset only when a *new* attempt genuinely starts (tier reselection after a quality failure), not on every
-  retry.
-* **Cache hit** = the request never reaches the provider at all (`cacheGet`, or — new in this design — an
-  embedding cache, §3.3). No dispatch, so no reservation is needed; the (near-zero) cost of a cache read is
-  charged, if at all, through the existing cache-governance path PR#42 already covers, unaffected by this
-  document.
-
-### 3.3 Closing the embedding gap the review named directly
-
-`tests/claude-provider.test.ts`'s own existing test ("batches Voyage calls... and never charges a repeated
-identical call twice") proves, in its own assertion, the exact problem: a second, content-identical `embed()`
-call still dispatches to Voyage (`voyageCalls` is `2` again, not `0`) — Nexus pays Voyage a second time for
-work it has already paid for once, even though the *customer* is correctly charged only once. Today `embed()`
-has no persistent cache and no in-flight dedup at all (unlike `webSearch()`, which already has both via
-`cacheGet`/`cachePut` and `dedupeInFlightSearch`).
-
-**Fix (additive to `embed()`, no change to its public contract):**
-
-1. Before dispatching, compute the same `contentKey` already computed today (just moved earlier, before the
-   provider loop instead of only in the `finally` block).
-2. Check a small persistent cache keyed by `contentKey` (reuse the `llm_cache` table PR#42's search cache
-   already uses, with `kind='embedding'`) for a prior successful result; return it directly on a hit — no
-   dispatch, no new reservation.
-3. On a miss, join `dedupeInFlightSearch`'s existing in-flight map (already generic enough to key on any
-   string, not only web-search keys) under `contentKey`, so two concurrent identical `embed()` calls for the
-   same workspace/purpose/content share one Voyage dispatch rather than both paying for it.
-4. Only a genuine miss reserves (§2.3) and dispatches.
-
-This is the one place V2 asks for a small behavioral change beyond "design the reservation layer" — because
-CR-03 explicitly asked to review this test, and the gap it exposes (Nexus absorbing a real, unbounded,
-repeatable provider cost with no cache at all) is a cost leak the reservation mechanism alone does not fix:
-reservation bounds what a *customer* can be shortchanged on, not what Nexus pays a provider for duplicate
-work. It is called out here for the owner's review alongside the reservation design, not implemented yet,
-consistent with "no implementation... without separate authorization."
-
-## 4. CR-04 — Lifecycle, lease ownership, fencing, recovery
-
-### 4.1 States and transitions
-
-```
-                reserveForAttempt
-                      │
-                      ▼
-                 ┌─────────┐   first provider call sent    ┌────────────┐
-                 │ reserved │ ─────────────────────────────▶ │ dispatched │
-                 └────┬────┘                                 └─────┬──────┘
-                      │ settleReservation (no dispatch occurred:   │ settleReservation
-                      │ attempt failed before any call)            │ (normal path)
-                      ▼                                            ▼
-                 ┌──────────┐                                 ┌─────────┐
-                 │ released │ ◀─── backstop sweep, step        │ settled │
-                 └──────────┘      genuinely abandoned ──┐     └─────────┘
-                      ▲                                   │
-                      │ expires_at passed, status          │
-                      │ was 'reserved' (never dispatched)   │
-                 ┌─────────┐                               │
-                 │ expired │                                │
-                 └─────────┘                               │
-                                                             │
-                 dispatched, expires_at passed or           │
-                 checkpoint missing/unreadable ─────────────▶ ┌────────────┐
-                                                               │ uncertain  │ (terminal until a human resolves it)
-                                                               └────────────┘
-```
-
-| From | To | Trigger | Who |
-|---|---|---|---|
-| `reserved` | `dispatched` | First provider call for this `execution_id` is about to be sent | the calling code (`callModel`/`webSearch`/`embed`), same transaction-adjacent write as today's checkpoint save |
-| `reserved` | `released` | Settlement runs and finds `actualCredits = 0` (attempt never dispatched, e.g. failed a pre-call check) | `settleReservation` |
-| `reserved` | `expired` | `expires_at` passed, status still `reserved` (never dispatched — safe: nothing was spent) | backstop sweep |
-| `dispatched` | `settled` | Settlement runs with the step's actual recorded cost | `settleReservation` (synchronous flush path, §4.2) or backstop sweep (§4.3) |
-| `dispatched` | `uncertain` | `expires_at` passed (or the step/checkpoint is gone) **while still `dispatched`**, and no settlement has run | backstop sweep — **never** auto-resolved to `released`, per CR-04's own instruction |
-| `uncertain` | `settled` / `released` | A human (or a later successful settlement call that still matches the idempotency key) resolves it, using whatever evidence exists (provider billing dashboard, platform audit) | operator action, audited |
-
-`reserved`/`dispatched` are the only states counted in `activeReservationsTotal`/`held` (§2.2) for *new*
-reservations' availability math and for the task-budget check (§7) — intentionally including `uncertain`,
-because an `uncertain` reservation might represent real spend; releasing it from the "held" total before a
-human confirms otherwise would under-protect the account exactly the way the original incident over-exposed
-it, just in the opposite direction.
-
-### 4.2 Reconciliation, three layers (unchanged shape from V1, states updated)
-
-1. **Synchronous, in the existing failure path.** `flushAbandonedAttemptCharge()` (`engine.ts`, already
-   shipped on PR#42 as of `94aefc4`) already re-reads the step's live checkpoint and flushes
-   `chargeStepAttempt` right before a step's terminal, non-recoverable failure is written. It is extended to
-   also look up the open reservation by the same `task_step_attempt:{stepId}:{attemptId}` key and call
-   `settleReservation` with whatever `attemptPriceSar` the checkpoint shows — same call site, same ordering,
-   no new scheduled job for the ordinary failure path.
-2. **Backstop sweep.** A scheduled task selects `credit_reservations` where `status IN ('reserved','dispatched')`
-   and either (a) its `task_steps` row is already terminal (`completed`/`failed`) — settle normally using that
-   step's final checkpoint-recorded cost, exactly as layer 1 would have; or (b) `expires_at` has passed.
-   For (b): if `status = 'reserved'` (never dispatched), release outright — nothing was ever spent. If
-   `status = 'dispatched'`, do **not** release or settle automatically — flip to `uncertain` and raise a
-   platform-audit alert (`billing.reservation.uncertain`) naming the account, task/step, and estimated amount,
-   for operator review. This is the direct answer to CR-04's "an expired or missing checkpoint must not
-   automatically release potentially spent credits."
-3. **Hard backstop: expiry.** Same role as V1 — bounds how long a `reserved`/`dispatched` row can keep money
-   out of `activeReservationsTotal`'s "available" math even if the sweep itself is disabled, by being a time
-   predicate the availability query itself can check (`AND expires_at > now()`) independent of the sweep ever
-   running. It does **not** bound how long an `uncertain` row stays `uncertain` — that is a human decision,
-   not a timer, precisely because resolving it automatically is the thing CR-04 forbids.
-
-### 4.3 Lease ownership and fencing — reused, not reinvented
-
-The runner already has a lease/fencing mechanism for exactly this class of problem:
-`task_steps.lease_owner`, `StepLeaseLostError`, and `heartbeat`/`confirmLease` (`engine.ts`) ensure a step's
-side effects (checkpoint writes, completion writes) only ever land while the runner that produced them still
-holds the step. **A reservation never needs its own, separate lease** — it piggybacks on the step's existing
-one: `reserveForAttempt` is called by the same runner that holds the step's lease, under the same
-`stepId:attemptId` identity the lease-fenced checkpoint already uses, and `dispatched_at` is set by that same
-runner right before its first provider call. If the lease is lost mid-attempt (another runner takes the step
-over via `StepLeaseLostError`), the *reservation* is untouched — it is keyed by `stepId:attemptId`, not by
-runner identity, so whichever runner (the original one resuming, or a new one that took the lease over) next
-reaches a terminal outcome for that same attempt settles the same reservation, idempotently, by the same key.
-This is why CR-04's "lease ownership" and "fencing" need no new mechanism: the existing step lease already
-fences who may write the checkpoint that reservation settlement reads, and the reservation's own idempotency
-key already makes a second, redundant settlement attempt (from a confused former lease-holder) a safe no-op.
-
-### 4.4 Recovery after provider success followed by a process crash
-
-There are two distinct crash windows, and they get different, honestly-stated treatment:
-
-* **Crash after a provider call returns, before that round's cost is folded into `cp.attemptPriceSar` and
-  `saveCheckpoint` commits it.** This is a pre-existing gap in the checkpoint mechanism itself, not something
-  reservations introduce or can close: the cost genuinely happened and was genuinely paid to the provider, but
-  Nexus's own record of it (the checkpoint) never durably captured it, so there is nothing for *any*
-  reconciliation layer to find — not even an "uncertain" marker, because the system has no record that this
-  specific round occurred at all. On resume, the step continues from the last *successfully saved* checkpoint,
-  which does not include this round's cost; it is never charged to the customer. This is a cost absorbed by
-  Nexus, in the safe direction (under-billing, not over-billing), and strictly smaller in scope than before
-  this design (bounded to "the one round whose result landed in between two checkpoint saves," not the
-  previously-unbounded "the account's balance couldn't cover any part of this attempt"). Closing it fully
-  would mean checkpointing synchronously after every single provider response before doing anything else with
-  it, which is a larger change to the step-execution loop than this document's remit; it is named here as a
-  known, bounded, documented residual, not silently left out.
-* **Crash after the attempt's reservation is `dispatched`, before settlement runs, and the step/checkpoint
-  itself is later found to be unreadable or gone (e.g. a task deleted mid-flight).** This is the case §4.2's
-  backstop sweep routes to `uncertain` rather than releasing — the money stays "held" and an operator is
-  alerted, rather than the system guessing in either direction.
-
-## 5. CR-05 — Cost authorization bounds, per provider, never silently free
-
-V1's estimate (`creditsFor(priceForTokens(model, promptTokens, maxOutputTokens))`) only bounded a single
-chat-completion call's input/output tokens. The estimate function is generalized to a per-`ref_type`,
-per-provider bound, each component a genuine, contractually-true ceiling known before dispatch:
-
-| Component | Bound used | Why it's a true ceiling |
+| Component | Bound | Note |
 |---|---|---|
-| Input tokens | The request's actual, already-built prompt size | Known exactly before the call — the messages are already constructed. |
-| Output tokens | `req.maxTokens ?? 32_000` (the request's own hard cap, `llm.ts`) | The provider is contractually unable to bill more output tokens than the cap it was given. |
-| Reasoning/thinking tokens | Counted as output tokens against the same `maxTokens` cap | Anthropic bills thinking output at the same output rate and under the same token budget; no separate line is needed because the cap already bounds the combined total. |
-| Cache writes | `inputTokens × cacheWritePerMtok` (the more expensive of the 5-minute/1-hour rate, from the rate card frozen at authorization — §6) | A cache write is, at most, the whole prompt; pricing the whole prompt at the higher cache-write rate is a strict over-estimate of the true (usually much smaller) incremental write. |
-| Server-side search fees | `perSearch × (1 + maxExtraSearchesAllowed)` for a chat call that permits the search tool; `perSearch` flat for `webSearch()`'s own direct call | Bounds the worst case of however many searches one call's tool-use loop could trigger before `MAX_ROUNDS`/the provider's own per-call search cap stops it. |
-| Provider retries / fallback | The estimate is **not** multiplied by the number of candidates `route()` might try. Each retried/fallback dispatch within one attempt reuses the *same* reservation (§3.2) and is bounded by the *same* worst-case single-call estimate, because a retry/fallback sends an equivalent request, not an additional one on top. | A retry replaces a failed call; it does not add to the bill for the one that failed (providers do not charge for calls that errored before producing billable output), so the per-attempt ceiling does not need to be multiplied by candidate count. |
-| Embedding batches | `Σ` over all batches of `texts.length × inputPerMtok`-equivalent, i.e. the whole call's text, not per-128-item batch | Matches the existing "charged once for the whole call" rounding contract (§3.3, `embed()`'s own doc comment) — the reservation covers the *execution*, exactly like the charge it stands in for. |
+| Input tokens (incl. reasoning-visible context) | the exact prompt about to be sent | known before dispatch |
+| Output tokens, including reasoning/thinking output | `req.maxTokens ?? 32_000` | same contractual cap as V2 |
+| Cache write | whole prompt at the higher (1h) cache-write rate | strict over-estimate, unchanged from V2 |
+| Server-side search fee | `perSearch` once per dispatch that offers the search tool | a dispatch, not an attempt — if the model can call search more than once inside one response, bound by the provider's own per-response tool-call cap, not `MAX_ROUNDS` |
+| **Input cost on a failed or partial dispatch** | same input-token bound as a successful one | **changed from V2**: a dispatch that errors, times out, or is interrupted after the provider has already read the prompt is not assumed free — see §2.4 |
+| Embedding batch | the whole call's text (all 128-item batches), as one dispatch-equivalent authorization, not per-batch | matches the existing one-charge-per-call rounding contract; embeddings are not multi-round, so this stays a single extension, not several |
 
-**Unpriced work is refused, not silently free.** If `cardInForce`/`pickItem` finds no published rate-card item
-for the model about to be called, `reserveForAttempt` refuses with a distinct error
-(`insufficient_pricing_data`, not `insufficient_credits`) rather than treating the call as free — mirroring
-`publishCard`'s own existing refusal to publish a card with an unpriced model, extended to the call path. This
-closes the one way V1's estimate formula could silently under-protect: a model actually dispatched with no
-rate card in force for it (today, `priceCall`/`quote` already handle this by returning `status: 'unpriced'`
-and charging nothing after the fact — the gap CR-05 is pointing at is that *today* nothing stops the call from
-happening at all in that case; after this change, it cannot even be reserved).
+### 2.4 "Do not assume failed requests are always free"
 
-## 6. CR-06 — Pricing consistency: freeze versions at authorization, reuse at settlement
+V2 reasoned that a retried candidate's failed call costs nothing because "providers do not charge for calls
+that errored before producing billable output," and used that to justify not extending the reservation per
+retry. That blanket assumption is dropped. A dispatch that fails is still authorized for its input-token cost
+(§2.3) *before* being sent, same as a successful one; its *actual* cost, once known (zero if the provider
+truly charged nothing, non-zero if it billed partial input/output before failing), is recorded via the
+existing `recordUsage(..., success: false, ...)` call (already present at every provider-call site in
+`llm.ts`/`embed()`) and folded into `cp.attemptPriceSar` exactly like a success, so a partially-billable
+failure is never silently treated as costing nothing. Because the extension already covered the worst case
+before dispatch, a failed call's real (possibly nonzero) cost is already within what was authorized — it
+simply contributes less than the full extension to the final settled total, and the unused portion is
+released at settlement exactly as any other unused per-dispatch headroom is (§1.2's "leftover" handling).
 
-`reserveForAttempt` reads `cardInForce(provider, now())`, `currentFx()`, and `getBillingSettings()` exactly
-once, at authorization time, and writes their `id`/`version` onto the reservation row (§2.2's
-`rate_card_id`/`rate_card_version`/`fx_version`/`billing_settings_version` columns) — the same three version
-numbers `priceCall`/`quote` already stamp onto every priced call today, just captured earlier and held
-immutably on the hold itself rather than only on the eventual usage record.
+## 3. Mandatory correction 3 — four identities, kept distinct, with atomic dispatch claims
 
-**Settlement uses the frozen versions, not whatever is current by then.** `settleReservation`'s actual-cost
-computation re-derives `priceSar` from the recorded usage using the rate card/FX/settings versions stored on
-the reservation, never `currentFx()`/`getBillingSettings()`'s live values. This is the direct answer to "a
-pricing change during execution" (acceptance scenario 8, §12): a rate card published or an FX rate changed
-between reservation and settlement changes what the *next* reservation's estimate looks like, never what an
-*already-reserved* attempt is charged. The owner's target margin and the credit-value/rounding contract
-(`creditsFor`, `targetPriceSar`) are untouched — this section only pins *which version* of those untouched
-functions' inputs apply to one already-authorized execution, exactly as the existing audited,
-append-only-settings-history model (`billing_settings`'s own version column, `fx_rates`' own version column,
-`rate_cards`' own `published`/`effective_from`) already intends for every other priced call.
+### 3.1 The four identities, restated precisely
 
-## 7. CR-07 — Task budget shares reservations, and is checked inside the account lock
+1. **Execution attempt identity** — `attemptId` (agent steps) or a cache-generation-qualified content key
+   (standalone calls, §3.3). Scope: the whole attempt. Used as: the reservation's own identity.
+2. **Provider dispatch identity** — one per actual network call. Scope: one dispatch. Used as: the row key
+   in the new `provider_dispatch_claims` table (§3.2), never reused across retries/rounds.
+3. **Cache identity** — a pure content hash (`contentKey`, `searchKey`), with no attempt or time component.
+   Scope: "would this exact request's *result* be reusable." Used as: a cache lookup key only — never as a
+   billing or dispatch-claim key.
+4. **Settlement identity** — the ledger idempotency key (`task_step_attempt:{stepId}:{attemptId}`,
+   `settle:{idempotencyKey}`, or — for content-addressed calls — `{contentKey}:{generation}`, §3.3). Scope:
+   the whole attempt. Used as: `chargeAttemptInTx`'s/`debitInTx`'s own existing idempotency check.
 
-`enforceTaskBudget`'s own doc comment already names its gap precisely: *"Making this atomic would need a
-reservation/lock around charging, which is a larger change deliberately left out of this PR."* This design is
-that larger change, scoped to exactly the task-level threshold CR-07 names (the general workspace/department/
-agent daily/monthly budgets in `enforceBudgets` have the identical, pre-existing concurrent-overshoot
-characteristic and are **not** touched here — CR-07 names the task threshold specifically, and widening the
-fix to the other budgets would be exactly the kind of unrelated expansion the directive asks not to do).
+V2 conflated 1 and 4 for content-addressed calls (used the bare `contentKey` for both caching *and* billing),
+which is exactly what causes §3.3's bug, and never had a concept of 2 at all, which is exactly what causes
+§3.2's bug.
 
-**Fix:** `assertWithinTaskBudget(c, p)` (called from inside `reserveForAttempt`'s already-open,
-account-locked transaction — see the pseudocode in §2.3) sums two things, not one:
+### 3.2 Atomic dispatch claims — a reservation ID alone does not authorize sending a call
+
+A valid, open reservation proves the *account* can afford the call; it does not prove *this process* is the
+only one about to send it. A former lease-holder that has not yet noticed it lost the lease (a slow network
+call still in flight when a new runner takes over, per the existing `StepLeaseLostError` design) and the new
+lease-holder resuming the same attempt could both reach "reservation looks fine, send the call" at the same
+moment. Today's checkpoint-write fencing (`WHERE lease_owner=$3`) only catches this *after* the network call,
+when saving its result — by which point, if both sent it, the provider has already been paid twice.
+
+**Fix:** before every dispatch, atomically claim it in a dedicated table, independent of (and checked
+in addition to) the reservation:
 
 ```sql
-SELECT
-  (SELECT -COALESCE(sum(amount),0)::bigint FROM credit_ledger_entries
-    WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND metadata->>'taskId'=$2) AS charged,
-  (SELECT COALESCE(sum(estimated_credits),0)::bigint FROM credit_reservations
-    WHERE task_id=$2 AND status IN ('reserved','dispatched','uncertain')) AS reserved
+CREATE TABLE provider_dispatch_claims (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  execution_id  text NOT NULL,                 -- attemptId or cache-generation-qualified content key
+  dispatch_seq  int NOT NULL,                   -- 1, 2, 3... within this execution_id; monotonic per execution
+  claimed_by    text NOT NULL,                  -- lease_owner (agent steps) or a per-call-site worker id (standalone calls)
+  claimed_at    timestamptz NOT NULL DEFAULT now(),
+  usage_record_id bigint,                        -- filled in once recordUsage() returns for this dispatch (§4.2)
+  resolved_at   timestamptz,
+  outcome       text CHECK (outcome IN ('succeeded','failed','unknown')),
+  UNIQUE (execution_id, dispatch_seq)
+);
 ```
 
-`used = charged + reserved`; refused the same way `enforceTaskBudget` refuses today (`402
-task_budget_exceeded`) if `used + thisEstimate > limit`. Because this now runs *inside* the account lock that
-every reservation already takes, and `credit_reservations.task_id` already exists (§2.2), this needs no new
-table and no change to `enforceTaskBudget`'s existing call sites outside the reservation path — only the
-reservation path itself gains the stricter, lock-serialized check; a call that for some reason bypasses
-reservation entirely keeps today's weaker, unlocked `enforceTaskBudget` as a fallback, so nothing regresses
-for a path this phase of the rollout (§14) hasn't wired yet.
+```ts
+async function claimDispatch(executionId: string, seq: number, claimedBy: string): Promise<boolean> {
+  const r = await query(`INSERT INTO provider_dispatch_claims(execution_id, dispatch_seq, claimed_by) VALUES ($1,$2,$3)
+                          ON CONFLICT (execution_id, dispatch_seq) DO NOTHING RETURNING id`, [executionId, seq, claimedBy]);
+  return r.length > 0;   // false = someone else already claimed this exact dispatch; do not send it
+}
+```
 
-**How parallel agents share the remaining task budget:** first-come-first-served under the account lock, with
-no starvation beyond ordinary lock queuing. Two steps of the same task, reserving concurrently, are serialized
-by the same `lockAccount` call both already make; whichever reaches the lock first sees the task's
-then-current `charged + reserved` and, if it fits, immediately adds its own `estimated_credits` to that total
-(by inserting its reservation row) before releasing the lock — so the second concurrent reserver, now blocked
-until the first commits, sees the *updated* total and is correctly refused if the two together would exceed
-the limit. This is exactly the same fairness/correctness model the account-level credit check already has for
-concurrent spenders (the whole point of CR-07, generalized from "this account's balance" to "this task's
-budget").
+A claim that returns `false` means stop — do not send the call, treat it the same way `StepLeaseLostError` is
+treated today (the step is no longer this process's to drive). This is a plain insert with a unique
+constraint, one more Postgres table, no new infrastructure — and it is the thing "an existing reservation ID
+alone must not authorize duplicate provider execution" is asking for: the reservation answers "can we afford
+it," the claim answers "is it safe for *me* to be the one sending it," and both must be true.
 
-## 8. What calls this (updated from V1)
+### 3.3 Cache expiry must mint a new billable identity
 
-Unchanged from V1: `callModel()` and `webSearch()`/`embed()` in `llm.ts`, and `chargeStepAttempt`/
-`flushAbandonedAttemptCharge` in `runner.ts`/`engine.ts`, call `reserveForAttempt` right after their existing
-`enforceCredits`/`enforceBudgets` checks and before the provider call, and call `settleReservation` where they
-call `chargeAttempt`/`chargeForUsage` today, passing the reservation id instead of a bare account id. New in
-V2: `embed()` additionally checks the persistent embedding cache and joins the in-flight map (§3.3) *before*
-deciding whether a reservation is even needed; `reserveForAttempt` itself now also enforces the task budget
-(§7), so `enforceTaskBudget`'s own separate pre-call invocation becomes redundant (but harmless, and left in
-place as a fallback — see §7) for any call site that has been wired to reservations.
+V2's `embedding:{contentKey}` idempotency key is pure content — stable forever for the same input. The first
+time that content is embedded, it is cached and charged once, correctly. If the cache entry later expires and
+is evicted, and the *same* content is requested again (a second, legitimately new execution, genuinely
+re-dispatched to Voyage and genuinely re-costing Nexus money), reusing the identical `embedding:{contentKey}`
+key would make `chargeAttemptInTx`'s own idempotency check (`priorOperation`, keyed on that string) find the
+*original* operation and treat this brand-new, separately-incurred cost as "already charged" — silently
+making every re-embed of the same content free after the first time, forever. This is the bug the directive's
+"content-identical requests after cache expiration must receive a new billable execution identity" names.
 
-## 9. What this still does not do
+**Fix:** the cache entry itself carries a `generation` (a fresh random token minted on every cache MISS →
+dispatch → fresh PUT cycle, stored alongside the cached value, reused for as long as that entry lives). The
+execution/settlement identity for a content-addressed call becomes `{contentKey}:{generation}`, not bare
+`contentKey`. Two requests within the same cache generation still correctly dedupe to one dispatch and one
+charge (§3.1's identity 1 = identity 4, as intended for genuine duplicates). A request that misses because the
+previous generation's entry expired gets a new `generation`, hence a new execution identity, hence its own
+independent reservation and its own independent charge — exactly matching what actually happened in reality
+(the provider really was called again, really did cost money again).
 
-* No commercial pricing, rate-card, or `creditsFor` rounding change — untouched, per the directive's own
-  constraint, in both V1 and V2.
-* No change to the general workspace/department/agent daily/monthly budgets (`enforceBudgets`) — only the
-  per-task threshold CR-07 named.
-* No retroactive reconstruction of the original 904-credit or 105-credit incidents — there is no way to
-  recover spend already clamped and audited as a shortfall under the old behavior (both are now reproducible
-  and preventable going forward — see §12 scenarios 1–2 — not undone).
-* No fix for the "crash strictly between provider success and checkpoint save" window (§4.4, first bullet) —
-  named and bounded, not closed, because closing it is a change to the step-execution loop's checkpointing
-  granularity, outside this document's remit.
-* No Redis, no new paid infrastructure, no new microservice — the backstop sweep reuses this codebase's
-  existing scheduled-task infrastructure (the same category of job as the existing expiry/cleanup sweeps); the
-  in-flight dedup for `embed()` reuses the existing in-process map `dedupeInFlightSearch` already uses for
-  `webSearch()`.
+## 4. Mandatory correction 4 — recovery: fix the contradictory expiry predicate, use durable evidence that already exists, never auto-repeat an unresolved dispatch
 
-## 10. Invariants
+### 4.1 The contradiction in V2
+
+V2 §2.2 proposed an availability query filtering held reservations by `AND expires_at > now()` (so an expired
+row stops counting as "held" the instant the clock passes), while V2 §4.2 separately insisted a `dispatched`
+reservation past `expires_at` must **not** be released automatically — it must become `uncertain` and stay
+held until a human resolves it. These two statements contradict each other: the time-filtered availability
+query would already stop counting that row's hold the moment `expires_at` passes, regardless of what the
+sweep later decides, re-opening exactly the over-exposure window this whole design exists to close, just
+delayed until the clock (not a human) says the hold is over.
+
+**Fix:** drop the time predicate from the availability/held query entirely. Whether a reservation counts
+against `activeReservationsTotal`/`held` is governed **only** by `status`:
+
+```sql
+-- held total for an account (replaces V2's expires_at-filtered version):
+SELECT COALESCE(sum(estimated_credits), 0) FROM credit_reservations
+ WHERE account_id = $1 AND status IN ('reserved', 'dispatched', 'uncertain');
+```
+
+`expires_at` is now used **only** by the backstop sweep as "when to go look at this row," never as a live gate
+on availability. This makes invariant 7 ("never automatically moved to released/settled by a scheduled
+process... only by explicit operator action") actually true for the availability math too, not only for the
+status column in isolation.
+
+### 4.2 Durable evidence already exists — connect it, rather than re-deriving it from the checkpoint
+
+V2 §4.4 conceded "a crash strictly between provider success and checkpoint save" as an unrecoverable residual,
+reasoning that nothing durable records that round's cost if the checkpoint save never happens. That reasoning
+was wrong: `recordUsage()` (`llm.ts`) already writes a durable `usage_records` row for **every** provider
+response — success or failure — in its own `query()` call, independent of and prior to any checkpoint write,
+with its own `ON CONFLICT (workspace_id, provider, provider_request_id) ... DO NOTHING` guard against
+double-recording a retried write of the same completed call. The evidence this correction asks to "persist
+independently of the final checkpoint" already is persisted that way — the real gap is that nothing links a
+`usage_records` row back to a dispatch claim or a reservation, and reconciliation never reads it.
+
+**Fix:** `provider_dispatch_claims.usage_record_id` (§3.2) is filled in immediately after `recordUsage()`
+returns for that dispatch — same request, same moment, just one more column write alongside a call that
+already happens. The backstop sweep, when reconciling a `dispatched`/`uncertain` reservation whose checkpoint
+is missing, unreadable, or simply doesn't show this attempt's full cost (e.g. the exact crash window V2 named),
+now has a second, independent source of truth: sum `usage_records.cost_sar`/`price_sar` for every
+`provider_dispatch_claims` row under this `execution_id` that has a `usage_record_id` filled in, and use *that*
+sum as the attempt's actual cost for settlement — falling back to the checkpoint's `attemptPriceSar` only when
+no dispatch claims exist at all (a call path not yet wired to claims). This closes the specific crash window
+V2 left open: as long as the claim row and the usage row both landed (which happens *before* the checkpoint
+save in the normal flow), reconciliation can settle correctly even if the checkpoint itself never caught up.
+
+A dispatch whose claim exists but whose `usage_record_id` was never filled in (crash between claiming and
+`recordUsage` returning — now a narrower window than before, but not zero) resolves to `outcome='unknown'`,
+contributes nothing to the actual-cost sum, and is what makes the *reservation* `uncertain` rather than
+cleanly `settled` when the sweep finds it — not silently assumed to be zero-cost, not silently assumed to be
+full-cost.
+
+### 4.3 Never auto-repeat a dispatch whose outcome is unknown
+
+If a resuming process (new lease-holder, or a retried request) finds an existing `provider_dispatch_claims` row
+for the next `dispatch_seq` it was about to send, with `resolved_at IS NULL` and `outcome` not yet set, it must
+**not** assume the previous claim died cleanly and send the request again — doing so risks double-billing a
+provider that actually did process the first one. It must instead treat this the same way §3.2 treats a failed
+claim attempt: do not dispatch, surface the ambiguity (the reservation-level `uncertain` path, §4.2), and let
+reconciliation — not a retry — resolve it once evidence (a `usage_records` row, or a confirmed timeout from the
+provider's own side) exists one way or the other.
+
+### 4.4 Reconciliation must exist before reservation-backed dispatch is turned on
+
+This is a sequencing constraint on implementation, not a design change: phase 3 (atomic dispatch, settlement
+and reconciliation, including the backstop sweep and the `usage_records` linkage above) must be built and
+proven against the ten acceptance scenarios (§8) **before** phase 4 onward wires any real call site to
+actually dispatch under a reservation. Wiring dispatch first and reconciliation later would mean real
+reservations could enter `dispatched`/`uncertain` states with no sweep yet able to resolve them.
+
+## 5. Mandatory correction 5 — constraints reaffirmed, nothing new introduced
+
+No change proposed to: the 65% target gross margin, SAR 0.01 credit value, `creditsFor`'s rounding contract,
+the 300-credit/7-day signup trial's size or mechanism, or the existing configurable per-task budget semantics
+(§7 of the prior revision — the task-budget check now additionally counts outstanding reservations, which is
+a correction already accepted in V2 and not revisited here). Infrastructure stays Postgres-on-Neon,
+application code on Vercel, no Redis, no new microservice, no new paid service — every new table in this
+document (`credit_reservations`, `credit_reservation_lots`, `provider_dispatch_claims`) is an ordinary
+Postgres table reached through the same `db.ts` pool every other table already uses, and the backstop sweep
+reuses this codebase's existing scheduled-task infrastructure. Migration numbering preflight: §0.
+
+## 6. Updated invariants (supersedes the prior revision's §10; additions marked **new**)
 
 1. For every `credit_lots` row, at every instant: `0 <= reserved <= remaining`.
 2. For every account, at every instant: `spendableTotal(account) >= sum(reserved across that account's spendable lots)`.
-   (Follows from 1, summed.)
 3. A `credit_ledger_entries` row is written only for real, final, settled consumption — never for a reservation
-   taken or released. (Unchanged from V1/today.)
+   taken, extended or released.
 4. `billing_accounts` is locked before `credit_reservations`/`credit_reservation_lots`, which are locked before
-   `credit_lots`, in every function that touches more than one — no exceptions (§1.3).
-5. A reservation's `idempotency_key` is unique and derived only from information available before dispatch
-   (§3.1) — never from a provider request id.
-6. `actualCredits <= estimated_credits` for every settlement that follows a bound computed per §5, except a
-   logic error elsewhere in pricing (defensive case only, never expected in normal operation).
+   `credit_lots`, in every function that touches more than one.
+5. A reservation's identity (and every dispatch claim under it) is derived only from information available
+   before dispatch — never from a provider request id.
+6. **New:** whether a reservation counts toward an account's `held` total is governed solely by its `status`
+   (`reserved`/`dispatched`/`uncertain`) — never by comparing `expires_at` to the current time. `expires_at`
+   only schedules when the backstop sweep looks at a row.
 7. A reservation in `uncertain` is never automatically moved to `released` or `settled` by a scheduled process
-   (§4.2) — only by an explicit, audited operator action, or by a later idempotent settlement call that
-   independently proves the actual cost.
+   — only by an explicit, audited operator action, or a later idempotent settlement that independently proves
+   the actual cost from durable evidence (`usage_records` via `provider_dispatch_claims`, §4.2).
 8. Settlement re-prices using the rate card / FX / settings versions frozen on the reservation at
-   authorization time, never versions current as of settlement (§6).
-9. `enforceTaskBudget`'s notion of "used" for a reservation-backed call includes both charged ledger entries
-   and outstanding (`reserved`/`dispatched`/`uncertain`) reservations for that task (§7).
+   authorization time.
+9. `enforceTaskBudget`'s "used" figure for a reservation-backed call includes charged ledger entries and
+   outstanding reservations for that task.
+10. **New:** for one execution, `dispatch_seq` is claimed strictly once each (`provider_dispatch_claims`'s
+    unique constraint) — a given dispatch is never sent by more than one process, even under a lease handoff
+    or a retried outer request.
+11. **New:** for one execution, the sum of its dispatches' actual costs (via `usage_records`, where linked)
+    never exceeds the sum of their individual authorizations (`extendReservation` calls) — i.e. the attempt's
+    total `estimated_credits` is always `>=` its eventual `actualCredits`, by construction per §2, not by
+    hope.
+12. **New:** a content-addressed execution's settlement identity includes its cache generation; two
+    executions of identical content across a cache-expiry boundary never share an idempotency key.
 
-## 11. Migration and rollback plan
+## 7. Updated state machine (reservation-level; dispatch-level claims are a separate, smaller state set)
 
-**Migration 047** (one file, fully additive, no destructive statement):
-`ALTER TABLE credit_lots ADD COLUMN reserved ...` (default `0`, so every existing row is immediately valid and
-every existing query that never mentions `reserved` is unaffected), `CREATE TABLE credit_reservations`,
-`CREATE TABLE credit_reservation_lots`, plus the three indexes in §2.2. No existing table is altered in a way
-that changes its existing columns' meaning; no existing row is rewritten beyond the single new
-default-`0` column.
+Reservation states, transitions unchanged in name from the prior revision (`reserved → dispatched →
+{settled|released|uncertain}`, plus `reserved → expired` for a never-dispatched row past its deadline) — only
+the *trigger* for counting toward `held` changes (§6, invariant 6). Dispatch-claim states are new and simpler:
+`claimed → {resolved: succeeded | resolved: failed | unknown}`. `unknown` is reached only by the backstop sweep
+concluding a claim's owner is gone (lease/claim-holder presumed dead) with no `usage_record_id` ever filled in;
+it feeds the owning reservation toward `uncertain`, never toward an automatic `released`/`settled` (§4.3).
 
-**Rollback:** `DROP TABLE credit_reservation_lots; DROP TABLE credit_reservations; ALTER TABLE credit_lots DROP COLUMN reserved;`
-is safe at any point *before* any call site is wired to call `reserveForAttempt`/`settleReservation` (phase 1
-of §14) — nothing yet depends on the new objects. Once a call site is wired (phase 2+), rollback instead means
-reverting that call site's code to call `enforceCredits`/`chargeAttempt` directly (as it does today) before
-reverting the migration, so no in-flight reservation is ever stranded by a schema rollback out from under live
-traffic. The migration itself is never rolled back while any row in `credit_reservations` has
-`status IN ('reserved','dispatched','uncertain')` — the same discipline this codebase already applies to any
-additive table with live foreign-key referents.
+## 8. Test specification — the ten scenarios, updated for incremental authorization and dispatch claims
 
-## 12. Test specification — the ten acceptance scenarios
+| # | Scenario | What changed from the prior revision's test plan |
+|---|---|---|
+| 1–2 | Original 904/105-credit shortfalls | Unchanged: refused pre-dispatch (now: refused at the *first* `extendReservation` call, not a single upfront estimate). |
+| 3 | Concurrent calls against one account | Unchanged in spirit; additionally assert `credit_reservation_lots` amounts never exceed `lot.remaining` even after several `extendReservation` calls land on the same lot across concurrent attempts. |
+| 4 | Admin deduction while reserved | **New assertion**: run it against a *partially* earmarked lot specifically (not only a fully-earmarked one), to pin §1.3's `debitInTx` take-computation fix — the deduction must take at most `remaining − reserved`, never bare `remaining`. |
+| 5 | Credit expiration during execution | **New assertion**: after the lot expires down to `reserved` and the reservation later settles, assert settlement succeeds via `settleFromReservedLots` reaching that exact (already past-expiry) lot by id — never via the ordinary, expiry-filtered debit path, which this correction proves would fail it. |
+| 6 | Duplicate dispatch and settlement | **New**: additionally call `claimDispatch` twice for the same `(execution_id, dispatch_seq)` and assert the second returns `false` — the concrete fencing test the prior revision's "duplicate settlement" test did not cover (it only tested double-settlement, not double-*dispatch*). |
+| 7 | Provider success followed by a crash | **New**: simulate the crash *before* the checkpoint save but *after* `recordUsage` commits and `usage_record_id` is written onto the claim row; assert the backstop sweep settles correctly from `usage_records` via the claim, with the checkpoint deliberately left stale/incomplete — proving §4.2's fix, not just asserting on the checkpoint-complete case the prior revision tested. |
+| 8 | Pricing change during execution | Unchanged. |
+| 9 | Partial provider failure and fallback | **Rewritten**: assert each candidate actually tried gets its own `claimDispatch` and its own `extendReservation` call (no longer "one estimate covers all candidates"); assert a failed candidate's nonzero recorded cost (§2.4) is folded into the attempt's total rather than assumed zero. |
+| 10 | Zero/insufficient balance | Unchanged: refused before the first dispatch. |
+| **New 11** | Cache expiry re-bills | Embed identical content twice with a forced cache eviction in between; assert two distinct settlement identities, two distinct ledger entries, both for the same `contentKey`. |
+| **New 12** | Unknown-outcome dispatch is not retried blind | Leave a `provider_dispatch_claims` row `claimed`, unresolved, simulate the claimant as gone; assert a resuming process does not send `dispatch_seq` again and instead the reservation surfaces as `uncertain`. |
 
-| # | Scenario | Test approach | Pass condition |
-|---|---|---|---|
-| 1 | Original 904-credit agent shortfall | Fund a workspace with fewer credits than one step attempt's true cost; run the step to completion for real (not mocked-cheap). | `reserveForAttempt` refuses *before* the provider is ever called (`insufficient_credits`-shaped rejection naming the gap); zero provider dispatch; zero shortfall ever recorded, because nothing ran unfunded. |
-| 2 | Original 105-credit web-search shortfall | Same shape, for `webSearch()`'s own reservation path. | Same: refused pre-dispatch, no `billing.charge.shortfall` audit entry. |
-| 3 | Concurrent calls against one shared account | N parallel `reserveForAttempt` calls, each estimate large enough that not all N can fit; assert via the route-handler-level pattern already used in `tests/platform-ai-policy.test.ts`. | Exactly `floor(balance / estimate)` succeed; the rest get a clean `insufficientBy` result; sum of `reserved` across granted ones never exceeds the account's spendable total; no two reservations' lot earmarks double-count the same credits (assert via `credit_reservation_lots` sums per lot `<= lot.remaining`). |
-| 4 | Administrative deduction while credits are reserved | Reserve, then call `deductCredits` for an amount that would otherwise exceed `remaining − reserved`. | `deductCredits` is refused (`insufficient_credits`) for the portion that would eat into the hold; the reservation settles later at its originally-estimated ceiling without a shortfall. |
-| 5 | Credit expiration during execution | Reserve against a lot with `expires_at` in the near future; advance time past it (test clock / direct `expires_at` backdating as other tests in this repo already do); run `expireDueLots`. | The lot's `remaining` drops to exactly `reserved` (not `0`); the open reservation still settles successfully afterward; only once settled does the lot finish expiring to `0` on the next sweep pass. |
-| 6 | Duplicate dispatch and settlement | Call `reserveForAttempt` twice with the same `idempotencyKey` (simulating a retried request); call `settleReservation` twice for the same reservation (simulating a retried settlement, e.g. a flaky network response whose caller doesn't know if it landed). | Second `reserveForAttempt` returns the same `reservationId`, no second earmark. Second `settleReservation` is a no-op (`{ noop: true }`), no second ledger entry, no second `reserved` release. |
-| 7 | Provider success followed by a crash | Reserve, mark `dispatched`, simulate a crash (kill the process / throw before settlement runs) with the step's checkpoint already durably showing the round's cost. | Backstop sweep (layer 2, §4.2) finds the terminal step and settles using the checkpoint's recorded cost — same result as the synchronous flush path would have given. A second variant where the checkpoint does *not* show the cost (crash before that round's own checkpoint save) is asserted separately to land in §4.4's documented residual, not silently miscounted as something reservations claim to fix. |
-| 8 | Pricing change during execution | Reserve against rate-card version N; publish a new rate card (version N+1) or change the FX rate before settlement runs. | Settlement reprices using version N (the frozen versions on the reservation row), verified by asserting the settled amount matches a manual computation against version N's rates, not N+1's. |
-| 9 | Partial provider failure and fallback | An attempt's first candidate fails mid-call (reusing the existing `tests/multi-provider.test.ts`/`tests/claude-provider.test.ts` fake-server fault-injection patterns); a same-provider fallback (or, for a non-sticky call, a cross-provider one) completes the attempt. | Exactly one reservation is opened and exactly one settlement happens for the whole attempt (not one per candidate tried); the estimate was sized correctly per §5's "retries are not multiplied" rule — settlement never reports a shortfall caused by under-sizing for the retried call. |
-| 10 | Zero-balance and insufficient-balance rejection | (a) An account with `total = 0`; (b) an account with `total > 0` but less than one call's worst-case estimate. | Both refused by `reserveForAttempt` before dispatch, both report the correct `insufficientBy` gap, neither produces a provider call or a shortfall audit entry. |
+All twelve run against one isolated, disposable Postgres database with deterministic fake providers (this
+repository's existing fake-HTTP-server pattern in `tests/claude-provider.test.ts`, extended as needed) — no
+paid AI requests, consistent with the directive's instruction for every later implementation phase.
 
-Each test is written against a real, isolated test database (this repository's existing `vitest` + Postgres
-harness — `TEST_DATABASE_URL`, one schema per run, never two `vitest run` invocations against the same test DB
-concurrently, per this session's own established practice), not mocked at the database layer, so the lock
-ordering and earmarking invariants in §10 are exercised against real Postgres row locks, not an in-memory
-approximation of them.
+## 9. Implementation sequence (as given; not yet authorized beyond phase 1)
 
-## 13. Free-tier resource implications
+1. **Read-only repository preflight and migration inventory verification — done this round (§0).**
+2. Reservation schema and wallet primitives (`credit_reservations`, `credit_reservation_lots`,
+   `provider_dispatch_claims`; `earmarkLots`/`reserveForAttempt`/`extendReservation`/`settleFromReservedLots`;
+   the §1.3 `debitInTx` fix) — not started.
+3. Atomic dispatch, settlement and reconciliation (`claimDispatch`, the backstop sweep, the `usage_records`
+   linkage of §4.2) — not started; per §4.4, must complete and pass §8's scenarios before phase 4.
+4. Embedding integration (§3.3's cache-generation identity, the claim-before-dispatch wiring) — not started.
+5. Web-search integration — not started.
+6. Agent execution integration (the round-loop's "can't authorize next call" branch, §2.2) — not started.
+7. Combined PR #41 and #42 regression, on one isolated disposable database, sequential test runs only — not
+   started; the last such run (unrelated to this design, no code from this document involved) is the one
+   already reported: 736/736 passing, `21098d5`, local-only, never pushed.
+8. Commercial, concurrency and crash-recovery acceptance (§8's twelve scenarios as real, executed tests) — not
+   started.
 
-The only "free tier" this codebase has today is the 7-day, 300-credit signup trial
-(`TRIAL_CREDITS`/`TRIAL_DAYS`, promotional wallet, `grantSignupTrial`) — there is no separate unmetered mode.
-Two consequences specific to a small, short-lived balance:
-
-* **A single large-estimate reservation can hold a disproportionate share of a 300-credit balance.** Because
-  §5's bounds are deliberately conservative (worst case, not expected case), a trial workspace's first call
-  against a tier whose `maxTokens` is large could reserve a large fraction of its whole trial grant, briefly
-  blocking a second, smaller call that would have fit once the first settles at its much smaller actual cost.
-  This is a real UX cost of correctness (the same trade-off every authorize/capture system makes), worth
-  surfacing to the owner rather than silently accepting: a trial-specific, lower `maxTokens`/tier ceiling (a
-  product decision, not a billing one) would shrink the worst-case estimate and reduce this effect, but is out
-  of scope for this document to decide on its own.
-* **Reservation expiry must stay inside the trial's own 7-day horizon.** `expires_at` (set per-reservation,
-  generously past that call's own step timeout — §2.2) must never be allowed to exceed the trial lot's own
-  `expires_at`; `reserveForAttempt`'s estimate-sizing step should clamp a new reservation's `expires_at` to
-  `min(defaultLease, backingLot.expires_at)` for a trial-funded reservation specifically, so a reservation
-  against trial credits cannot outlive the trial lot it is holding — otherwise §2.5's "expire down to
-  `reserved`, not to zero" rule would, correctly but surprisingly, keep a sliver of an already-ended trial's
-  credits alive indefinitely waiting for a reservation that should have resolved days earlier. This is a small
-  addition to §2.3's reservation logic, named here because it only matters for a balance this short-lived.
-
-No change is proposed to the trial's size, length, or grant mechanism itself — both points above are about how
-the reservation layer must behave *given* the existing 300-credit/7-day trial, not a proposal to change it.
-
-## 14. Rollout (unchanged in shape from V1; not started)
-
-1. Migration 047 (additive; §11).
-2. `reserveForAttempt`/`settleReservation`/`assertWithinTaskBudget` land in `wallets.ts`, with their own unit
-   tests (§12's ten scenarios, plus the lock-order and earmarking invariants of §10) — no call site wired yet.
-3. `embed()`'s cache + in-flight dedup (§3.3) lands and is verified against the existing
-   `tests/claude-provider.test.ts` test it fixes, independently of the reservation wiring.
-4. Call sites wired one at a time (`embed()` first — smallest blast radius, already has the content-hash
-   identity; then `webSearch()`; then `callModel()`/`chargeStepAttempt`), each verified against the full
-   regression suite before the next.
-5. The backstop sweep (§4.2 layer 2) and the `billing.reservation.uncertain` alert land last, once there are
-   real reservations in flight for it to reconcile.
-
-**Status: not started; awaiting owner sign-off on this revised design before any of it is implemented**, per
-both the original and this directive's own instruction.
-
-## 15. Exact combined revision and regression evidence
-
-No code changed in this round — this document is a design revision only, per the directive's own instruction
-("No implementation, migration, merge or Production deployment... until the revised design is reviewed").
-The evidence already delivered for the frozen, verified revisions stands unchanged:
-
-* PR #41 tip: `4f4e1b870b372db3d99dc27fe8c8e4ceaa64fd5c` (branch `claude/traffic-split-179682098410130`).
-* PR #42 tip: `e552d7877f4de6a855dad7c885b792d08034a20d` (branch `claude/consumption-reduction-1796841952`,
-  this document's own branch — this revision is a new commit on top of that tip, so PR #42's tip moves to
-  this commit; its code is identical to `e552d78`).
-* Local-only integration of the two (`integration-test-pr41-pr42-v2`, never pushed, merge commit `21098d5`,
-  parents `4f4e1b870b372db3d99dc27fe8c8e4ceaa64fd5c` and `e552d7877f4de6a855dad7c885b792d08034a20d`): clean
-  merge, zero conflicts; `tsc --noEmit` clean; `eslint` 0 errors (12 pre-existing, unrelated warnings); full
-  `vitest` regression 736/736 passing across 73 files, 48 migrations applied, against one isolated,
-  disposable database, run strictly sequentially (never two `vitest` invocations against the same test DB at
-  once).
-
-Once this V2 design is reviewed and implementation is separately authorized, the next integration report will
-cover the actual `reserveForAttempt`/`settleReservation` code, migration 047, and the ten §12 scenarios as
-real, executed tests with their own pass/fail evidence — none of that exists yet, and this document does not
-claim otherwise.
+**No commit implementing any of phases 2–8 will be pushed, no migration will run, nothing will merge or
+deploy, without separate, explicit authorization**, per the directive's closing instruction. This document's
+own change (the design revision you are reading) is not itself an implementation commit — it changes no
+application code, no schema, no running system.
