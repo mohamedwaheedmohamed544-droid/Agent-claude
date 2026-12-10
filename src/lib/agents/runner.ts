@@ -432,11 +432,19 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     cp.messages.push({ role: "user", content: BUDGET_EXHAUSTED_MSG });
   }
   compact();
+  // stickyProvider matters here exactly as much as it does in the round loop above: cp.messages at this point can
+  // already hold earlier rounds' provider-specific content (e.g. a signed Anthropic thinking block), and this final
+  // call is sent the same `tools` array and message history under routing="split" — a fresh weighted roll here could
+  // land on a different provider than the one that produced that history, the very case stickyProvider exists to
+  // prevent. cp.conversationProvider is already set by the time this branch runs on every real path (at least one
+  // round in the loop above must have completed to reach MAX_ROUNDS), but the `??=` below is kept for defence on a
+  // checkpoint that somehow reaches here before any round recorded a provider.
   const final = await chat({
     system: cp.system, systemStableChars: cp.systemStableChars, messages: cp.messages, tools, tier: cp.tier ?? agent.tier, modelOverride: agent.modelOverride,
-    provider: agent.provider, classification: cp.classification ?? "internal",
+    provider: agent.provider, classification: cp.classification ?? "internal", stickyProvider: cp.conversationProvider ?? null,
     ctx: { ...callCtx, purpose: "agent_step_final" },
   });
+  cp.conversationProvider ??= final.provider;
   spent(final);
   const output = redactSecrets((final.content ?? "").trim());
   if (!output) throw new Error("Agent returned an empty result");

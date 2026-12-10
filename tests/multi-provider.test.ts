@@ -537,6 +537,25 @@ describe("Traffic split routing (Blueprint §8.4 extension)", () => {
       expect(d.candidates[0].provider).toBe("google");
     });
 
+    it("never offers a cross-provider fallback candidate once sticky, even when the workspace's own fallback scope allows one", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced", fallback: "approved_providers" } });
+      // Baseline, no sticky provider: fallback: "approved_providers" means a non-first candidate from a different
+      // provider is a normal, expected part of the candidate list.
+      const noSticky = await route({ workspaceId: u.workspaceId, settings, tier: "standard" });
+      expect(noSticky.candidates.some((c) => c.provider !== noSticky.candidates[0].provider)).toBe(true);
+      // Sticky to google: callModel() sends req.messages — which can hold content bound to google specifically,
+      // such as a signed Anthropic thinking block in a real conversation — to each candidate in turn on an
+      // availability error. A cross-provider candidate here would mean genuinely falling back mid-call to a
+      // provider that was never meant to see this conversation's history, the exact risk stickyProvider exists to
+      // prevent. Only candidates for the sticky provider itself (its own fallback model/tiers) remain.
+      const sticky = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(sticky.candidates.every((c) => c.provider === "google")).toBe(true);
+      // openai is still a generally approved, usable provider — just never offered as a fallback for this one
+      // sticky call — so it is not reported as excluded either.
+      expect(sticky.excluded).not.toContainEqual(expect.objectContaining({ provider: "openai" }));
+    });
+
     it("end to end through chat(): a later call in the same conversation is pinned to the first call's provider, even when the roll would otherwise flip it", async () => {
       const u = await makeUser();
       await fundWorkspace(u.workspaceId);

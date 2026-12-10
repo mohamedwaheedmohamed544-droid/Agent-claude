@@ -287,7 +287,14 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   // Same-provider fallbacks: the configured fallback model (Anthropic) and the provider's other tiers.
   if (first === "anthropic") add("anthropic", resolveModels(r.settings).fallback ?? "", "configured fallback model");
   for (const t of ["standard", "advanced", "fast"] as const) add(first, reg.find((m) => m.provider === first && m.tier === t)!.model, "same-provider fallback");
-  if (ai.fallback === "approved_providers" && !pinned) {
+  // Cross-provider fallback is never offered once a conversation is sticky (see RouteInput.stickyProvider), whatever
+  // the workspace's own fallback scope says: this call's candidate list is the actual, ordered sequence callModel()
+  // tries in turn on an availability error, each one sent req.messages verbatim — and messages bound to the sticky
+  // provider (e.g. a signed Anthropic thinking block) would corrupt or crash a different provider's adapter just as
+  // surely falling back to it mid-call as being sent to it on a later round would. Only the sticky provider's own
+  // fallback model and tiers (added above) remain as candidates; if all of those fail too, the call fails outright
+  // rather than silently crossing providers.
+  if (ai.fallback === "approved_providers" && !pinned && !sticky) {
     for (const p of ordered.slice(1)) add(p, modelFor(p), `fallback to approved provider ${ADAPTERS[p].label}${substituted(p)}`);
   }
 

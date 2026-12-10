@@ -4,6 +4,7 @@
  * every change is validated and audited. Real PostgreSQL, mock AI.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 import { query, queryOne } from "@/lib/db";
 import { isModelBlocked, getPlatformAiPolicy, getWorkspaceAiPolicy, resetPlatformAiPolicyCache, setToolEnabled, updatePlatformAiPolicy, updateWorkspaceAiPolicy } from "@/lib/platform/ai-policy";
 import { registry, route } from "@/lib/ai/router";
@@ -12,7 +13,12 @@ import { cacheGet, cacheKey, cachePut, policyFingerprint } from "@/lib/optimizer
 import { evalTargets } from "@/lib/ai/evaluation";
 import { webSearch } from "@/lib/ai/llm";
 import { globallyEnabledTools, syncToolRegistry } from "@/lib/tools/registry";
+import { createSession } from "@/lib/auth/session";
+import * as settingsRoute from "@/app/api/settings/route";
 import { makeUser } from "./helpers";
+
+// settingsRoute.PATCH reads cookies through next/headers; outside a request we authenticate with a bearer token.
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined, set: () => {}, delete: () => {} }) }));
 
 const both = parseSettings({ ai: { approvedProviders: ["anthropic", "openai"], fallback: "approved_providers" } });
 const reg = registry(both);
@@ -251,6 +257,32 @@ describe("Per-workspace AI policy (admin)", () => {
     const after = await getWorkspaceAiPolicy(u.workspaceId);
     expect(after.approvedProviders).toEqual(["anthropic", "openai"]);
     expect(after.routing).toBe("cost");
+  });
+
+  it("locks the same row against the general settings API too: locking only the AI-policy side is not enough to stop the other writer from clobbering it", async () => {
+    const u = await makeUser();
+    const token = (await createSession(u.userId)).token;
+    const patchGeneralSettings = (body: unknown) => settingsRoute.PATCH(
+      new NextRequest("http://localhost/api/settings", {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-nexus-workspace": u.workspaceId },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({}) },
+    );
+    // /api/settings's PATCH replaces the whole settings column too (ai carried through from its own read of
+    // `current`, unchanged — see route.ts), so without BOTH writers locking the same row, this general-settings
+    // write racing the AI-policy write below would silently discard whichever one committed first, exactly like
+    // the previous test but across the two different API surfaces instead of two calls to the same one.
+    const [, settingsRes] = await Promise.all([
+      updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { approvedProviders: ["anthropic", "openai"], routing: "cost" }, actorLabel: "admin-panel", reason: "enable openai, switch to cost routing" }),
+      patchGeneralSettings({ maxParallelSteps: 5 }),
+    ]);
+    expect(settingsRes.status).toBe(200);
+    const after = await getWorkspaceSettings(u.workspaceId);
+    expect(after.ai.approvedProviders).toEqual(["anthropic", "openai"]); // the AI-policy change survived
+    expect(after.ai.routing).toBe("cost");
+    expect(after.maxParallelSteps).toBe(5); // the general-settings change survived too — neither writer lost
   });
 
   it("what the admin sets here is exactly what the router enforces — wired end to end, not just stored", async () => {

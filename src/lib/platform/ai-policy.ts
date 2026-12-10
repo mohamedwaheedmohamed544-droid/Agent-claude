@@ -140,9 +140,11 @@ export async function updateWorkspaceAiPolicy(a: { workspaceId: string; patch: A
     // /api/settings's own general settings write, which replaces the same JSONB column) each read the same stale
     // `current` snapshot and the one that commits last silently discards the other's change to *any* part of
     // settings, not just `ai` — a classic unlocked read-modify-write on a column replaced wholesale below. Mirrors
-    // wallets.ts's lockAccount/debitInTx pattern for the same reason. The broader settings subsystem (onboarding,
-    // emergency-stop, /api/settings's general PATCH) has the same unlocked pattern pre-existing elsewhere and is
-    // left as-is here: fixing it is a larger, separate change out of scope for this one.
+    // wallets.ts's lockAccount/debitInTx pattern for the same reason. /api/settings's own general PATCH takes the
+    // same row lock (via getWorkspaceSettings's forUpdate option) so the two writers actually serialize against
+    // each other, not just against themselves — locking only one side would leave the other free to still clobber
+    // it. The broader settings subsystem beyond these two writers (onboarding, emergency-stop's own route) keeps
+    // the same unlocked pattern pre-existing elsewhere and is left as-is: a larger, separate change out of scope here.
     const current = await loadWorkspaceSettings(a.workspaceId, c, true);
     const next = WorkspaceSettingsSchema.shape.ai.parse({
       ...current.ai, ...patch,

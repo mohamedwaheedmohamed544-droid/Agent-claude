@@ -112,7 +112,14 @@ export function parseSettings(raw: unknown): WorkspaceSettings {
   return WorkspaceSettingsSchema.parse(kept);
 }
 
-export async function getWorkspaceSettings(workspaceId: string, client?: Queryable): Promise<WorkspaceSettings> {
-  const row = await queryOne<{ settings: unknown }>("SELECT settings FROM workspaces WHERE id=$1", [workspaceId], client);
+/**
+ * `forUpdate`: appends `FOR UPDATE`, locking the workspace row for the rest of the caller's transaction (pass a
+ * transaction client as `client`). A caller that reads settings here, then later writes the whole `settings` column
+ * back (a read-modify-write), must set this — otherwise a concurrent writer doing the same can silently discard its
+ * change or have its own discarded. See updateWorkspaceAiPolicy (platform/ai-policy.ts) and /api/settings's PATCH,
+ * which both lock the same row this way so neither can clobber the other.
+ */
+export async function getWorkspaceSettings(workspaceId: string, client?: Queryable, forUpdate = false): Promise<WorkspaceSettings> {
+  const row = await queryOne<{ settings: unknown }>(`SELECT settings FROM workspaces WHERE id=$1${forUpdate ? " FOR UPDATE" : ""}`, [workspaceId], client);
   return parseSettings(row?.settings);
 }
