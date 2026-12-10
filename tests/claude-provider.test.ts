@@ -15,7 +15,8 @@ import { fundWorkspace, makeUser } from "./helpers";
 
 type Captured = { headers: http.IncomingHttpHeaders; body: Record<string, unknown> };
 const captured: Captured[] = [];
-let nextResponses: Array<{ blocks: Array<Record<string, unknown>>; stop: string; usage?: Record<string, unknown> }> = [];
+/** delayMs: holds the response open before writing anything, so a test can race a second call against this one while it is still genuinely in flight. */
+let nextResponses: Array<{ blocks: Array<Record<string, unknown>>; stop: string; usage?: Record<string, unknown>; delayMs?: number }> = [];
 let nextError: { status: number; body: unknown } | null = null;
 let server: http.Server;
 const saved: Record<string, string | undefined> = {};
@@ -37,27 +38,30 @@ beforeAll(async () => {
         return;
       }
       const next = nextResponses.shift() ?? { blocks: [{ type: "text", text: "ok" }], stop: "end_turn" };
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      sse(res, "message_start", { message: { id: "msg_test", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 50, cache_creation_input_tokens: 0, ...(next.usage ?? {}) } } });
-      next.blocks.forEach((b, index) => {
-        if (b.type === "text") {
-          sse(res, "content_block_start", { index, content_block: { type: "text", text: "", ...(b.citations ? { citations: [] } : {}) } });
-          sse(res, "content_block_delta", { index, delta: { type: "text_delta", text: b.text } });
-          for (const c of (b.citations as unknown[]) ?? []) sse(res, "content_block_delta", { index, delta: { type: "citations_delta", citation: c } });
-        } else if (b.type === "tool_use") {
-          sse(res, "content_block_start", { index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
-          sse(res, "content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(b.input) } });
-        } else if (b.type === "thinking") {
-          sse(res, "content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } });
-          sse(res, "content_block_delta", { index, delta: { type: "signature_delta", signature: b.signature } });
-        } else {
-          sse(res, "content_block_start", { index, content_block: b });
-        }
-        sse(res, "content_block_stop", { index });
-      });
-      sse(res, "message_delta", { delta: { stop_reason: next.stop, stop_sequence: null }, usage: { output_tokens: 40 } });
-      sse(res, "message_stop", {});
-      res.end();
+      const respond = () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        sse(res, "message_start", { message: { id: "msg_test", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 50, cache_creation_input_tokens: 0, ...(next.usage ?? {}) } } });
+        next.blocks.forEach((b, index) => {
+          if (b.type === "text") {
+            sse(res, "content_block_start", { index, content_block: { type: "text", text: "", ...(b.citations ? { citations: [] } : {}) } });
+            sse(res, "content_block_delta", { index, delta: { type: "text_delta", text: b.text } });
+            for (const c of (b.citations as unknown[]) ?? []) sse(res, "content_block_delta", { index, delta: { type: "citations_delta", citation: c } });
+          } else if (b.type === "tool_use") {
+            sse(res, "content_block_start", { index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
+            sse(res, "content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(b.input) } });
+          } else if (b.type === "thinking") {
+            sse(res, "content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } });
+            sse(res, "content_block_delta", { index, delta: { type: "signature_delta", signature: b.signature } });
+          } else {
+            sse(res, "content_block_start", { index, content_block: b });
+          }
+          sse(res, "content_block_stop", { index });
+        });
+        sse(res, "message_delta", { delta: { stop_reason: next.stop, stop_sequence: null }, usage: { output_tokens: 40 } });
+        sse(res, "message_stop", {});
+        res.end();
+      };
+      if (next.delayMs) setTimeout(respond, next.delayMs); else respond();
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -562,6 +566,88 @@ describe("Claude provider (real SDK path, local fake API)", () => {
       // A resolved-model change is a cache miss, not a hit on the first model's stale entry.
       expect(captured.length - before).toBe(2);
       expect(second.answer).not.toBe(first.answer);
+    } finally {
+      delete process.env.ANTHROPIC_SEARCH_MODEL;
+    }
+  });
+
+  // ───────────────────────── Final remediation: policy-fingerprint dedup identity, classification rejection, mid-flight policy change ─────────────────────────
+
+  it("an unrecognized classification label is rejected outright, not silently downgraded to a lower level", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    // A typo'd or otherwise unrecognized label must never be treated as governable data by quietly substituting a
+    // default — see cacheLevel's own fallback, which exists only to decide cacheability, not enforcement.
+    await expect(webSearch("garbled classification query", { workspaceId: u.workspaceId, purpose: "web_search", classification: "ultra-secret-typo" }))
+      .rejects.toMatchObject({ status: 400, code: "invalid_classification" });
+    expect(captured.length).toBe(before); // never reached the provider
+    // null/undefined/empty are a genuine absence of a label, not a garbled one, and still default to "internal".
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Defaulted to internal." }] }];
+    const r = await webSearch("unlabeled classification query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(r.answer).toContain("Defaulted to internal");
+  });
+
+  it("an in-flight search is never joined by a caller under a different workspace AI policy, even for the identical query/model/classification", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" }, routing: "balanced" })]);
+    const before = captured.length;
+    // The first call's response is held open by the fake server so it is still a genuinely unresolved promise in
+    // dedupeInFlightSearch's map when the second call's own policy check runs below.
+    nextResponses = [{ stop: "end_turn", delayMs: 250, blocks: [{ type: "text", text: "Answer under the first policy." }] }];
+    const pFirst = webSearch("policy identity dedup query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    await new Promise((r) => setTimeout(r, 40));
+    // Only `routing` changes (not approvedProviders/classificationCeiling, so the per-caller governance checks and
+    // the resolved model/classification stay identical for both calls) — enough on its own to change
+    // policyFingerprint(settings), since it hashes the whole `ai` object. (routing is one of "quality"|"balanced"|
+    // "cost" — see WorkspaceSettingsSchema.shape.ai; an invalid value here would silently reset the whole `ai`
+    // field to defaults, masking the very policy change this test depends on.)
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" }, routing: "quality" })]);
+    nextResponses.push({ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the second policy." }] });
+    const second = await webSearch("policy identity dedup query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    const first = await pFirst;
+    // Same query, same resolved model, same classification — yet two genuinely separate provider calls, because the
+    // policy fingerprint differs between them. Before the fix, the second call would have joined the first's
+    // still-running in-flight promise (same searchKey) despite answering to a different policy snapshot.
+    expect(captured.length - before).toBe(2);
+    expect(first.answer).not.toBe(second.answer);
+  });
+
+  it("a policy change while a search is still in flight never changes that search's own resolved model or classification", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" } })]);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", delayMs: 250, blocks: [{ type: "text", text: "Answer resolved under the original policy." }] }];
+    const pending = webSearch("mid-flight policy change query", { workspaceId: u.workspaceId, purpose: "web_search", classification: "confidential" });
+    await new Promise((r) => setTimeout(r, 40));
+    // Tighten the ceiling (confidential no longer allowed) and change the search model, both while the call above is
+    // still running — neither must retroactively affect it: model and classification were resolved once, before the
+    // provider call, and passed by value into runWebSearch, never re-read from live settings mid-flight.
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "internal", openai: "internal", google: "internal" } })]);
+    process.env.ANTHROPIC_SEARCH_MODEL = "claude-some-other-search-model";
+    try {
+      const result = await pending;
+      expect(result.answer).toContain("original policy"); // the already-running call completed, unaffected
+      expect(captured.length - before).toBe(1);
+      const row = await queryOne<{ classification: string; model: string; policy_hash: string }>(
+        "SELECT classification, model, policy_hash FROM llm_cache WHERE workspace_id=$1 AND purpose='web_search'", [u.workspaceId]);
+      // The cache entry it wrote reflects what was resolved at its own start, not the change made while in flight.
+      expect(row!.classification).toBe("confidential");
+      expect(row!.model).not.toBe("claude-some-other-search-model");
+      // A brand-new call made after the change is governed by the new policy going forward: confidential data is
+      // now rejected (enforcement is prospective, not retroactive on a call already running)...
+      await expect(webSearch("mid-flight policy change query 2", { workspaceId: u.workspaceId, purpose: "web_search", classification: "confidential" }))
+        .rejects.toMatchObject({ status: 403, code: "no_approved_provider" });
+      // ...and an allowed classification now resolves under the new model.
+      nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the new policy and model." }] }];
+      const afterChange = await webSearch("mid-flight policy change query 3", { workspaceId: u.workspaceId, purpose: "web_search", classification: "internal" });
+      expect(afterChange.answer).toContain("new policy and model");
     } finally {
       delete process.env.ANTHROPIC_SEARCH_MODEL;
     }

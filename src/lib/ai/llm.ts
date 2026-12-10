@@ -6,7 +6,7 @@ import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings, type WorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
-import { permits, type Level } from "../security/classification";
+import { isLevel, permits, type Level } from "../security/classification";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
@@ -458,6 +458,16 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   if (platform.disabledProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is disabled for the platform.");
   }
+  // ctx.classification: null/undefined/empty is a genuine absence of a label and defaults to "internal" (matches
+  // cacheLevel's own default below). Anything else must be a recognized Level — an unrecognized label (a typo, a
+  // stale value from a removed level, or a value from a system that hasn't rolled out a newer one) is rejected
+  // outright rather than silently treated as governable data: cacheLevel's own `?? "internal"` fallback below exists
+  // only to decide whether an entry is *cacheable* (never cache an unrecognized label — see cacheLevel's own doc
+  // comment), and must never be reused to decide the governance check that follows, since a careless reuse quietly
+  // substitutes a real, unverified classification for a safe, low default rather than refusing to guess.
+  if (ctx.classification != null && ctx.classification !== "" && !isLevel(ctx.classification)) {
+    throw new AppError(400, "invalid_classification", `Unrecognized data classification "${ctx.classification}"; refusing to guess its governance level.`);
+  }
   // The classification of the data behind this call (the agent's own accumulated step classification, same value
   // chat()/route() enforce against — see RouteInput.classification): web search sends the caller's query text
   // straight to Anthropic, so it is gated by the exact same per-provider ceiling a chat call would be, not left
@@ -511,8 +521,14 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   }
   // Join an identical search already in flight for this workspace (see dedupeInFlightSearch) instead of running the
   // budget/credit checks and the provider call a second time — this is what actually prevents the duplicate-charge
-  // case, not a lock around charging: there is only ever one real call per key to join.
-  return dedupeInFlightSearch(ctx.workspaceId, searchKey, () => runWebSearch(q, ctx, model, settings, searchKey, searchCheck, searchPolicyHash));
+  // case, not a lock around charging: there is only ever one real call per key to join. The dedup identity includes
+  // searchPolicyHash on top of searchKey (which already covers model/classification — see above): without it, two
+  // callers whose query/model/classification happen to match, but whose workspace AI policy differs (e.g. an admin
+  // changed approvedProviders or a classification ceiling between the two calls), could still be joined to the same
+  // in-flight promise and share its answer and its single charge, even though each must be governed by its own
+  // policy snapshot. Including it here, not just in cacheCheck's policyHash validation on the cache row, closes the
+  // gap for the in-flight (pre-cache-write) window specifically.
+  return dedupeInFlightSearch(ctx.workspaceId, `${searchKey}:${searchPolicyHash}`, () => runWebSearch(q, ctx, model, settings, searchKey, searchCheck, searchPolicyHash));
 }
 
 async function runWebSearch(
