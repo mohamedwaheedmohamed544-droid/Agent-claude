@@ -4,7 +4,7 @@
  * ordering, health-based skipping, and fallbacks that never leave the approved list.
  * These fakes verify request/response translation; they are not evidence that a real account works.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson } from "@/lib/ai/llm";
@@ -497,6 +497,65 @@ describe("Traffic split routing (Blueprint §8.4 extension)", () => {
     const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", trafficSplit: { openai: 1, google: 99 } } });
     const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", agentProvider: "openai", rand: () => 0.999 });
     expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
+  });
+
+  // PR#41 correction: route() re-rolls the weighted split on every call with no memory of earlier rounds. Without
+  // stickyProvider, two rounds of one non-pinned agent's multi-round step could land on two different providers,
+  // and the step's message history (built from provider A's response) would then be sent to provider B — notably
+  // a signed Anthropic thinking block, whose signature is meaningless (and invalid) to any other provider.
+  describe("stickyProvider (PR#41 correction: mid-conversation provider switching)", () => {
+    it("overrides the weighted roll entirely, however the dice would otherwise land", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 99, google: 1 } } });
+      for (const rand of [() => 0, () => 0.01, () => 0.99]) {
+        const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google", rand });
+        expect(d.candidates[0].provider).toBe("google");
+        expect(d.candidates[0].reason).toContain("sticky");
+      }
+    });
+
+    it("is never confused with an agent-level pin: it does not claim the 'agent policy' reason", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced" } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(d.candidates[0].reason).not.toContain("agent policy");
+    });
+
+    it("is ignored (never throws) once the sticky provider is no longer allowed, and routes normally instead", async () => {
+      const u = await makeUser();
+      // Only openai is approved now; a conversation that started on google (recorded before the policy changed)
+      // must not fail outright just because its sticky provider fell out of the approved list.
+      const settings = parseSettings({ ai: { approvedProviders: ["openai"], routing: "balanced" } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
+    });
+
+    it("a preferred provider does not override stickiness; the conversation's own provider still wins", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", preferredProvider: "openai", trafficSplit: { openai: 50, google: 50 } } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google", rand: () => 0.5 });
+      expect(d.candidates[0].provider).toBe("google");
+    });
+
+    it("end to end through chat(): a later call in the same conversation is pinned to the first call's provider, even when the roll would otherwise flip it", async () => {
+      const u = await makeUser();
+      await fundWorkspace(u.workspaceId);
+      await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 50, google: 50 } });
+      const randSpy = vi.spyOn(Math, "random");
+      try {
+        randSpy.mockReturnValueOnce(0.01); // round 1's roll: openai
+        const round1 = await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } });
+        expect(round1.provider).toBe("openai");
+        randSpy.mockReturnValueOnce(0.99); // round 2's roll, uncorrected, would land on google
+        const round2 = await chat({
+          system: "s", messages: [{ role: "user", content: "x" }], stickyProvider: round1.provider,
+          ctx: { workspaceId: u.workspaceId, purpose: "test" },
+        });
+        expect(round2.provider).toBe("openai"); // pinned to round 1's provider, not the fresh roll
+      } finally {
+        randSpy.mockRestore();
+      }
+    });
   });
 });
 

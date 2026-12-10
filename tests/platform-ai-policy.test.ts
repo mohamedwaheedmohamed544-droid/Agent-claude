@@ -238,6 +238,21 @@ describe("Per-workspace AI policy (admin)", () => {
     await expect(updateWorkspaceAiPolicy({ workspaceId: "00000000-0000-0000-0000-000000000000", patch: { routing: "cost" }, actorLabel: "admin-panel", reason: "test" })).rejects.toMatchObject({ status: 404 });
   });
 
+  it("locks the settings row for the whole update: two concurrent patches never drop one another's change", async () => {
+    const u = await makeUser();
+    // Without a row lock around the read-modify-write below, both calls read the same stale `current` settings
+    // snapshot and whichever commits last silently overwrites the other's change — and since the UPDATE replaces
+    // the whole settings JSONB column (not just the `ai` key), a concurrent change to *any* other part of settings
+    // would be lost the same way, not just the field this patch touches.
+    await Promise.all([
+      updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { approvedProviders: ["anthropic", "openai"] }, actorLabel: "admin-panel", reason: "enable openai" }),
+      updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { routing: "cost" }, actorLabel: "admin-panel", reason: "switch to cost routing" }),
+    ]);
+    const after = await getWorkspaceAiPolicy(u.workspaceId);
+    expect(after.approvedProviders).toEqual(["anthropic", "openai"]);
+    expect(after.routing).toBe("cost");
+  });
+
   it("what the admin sets here is exactly what the router enforces — wired end to end, not just stored", async () => {
     const u = await makeUser();
     await updateWorkspaceAiPolicy({ workspaceId: u.workspaceId, patch: { approvedProviders: ["anthropic", "openai"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 100 } }, actorLabel: "admin-panel", reason: "move all traffic to openai" });

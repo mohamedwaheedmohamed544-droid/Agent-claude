@@ -116,8 +116,8 @@ export const AiPolicyPatch = z.object({
 }).partial().strict();
 export type AiPolicyPatchInput = z.infer<typeof AiPolicyPatch>;
 
-async function loadWorkspaceSettings(workspaceId: string, c?: Parameters<typeof queryOne>[2]) {
-  const row = await queryOne<{ settings: unknown }>("SELECT settings FROM workspaces WHERE id=$1", [workspaceId], c);
+async function loadWorkspaceSettings(workspaceId: string, c?: Parameters<typeof queryOne>[2], forUpdate = false) {
+  const row = await queryOne<{ settings: unknown }>(`SELECT settings FROM workspaces WHERE id=$1${forUpdate ? " FOR UPDATE" : ""}`, [workspaceId], c);
   if (!row) throw notFound("Workspace not found");
   return parseSettings(row.settings);
 }
@@ -136,7 +136,14 @@ export async function updateWorkspaceAiPolicy(a: { workspaceId: string; patch: A
   if (a.reason.trim().length < 3) throw badRequest("A reason is required.");
   const { acknowledgeCostGap, ...patch } = a.patch;
   return transaction(async (c) => {
-    const current = await loadWorkspaceSettings(a.workspaceId, c);
+    // Locks the row for the rest of this transaction: without it, two concurrent PATCHes (or a PATCH racing
+    // /api/settings's own general settings write, which replaces the same JSONB column) each read the same stale
+    // `current` snapshot and the one that commits last silently discards the other's change to *any* part of
+    // settings, not just `ai` — a classic unlocked read-modify-write on a column replaced wholesale below. Mirrors
+    // wallets.ts's lockAccount/debitInTx pattern for the same reason. The broader settings subsystem (onboarding,
+    // emergency-stop, /api/settings's general PATCH) has the same unlocked pattern pre-existing elsewhere and is
+    // left as-is here: fixing it is a larger, separate change out of scope for this one.
+    const current = await loadWorkspaceSettings(a.workspaceId, c, true);
     const next = WorkspaceSettingsSchema.shape.ai.parse({
       ...current.ai, ...patch,
       classificationCeiling: { ...current.ai.classificationCeiling, ...(patch.classificationCeiling ?? {}) },

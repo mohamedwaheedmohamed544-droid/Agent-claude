@@ -131,6 +131,21 @@ export interface RouteInput {
   needsStructured?: boolean;
   /** Source of randomness for routing="split"; defaults to Math.random. Inject a fixed one in tests. */
   rand?: () => number;
+  /**
+   * The provider that answered an earlier round of this same conversation (see runner.ts's Checkpoint.
+   * conversationProvider). When set and still allowed, this call is pinned to it for this call only — the weighted
+   * split roll (and the balanced/cost/quality ordering) never runs — without claiming the "agent policy" pin
+   * reason, since no agent-level pin is actually in force. routing="split" draws a fresh weighted pick on every
+   * call with no memory of which provider answered a prior round; under a non-pinned agent, two different rounds
+   * of one multi-round step can land on two different providers, and a checkpoint's message history (including a
+   * signed Anthropic thinking block from an earlier round) is sent as-is to whichever provider is picked next —
+   * a thinking block's signature is bound to Anthropic and to the exact model/tools it was produced under, so a
+   * different provider receiving it would corrupt or crash the call. Ignored (never throws) if the sticky
+   * provider is no longer allowed (disapproved, disabled, or blocked meanwhile): the call re-routes normally,
+   * accepting that risk rather than refusing to run at all — the same trade-off a mid-task classification change
+   * already makes for routing in general.
+   */
+  stickyProvider?: ProviderId | null;
 }
 export interface Candidate { provider: ProviderId; model: string; reason: string }
 export interface RouteDecision { candidates: Candidate[]; excluded: Array<{ provider: ProviderId; reason: string }>; explanation: string }
@@ -238,7 +253,10 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   // roll, so behave exactly like "balanced" — never throws, never silently drops a provider.
   let splitPick: { provider: ProviderId; weightPct: number } | null = null;
   let ordered: ProviderId[];
-  if (ai.routing === "split" && !ai.preferredProvider && allowed.length > 1) {
+  const sticky = r.stickyProvider && allowed.includes(r.stickyProvider) ? r.stickyProvider : null;
+  if (sticky) {
+    ordered = [sticky, ...balancedOrder(allowed.filter((p) => p !== sticky))];
+  } else if (ai.routing === "split" && !ai.preferredProvider && allowed.length > 1) {
     const weights: Array<[ProviderId, number]> = allowed.map((p) => [p, Math.max(0, ai.trafficSplit[p] ?? 0)]);
     const total = weights.reduce((s, [, w]) => s + w, 0);
     const chosen = total > 0 ? weightedPick(weights, r.rand) : null;
@@ -260,9 +278,11 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
     const wanted = agentModelFor(p) || reg.find((m) => m.provider === p && m.tier === r.tier)!.model;
     return wanted !== modelFor(p) ? `; ${capabilityGap(wanted, needs)}, using ${modelFor(p)}` : "";
   };
-  const routingReason = splitPick && first === splitPick.provider
-    ? `traffic split (${splitPick.weightPct}% weight this call)`
-    : `${ai.routing} routing`;
+  const routingReason = sticky && first === sticky
+    ? "same provider as the rest of this conversation (sticky)"
+    : splitPick && first === splitPick.provider
+      ? `traffic split (${splitPick.weightPct}% weight this call)`
+      : `${ai.routing} routing`;
   add(first, modelFor(first), `${routingReason}; ${r.tier} tier; ${level} data allowed for ${ADAPTERS[first].label}${pinned ? "; agent policy" : ""}${substituted(first)}`);
   // Same-provider fallbacks: the configured fallback model (Anthropic) and the provider's other tiers.
   if (first === "anthropic") add("anthropic", resolveModels(r.settings).fallback ?? "", "configured fallback model");

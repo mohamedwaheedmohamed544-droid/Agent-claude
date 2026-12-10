@@ -7,6 +7,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { randomUUID } from "node:crypto";
 import { query, queryOne } from "../db";
 import { chat, type ChatMessage, type ToolSpec } from "../ai/llm";
+import type { ProviderId } from "../ai/providers/types";
 import { billingScopeOf } from "../billing/customer";
 import { getBillingSettings } from "../billing/settings";
 import { creditsFor } from "../billing/pricing";
@@ -89,6 +90,16 @@ export interface Checkpoint {
    * it removes any dependence on live agent config at resume time, the same reasoning as freezing `tools`.
    */
   systemStableChars?: number;
+  /**
+   * The provider that answered this step's first round, frozen for the rest of the step's life (never reset on a
+   * retry, like `tools`/`systemStableChars` — a retry keeps `messages`, so an attempt that starts a new attemptId
+   * can still be resending round 1's history). Under routing="split", `route()` draws a fresh weighted pick on
+   * every call with no memory of earlier rounds, so without this a later round could land on a different
+   * provider than an earlier one and be sent that earlier round's provider-specific content (e.g. a
+   * cryptographically-signed Anthropic thinking block) verbatim — see RouteInput.stickyProvider. Absent on a
+   * checkpoint written before this field existed, or before any round has completed; passed through as-is once set.
+   */
+  conversationProvider?: ProviderId | null;
   messages: ChatMessage[];
   pendingResults: Anthropic.Beta.BetaToolResultBlockParam[];
   rounds: number;
@@ -391,11 +402,15 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
     compact();
     const res = await chat({
       system: cp.system, systemStableChars: cp.systemStableChars, messages: cp.messages, tools, tier: cp.tier ?? agent.tier, modelOverride: agent.modelOverride,
-      provider: agent.provider, classification: cp.classification ?? "internal",
+      provider: agent.provider, classification: cp.classification ?? "internal", stickyProvider: cp.conversationProvider ?? null,
       ctx: { ...callCtx, purpose: "agent_step" },
     });
     lastModel = res.model;
     spent(res);
+    // Frozen after the first round (see Checkpoint.conversationProvider): every later round of this step is
+    // pinned to the same provider, so a provider-specific block already in cp.messages (e.g. a signed Anthropic
+    // thinking block) is never replayed to a different provider under routing="split".
+    cp.conversationProvider ??= res.provider;
     cp.messages.push({ role: "assistant", content: res.assistantContent as unknown as Anthropic.Beta.BetaContentBlockParam[] });
     await saveCheckpoint(s, cp);
     if (res.toolCalls.length) {
