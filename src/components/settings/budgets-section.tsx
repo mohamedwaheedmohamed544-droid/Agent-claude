@@ -64,6 +64,7 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
   const s = data.settings;
   const init = () => ({
     daily: toStr(s.dailyCreditLimit), monthly: toStr(s.budgets.monthlyCreditLimit), alertAtPct: String(s.budgets.alertAtPct), timezone: s.budgets.timezone,
+    maxPerTask: toStr(s.budgets.maxCreditsPerTask),
     departments: Object.fromEntries(Object.entries(s.budgets.departments).map(([k, v]) => [k, { d: toStr(v.dailyCredits), m: toStr(v.monthlyCredits) }])) as Record<string, { d: string; m: string }>,
     agents: Object.fromEntries(Object.entries(s.budgets.agents).map(([k, v]) => [k, { d: toStr(v.dailyCredits), m: toStr(v.monthlyCredits) }])) as Record<string, { d: string; m: string }>,
   });
@@ -73,13 +74,16 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-sync only when the saved values change
   useEffect(() => setForm(init()), [JSON.stringify(s.budgets), s.dailyCreditLimit]);
 
-  const allValues = [form.daily, form.monthly, ...Object.values(form.departments).flatMap((p) => [p.d, p.m]), ...Object.values(form.agents).flatMap((p) => [p.d, p.m])];
+  const allValues = [form.daily, form.monthly, form.maxPerTask, ...Object.values(form.departments).flatMap((p) => [p.d, p.m]), ...Object.values(form.agents).flatMap((p) => [p.d, p.m])];
   const formValid = allValues.every(valid);
   const pairOf = (rows: Record<string, { d: string; m: string }>) =>
     Object.fromEntries(Object.entries(rows).map(([k, p]) => [k, { dailyCredits: toNum(p.d), monthlyCredits: toNum(p.m) } as Pair]).filter(([, p]) => (p as Pair).dailyCredits || (p as Pair).monthlyCredits));
   const next: Partial<WorkspaceSettings> = {
     dailyCreditLimit: toNum(form.daily) ?? 0,
-    budgets: { monthlyCreditLimit: toNum(form.monthly) ?? 0, alertAtPct: Number(form.alertAtPct), timezone: form.timezone, departments: pairOf(form.departments), agents: pairOf(form.agents) },
+    budgets: {
+      monthlyCreditLimit: toNum(form.monthly) ?? 0, alertAtPct: Number(form.alertAtPct), timezone: form.timezone,
+      departments: pairOf(form.departments), agents: pairOf(form.agents), maxCreditsPerTask: toNum(form.maxPerTask) ?? 0,
+    },
   };
   const dirty = JSON.stringify({ d: next.dailyCreditLimit, b: next.budgets }) !== JSON.stringify({ d: s.dailyCreditLimit, b: { ...s.budgets, departments: pairOf(init().departments), agents: pairOf(init().agents) } });
 
@@ -144,6 +148,9 @@ export function BudgetsSection({ data, onSaved }: { data: SettingsResponse; onSa
             <Select value={form.timezone} disabled={!admin} onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}>
               {[...new Set([form.timezone, ...TIMEZONES])].map((z) => <option key={z} value={z}>{z}</option>)}
             </Select>
+          </Field>
+          <Field label={t("settings.budgets.maxPerTask")} hint={t("settings.budgets.maxPerTaskHint")}>
+            <CreditInput value={form.maxPerTask} onChange={(v) => setForm((f) => ({ ...f, maxPerTask: v }))} disabled={!admin} label={t("settings.budgets.maxPerTask")} />
           </Field>
         </div>
       </Card>

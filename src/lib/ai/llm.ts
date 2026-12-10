@@ -4,12 +4,13 @@ import { query } from "../db";
 import { assertAccountActive } from "../platform/accounts";
 import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
-import { getWorkspaceSettings } from "../settings";
+import { getWorkspaceSettings, type WorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
+import { isLevel, permits, type Level } from "../security/classification";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
-import { enforceBudgets } from "../budgets";
+import { enforceBudgets, enforceTaskBudget } from "../budgets";
 import { CACHEABLE, cacheDrop, cacheGet, cacheKey, cacheLevel, cachePut, policyFingerprint } from "../optimizer/cache";
 import { logEvent } from "../optimizer/policy";
 import { adapter, ProviderError, type ProviderId } from "./providers";
@@ -29,6 +30,8 @@ export interface CallContext {
   taskId?: string | null;
   agentSlug?: string | null;
   purpose: string;
+  /** Highest classification of the data behind this call (default internal). Only webSearch reads it today. */
+  classification?: string | null;
 }
 
 export interface ChatRequest {
@@ -251,6 +254,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
   await assertAccountActive(req.ctx.workspaceId);
   await enforceBudgets(req.ctx.workspaceId, settings, req.ctx.agentSlug ?? null);
+  await enforceTaskBudget(req.ctx.workspaceId, settings, req.ctx.taskId);
   // Mock calls are never priced (no rate card entry for "mock") and so are never charged; blocking them on an empty
   // wallet would serve no billing purpose and would make every mock-mode test depend on wallet fixtures.
   if (!isMockMode()) await enforceCredits((await billingScopeOf(req.ctx.workspaceId)).customer);
@@ -351,6 +355,15 @@ export async function embed(
   texts: string[], ctx: CallContext, inputType: "document" | "query" = "document",
 ): Promise<{ vectors: number[][]; model: string }> {
   if (!texts.length) return { vectors: [], model: "none" };
+  const settings = await getWorkspaceSettings(ctx.workspaceId);
+  // Matches callModel()'s governance, in the same order (emergencyStop, then account state, then the workspace's
+  // own budgets, then the per-task safety threshold — all unconditional, even in mock mode, exactly like a chat
+  // call) — embeddings previously only ever checked the wallet balance, so they bypassed emergency stop, a
+  // suspended/cancelled account, and both budget mechanisms entirely.
+  if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  await assertAccountActive(ctx.workspaceId);
+  await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
+  await enforceTaskBudget(ctx.workspaceId, settings, ctx.taskId);
   if (isMockMode()) return { vectors: texts.map(mockEmbed), model: "mock-embedding" };
   const key = process.env.VOYAGE_API_KEY;
   if (!key) throw new AppError(503, "embeddings_unavailable", "Semantic embeddings are not configured (VOYAGE_API_KEY); keyword search is used instead.");
@@ -402,9 +415,42 @@ export interface WebSearchResult {
   sources: Array<{ title: string; url: string }>;
 }
 
+/** Narrows an arbitrary parsed value to a well-formed WebSearchResult; a cached entry that fails this is corrupt. */
+function isWebSearchResult(v: unknown): v is WebSearchResult {
+  return !!v && typeof v === "object" && typeof (v as WebSearchResult).answer === "string"
+    && Array.isArray((v as WebSearchResult).sources)
+    && (v as WebSearchResult).sources.every((s) => s && typeof s.title === "string" && typeof s.url === "string");
+}
+
+/**
+ * Searches currently paying the provider, keyed by workspace + normalized query, so that several callers asking the
+ * same question at the same moment (e.g. a meeting's simultaneous participant turns, or a retried step racing its
+ * own predecessor) share one provider call and one charge instead of each running the budget/credit checks and the
+ * search independently. This is a process-local join on an in-memory Promise — it does not span multiple server
+ * instances or processes, and it only covers calls that are *already in flight* when a new one arrives; it is not a
+ * new billing-reservation architecture (nothing is locked or pre-debited, and a cache hit still short-circuits
+ * before this map is ever consulted).
+ */
+const inFlightSearches = new Map<string, Promise<WebSearchResult>>();
+
+function dedupeInFlightSearch(workspaceId: string, searchKey: string, run: () => Promise<WebSearchResult>): Promise<WebSearchResult> {
+  const dedupeKey = `${workspaceId}:${searchKey}`;
+  const existing = inFlightSearches.get(dedupeKey);
+  if (existing) return existing;
+  const started = run().finally(() => inFlightSearches.delete(dedupeKey));
+  inFlightSearches.set(dedupeKey, started);
+  return started;
+}
+
 /** Live web search with Claude's `web_search` server tool; returns a cited summary and source list. */
 export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchResult> {
   const settings = await getWorkspaceSettings(ctx.workspaceId);
+  // Checked before even a cache lookup, matching chat()/callModel(): an admin who has hit emergency stop expects
+  // every AI-driven call to halt, cached answers included, not just newly-billed ones.
+  if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  // Matches callModel()'s order (checked right after emergencyStop, before any routing/cache/budget decision): a
+  // suspended or cancelled account starts no new work, cached answers included.
+  await assertAccountActive(ctx.workspaceId);
   if (!settings.ai.approvedProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
   }
@@ -412,13 +458,85 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   if (platform.disabledProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is disabled for the platform.");
   }
+  // ctx.classification: null/undefined/empty is a genuine absence of a label and defaults to "internal" (matches
+  // cacheLevel's own default below). Anything else must be a recognized Level — an unrecognized label (a typo, a
+  // stale value from a removed level, or a value from a system that hasn't rolled out a newer one) is rejected
+  // outright rather than silently treated as governable data: cacheLevel's own `?? "internal"` fallback below exists
+  // only to decide whether an entry is *cacheable* (never cache an unrecognized label — see cacheLevel's own doc
+  // comment), and must never be reused to decide the governance check that follows, since a careless reuse quietly
+  // substitutes a real, unverified classification for a safe, low default rather than refusing to guess.
+  if (ctx.classification != null && ctx.classification !== "" && !isLevel(ctx.classification)) {
+    throw new AppError(400, "invalid_classification", `Unrecognized data classification "${ctx.classification}"; refusing to guess its governance level.`);
+  }
+  // The classification of the data behind this call (the agent's own accumulated step classification, same value
+  // chat()/route() enforce against — see RouteInput.classification): web search sends the caller's query text
+  // straight to Anthropic, so it is gated by the exact same per-provider ceiling a chat call would be, not left
+  // ungated just because this path calls the provider directly instead of through route().
+  const classification: Level = (cacheLevel(ctx.classification) ?? "internal") as Level;
+  if (!permits(settings.ai.classificationCeiling.anthropic, classification)) {
+    throw new AppError(403, "no_approved_provider",
+      `No approved AI provider may process this request (${classification} data). Anthropic: not allowed to receive ${classification} data (ceiling: ${settings.ai.classificationCeiling.anthropic}).`);
+  }
   // Web search calls Claude directly (not through the router), so the platform's blocked models are checked here.
   const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
   if (isModelBlocked(model, platform.blockedModels)) {
     throw new AppError(403, "model_not_allowed", `Web search uses ${model}, which is not allowed on this platform.`);
   }
   if (isMockMode()) return mockWebSearch(q);
+  // Dedupe a repeated search: the same question asked again within the TTL (see CACHEABLE) is served from the
+  // workspace's own cache instead of re-paying the provider's per-search fee and re-running the tool-call loop.
+  // Scoped like every other cached answer (never shared across workspaces, invalidated by a policy change) even
+  // though the result itself is public web content, so one governance rule covers every cache in the codebase.
+  // Normalization only folds case and collapses whitespace runs — it never strips or reorders any other character,
+  // so two queries only ever share a key when they are equal up to case and spacing; purpose ("web_search") is
+  // itself part of the hashed key (see cacheKey), so a search entry can never be mistaken for a cached planning or
+  // condition decision, and the row lookup is additionally scoped by workspace_id, so two workspaces normalizing to
+  // the same key never share an entry either.
+  // `model` (the search's actually-resolved model) and `classification` are both part of the hashed key, not just
+  // the governance check below: a model or classification change (an admin edits ANTHROPIC_SEARCH_MODEL, the
+  // platform blocks the previous model, or a different caller's own classification level differs) produces a
+  // genuinely different key, so it can never collide with — or, just as important, join as an in-flight dedupe
+  // partner (see dedupeInFlightSearch below) — a search that was or is running under a different resolved model or
+  // classification. Each caller's own policy checks above still run in full before it ever reaches this point, so
+  // the fix here closes a narrower gap: without `model` in the key, a caller whose own checks just passed under a
+  // freshly-changed model could still have been silently joined to someone else's in-flight call that was started,
+  // and is being billed and will be cached, under the stale pre-change model.
+  const normalized = q.trim().toLowerCase().replace(/\s+/g, " ");
+  const searchKey = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized, model, classification });
+  const searchPolicyHash = policyFingerprint(settings);
+  const searchCheck = { classification, policyHash: searchPolicyHash, ai: settings.ai };
+  const searchHit = await cacheGet(ctx.workspaceId, searchKey, searchCheck);
+  if (searchHit) {
+    // A cached entry's `content` is JSON written by this same function (cachePut below), but it is still untrusted
+    // once read back: a schema change, a hand-edited row, or any other corruption must never crash this call or
+    // hand the caller a malformed result. Parse failure or a shape that isn't a well-formed WebSearchResult is
+    // treated exactly like a cache miss — the bad entry is dropped and a real search runs.
+    let parsed: unknown;
+    try { parsed = JSON.parse(searchHit.content ?? "null"); } catch { parsed = null; }
+    if (isWebSearchResult(parsed)) {
+      await logEvent(ctx.workspaceId, "cache_hit", { agentSlug: ctx.agentSlug, purpose: "web_search", tokensSaved: searchHit.promptTokens + searchHit.completionTokens, usdSaved: searchHit.costUsd });
+      return parsed;
+    }
+    await cacheDrop(ctx.workspaceId, searchKey);
+  }
+  // Join an identical search already in flight for this workspace (see dedupeInFlightSearch) instead of running the
+  // budget/credit checks and the provider call a second time — this is what actually prevents the duplicate-charge
+  // case, not a lock around charging: there is only ever one real call per key to join. The dedup identity includes
+  // searchPolicyHash on top of searchKey (which already covers model/classification — see above): without it, two
+  // callers whose query/model/classification happen to match, but whose workspace AI policy differs (e.g. an admin
+  // changed approvedProviders or a classification ceiling between the two calls), could still be joined to the same
+  // in-flight promise and share its answer and its single charge, even though each must be governed by its own
+  // policy snapshot. Including it here, not just in cacheCheck's policyHash validation on the cache row, closes the
+  // gap for the in-flight (pre-cache-write) window specifically.
+  return dedupeInFlightSearch(ctx.workspaceId, `${searchKey}:${searchPolicyHash}`, () => runWebSearch(q, ctx, model, settings, searchKey, searchCheck, searchPolicyHash));
+}
+
+async function runWebSearch(
+  q: string, ctx: CallContext, model: string, settings: WorkspaceSettings, searchKey: string,
+  searchCheck: { classification: Level; policyHash: string; ai: WorkspaceSettings["ai"] }, searchPolicyHash: string,
+): Promise<WebSearchResult> {
   await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
+  await enforceTaskBudget(ctx.workspaceId, settings, ctx.taskId);
   const customer = (await billingScopeOf(ctx.workspaceId)).customer;
   await enforceCredits(customer);
   const messages: ChatMessage[] = [{ role: "user", content: `Search the web and answer factually and concisely, citing sources.\n\nQuery: ${q}` }];
@@ -467,7 +585,12 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
     await chargeForUsage({ customer, priceSar: recorded.priceSar, refType: "web_search", refId: chargeId, idempotencyKey: `web_search:${chargeId}`,
       usage: { workspaceId: ctx.workspaceId, agentSlug: ctx.agentSlug ?? null, taskId: ctx.taskId ?? null } });
     if (!answer.trim() && !sources.length) throw new Error("Web search returned no results");
-    return { answer: answer.trim(), sources: sources.slice(0, 20) };
+    const result: WebSearchResult = { answer: answer.trim(), sources: sources.slice(0, 20) };
+    await cachePut(ctx.workspaceId, searchKey, "web_search", {
+      content: JSON.stringify(result), model, provider: "anthropic", promptTokens: totals.input + totals.read + totals.write, completionTokens: totals.output,
+      costUsd: recorded.costUsd, classification: searchCheck.classification, policyHash: searchPolicyHash,
+    });
+    return result;
   } catch (e) {
     if (e instanceof AppError) throw e;
     // Searches already run are billed by the provider even when the call fails afterwards: record what was used.

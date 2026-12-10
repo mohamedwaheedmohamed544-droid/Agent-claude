@@ -8,7 +8,7 @@
  * the call (402 budget_exceeded, naming the budget); crossing the alert threshold records one alert per budget and
  * period (audit log + budget_alerts) so admins are warned before work stops.
  */
-import { query } from "./db";
+import { query, queryOne } from "./db";
 import { AppError } from "./errors";
 import { audit } from "./audit";
 import type { WorkspaceSettings } from "./settings";
@@ -132,6 +132,59 @@ export async function enforceBudgets(workspaceId: string, settings: WorkspaceSet
     throw new AppError(402, "budget_exceeded",
       `The ${hit.period === "day" ? "daily" : "monthly"} credit budget of ${hit.limit.toLocaleString("en")} credits for ${name} has been reached. An admin can raise it in Settings → Budgets.`,
       { scope: hit.scope, key: hit.key, period: hit.period, limit: hit.limit, used: hit.used });
+  }
+}
+
+/**
+ * Per-task safety threshold (Product Master V1.1 §9 extension) — a pre-call check, not a guaranteed hard ceiling.
+ * The workspace/department/agent budgets above default to 0 = unlimited, so an admin who has never opened
+ * Settings → Budgets has no protection at all; this does not default to unlimited, so every task is covered from
+ * the start without configuration.
+ *
+ * How it actually works, and what it does not guarantee:
+ *  - Each call to enforceTaskBudget sums the task's already-*charged* consume entries (what landed in the credit
+ *    ledger before this call started) and compares that sum to the limit. It is a point-in-time read followed by
+ *    a decision, not a reservation: nothing is locked, held or pre-debited, so there is no new billing-reservation
+ *    architecture here.
+ *  - Sequential overshoot: because the check runs before a call, not after, the task can exceed the stated limit
+ *    by up to the cost of the one call that was in flight when the threshold was crossed. It stops the *next*
+ *    call, not the one that pushed the total over.
+ *  - Concurrent overshoot: if several calls for the same task are in flight at once (parallel steps, a meeting's
+ *    simultaneous participant turns), each one reads the ledger sum independently. Two or more concurrent calls can
+ *    all read a sum that is still under the limit and all proceed, so the task's total can overshoot by more than
+ *    one call's worth under parallelism. Making this atomic would need a reservation/lock around charging, which is
+ *    a larger change deliberately left out of this PR.
+ *  - A retried step attempt re-enters this function like any other call, so once the ledger sum is at or over the
+ *    limit, every subsequent attempt (retry included) is blocked the same way.
+ *  - Only *charged* spend counts. A mock-mode call (never priced or charged) leaves no ledger entry and so does
+ *    not move the task closer to the threshold. A call that fails is different: the orchestrator charges a step's
+ *    already-incurred cost (see runner.ts's chargeStepAttempt, flushed by engine.ts's
+ *    flushAbandonedAttemptCharge) whenever that step's current attempt concludes for any reason — success, a
+ *    quality failure, or a terminal failure that will never be retried — so real, already-provider-paid cost from
+ *    a failed attempt still lands in the ledger (usually within the same request) and still counts here. The one
+ *    remaining gap is the live window of a call still in flight: its cost has not yet reached the ledger, so it is
+ *    not yet counted, which is exactly what the sequential- and concurrent-overshoot notes above describe.
+ *  - Applies to every credit-charging AI call attributed to the task, embeddings included (embed() calls this the
+ *    same way chat()/callModel() do), not only agent-step chat calls.
+ *  - No taskId (null/undefined, e.g. calls made outside of a task) is always a no-op: there is nothing to sum.
+ *
+ * An admin can still raise, lower or (by setting it to 0) disable this in Settings → Budgets.
+ */
+export async function enforceTaskBudget(workspaceId: string, settings: WorkspaceSettings, taskId: string | null | undefined): Promise<void> {
+  const limit = settings.budgets.maxCreditsPerTask;
+  if (!limit || !taskId) return;
+  const row = await queryOne<{ used: string }>(
+    `SELECT -COALESCE(sum(amount),0)::bigint AS used FROM credit_ledger_entries
+      WHERE entry_type='consume' AND metadata->>'workspaceId'=$1 AND metadata->>'taskId'=$2`,
+    [workspaceId, taskId]);
+  const used = Number(row?.used ?? 0);
+  if (used >= limit) {
+    await audit({ workspaceId, actorType: "system", action: "budget.task_exhausted", targetType: "task", targetId: taskId,
+      metadata: { limitCredits: limit, usedCredits: used } });
+    throw new AppError(402, "task_budget_exceeded",
+      `This task has used ${used.toLocaleString("en")} credits, reaching its ${limit.toLocaleString("en")}-credit safety threshold. ` +
+      `An admin can raise it in Settings → Budgets, or review the task before resuming it.`,
+      { limit, used, taskId });
   }
 }
 

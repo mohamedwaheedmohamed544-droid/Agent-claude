@@ -59,7 +59,7 @@ const webSearchTool = defineTool({
   output: { answer: "string", sources: "Array<{ title, url }>" },
   requiredPermissions: ["web:read"],
   timeoutMs: 90_000,
-  handler: async (i, ctx) => webSearch(i.query, { workspaceId: ctx.workspaceId, userId: ctx.userId, taskId: ctx.taskId, agentSlug: ctx.agentSlug, purpose: "web_search" }),
+  handler: async (i, ctx) => webSearch(i.query, { workspaceId: ctx.workspaceId, userId: ctx.userId, taskId: ctx.taskId, agentSlug: ctx.agentSlug, purpose: "web_search", classification: ctx.classification }),
 });
 
 const fetchUrl = defineTool({

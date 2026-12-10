@@ -9,7 +9,7 @@ import { billingScopeOf } from "../billing/customer";
 import { chargeForUsage } from "../billing/wallets";
 import { getAgent } from "../agents/store";
 import { endRuntimeSession, startRuntimeSession } from "../agents/runtime";
-import { runAgentStep, StepLeaseLostError, type Checkpoint, type StepResult } from "../agents/runner";
+import { runAgentStep, chargeStepAttempt, StepLeaseLostError, type Checkpoint, type StepResult } from "../agents/runner";
 import { ApprovalRequiredError, EmergencyStopError } from "../tools/executor";
 import { getWorkspaceSettings } from "../settings";
 import { randomToken, redactSecrets } from "../security/crypto";
@@ -201,9 +201,27 @@ async function loadSteps(taskId: string): Promise<StepRow[]> {
 
 // ───────────────────────── Execution ─────────────────────────
 
+/**
+ * Charges whatever an abandoned attempt already cost, right before the step that held it is marked permanently
+ *'failed' (never recoverable, or retries exhausted). runAgentStep's own charge calls only fire on success or a
+ * quality failure (see Checkpoint.attemptPriceSar) — every other outcome (a budget/credit limit tripped mid-step,
+ * emergency stop, a provider outage that exhausts retries, …) left the current attempt's real, already-provider-
+ * paid cost sitting unbilled in the checkpoint forever, because the step is never resumed again once 'failed' is
+ * written: an uncollectible liability indistinguishable in the ledger from work that was never done. This reads
+ * the step's own up-to-date checkpoint (not the caller's possibly-stale in-memory `step`, captured before this
+ * run) and flushes it through the exact same idempotent, attemptId-keyed charge runAgentStep itself uses — so a
+ * charge that already happened (a race with another runner reaching the same conclusion) is a safe no-op, never a
+ * double charge, and a step that never incurred any cost (attemptPriceSar 0, or no checkpoint yet) costs nothing.
+ */
+async function flushAbandonedAttemptCharge(step: Pick<StepRow, "id" | "agent_slug">, taskId: string, workspaceId: string): Promise<void> {
+  const row = await queryOne<{ checkpoint: Checkpoint | null }>("SELECT checkpoint FROM task_steps WHERE id=$1", [step.id]);
+  if (!row?.checkpoint) return;
+  await chargeStepAttempt({ workspaceId, agentSlug: step.agent_slug, taskId, stepId: step.id }, row.checkpoint);
+}
+
 function isRecoverable(e: unknown): boolean {
   if (e instanceof AppError) {
-    if (["budget_exceeded", "ai_credit_exhausted", "ai_auth_error", "ai_permission_error"].includes(e.code)) return false;
+    if (["budget_exceeded", "task_budget_exceeded", "ai_credit_exhausted", "ai_auth_error", "ai_permission_error"].includes(e.code)) return false;
     return [429, 500, 502, 503, 504].includes(e.status);
   }
   const msg = e instanceof Error ? e.message : "";
@@ -350,6 +368,9 @@ async function runStep(task: TaskRow, step: StepRow, all: StepRow[]): Promise<vo
         [step.id, { message, code: pub.code, attempt: attempts, recoverable: false }, step.owner],
       );
       if (!saved) return; // another runner holds the step: do not report a failure that was not recorded
+      // Meetings charge each participant's call synchronously (chat() -> chargeForUsage) and never populate an
+      // agent-step Checkpoint, so there is nothing of this shape to flush for them.
+      if (step.kind !== "meeting") await flushAbandonedAttemptCharge(step, task.id, task.workspace_id);
       await audit({ workspaceId: task.workspace_id, actorType: "agent", actor: step.agent_slug, action: "step.failed", targetType: "task_step", targetId: step.id, metadata: { taskId: task.id, error: pub.technical, code: pub.code } });
       const failedAgents = step.kind === "meeting" ? step.participants : [step.agent_slug];
       for (const a of failedAgents) {

@@ -42,7 +42,7 @@ export function cacheLevel(classification: string | null | undefined): Level | n
   return isLevel(classification) ? classification : null;
 }
 
-export const CACHEABLE: Record<string, number> = { planning: 7 * 24, condition: 24 }; // purpose → TTL hours
+export const CACHEABLE: Record<string, number> = { planning: 7 * 24, condition: 24, web_search: 1 }; // purpose → TTL hours
 
 export function cacheKey(parts: {
   purpose: string; tier: string; system: string; messages: unknown; jsonSchema?: unknown;
