@@ -71,14 +71,24 @@ export const WorkspaceSettingsSchema = z.object({
       openai: z.enum(["public", "internal", "confidential", "restricted"]).default("internal"),
       google: z.enum(["public", "internal", "confidential", "restricted"]).default("internal"),
     }).default({ anthropic: "confidential", openai: "internal", google: "internal" }),
-    /** quality = best evaluated model first; cost = cheapest first; balanced = evaluation score, then cost. */
-    routing: z.enum(["quality", "balanced", "cost"]).default("balanced"),
+    /**
+     * quality = best evaluated model first; cost = cheapest first; balanced = evaluation score, then cost;
+     * split = genuinely spread live traffic across approved providers by trafficSplit's weights (see below).
+     */
+    routing: z.enum(["quality", "balanced", "cost", "split"]).default("balanced"),
     /** same_provider = only the chosen provider's other models; approved_providers = any approved provider. */
     fallback: z.enum(["same_provider", "approved_providers"]).default("same_provider"),
     preferredProvider: z.enum(["anthropic", "openai", "google"]).nullable().default(null),
+    /**
+     * Weight (any positive number; normalized at call time, need not sum to 100) each provider gets when
+     * routing="split". A provider missing from this map, or with weight 0, never wins the split — it may still be
+     * used as a same/approved-provider fallback. Ignored when preferredProvider is set (that always wins), or when
+     * the weights of every approved, capable provider are 0 (falls back to "balanced" ordering).
+     */
+    trafficSplit: z.object({ anthropic: z.number().min(0).max(1000), openai: z.number().min(0).max(1000), google: z.number().min(0).max(1000) }).partial().default({}),
     /** Per-provider model per tier (overrides the platform defaults). */
     models: z.object({ anthropic: tierModels, openai: tierModels, google: tierModels }).partial().default({}),
-  }).default({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" }, routing: "balanced", fallback: "same_provider", preferredProvider: null, models: {} }),
+  }).default({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "confidential", openai: "internal", google: "internal" }, routing: "balanced", fallback: "same_provider", preferredProvider: null, trafficSplit: {}, models: {} }),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
 
@@ -102,7 +112,14 @@ export function parseSettings(raw: unknown): WorkspaceSettings {
   return WorkspaceSettingsSchema.parse(kept);
 }
 
-export async function getWorkspaceSettings(workspaceId: string, client?: Queryable): Promise<WorkspaceSettings> {
-  const row = await queryOne<{ settings: unknown }>("SELECT settings FROM workspaces WHERE id=$1", [workspaceId], client);
+/**
+ * `forUpdate`: appends `FOR UPDATE`, locking the workspace row for the rest of the caller's transaction (pass a
+ * transaction client as `client`). A caller that reads settings here, then later writes the whole `settings` column
+ * back (a read-modify-write), must set this — otherwise a concurrent writer doing the same can silently discard its
+ * change or have its own discarded. See updateWorkspaceAiPolicy (platform/ai-policy.ts) and /api/settings's PATCH,
+ * which both lock the same row this way so neither can clobber the other.
+ */
+export async function getWorkspaceSettings(workspaceId: string, client?: Queryable, forUpdate = false): Promise<WorkspaceSettings> {
+  const row = await queryOne<{ settings: unknown }>(`SELECT settings FROM workspaces WHERE id=$1${forUpdate ? " FOR UPDATE" : ""}`, [workspaceId], client);
   return parseSettings(row?.settings);
 }

@@ -4,11 +4,11 @@
  * ordering, health-based skipping, and fallbacks that never leave the approved list.
  * These fakes verify request/response translation; they are not evidence that a real account works.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chat, chatJson } from "@/lib/ai/llm";
-import { route, resetRouterSignals } from "@/lib/ai/router";
+import { route, resetRouterSignals, weightedPick, splitPriceSpread } from "@/lib/ai/router";
 import { isStrictCompatible, toOpenAIMessages } from "@/lib/ai/providers/openai";
 import { toGeminiSchema } from "@/lib/ai/providers/google";
 import { query, queryOne } from "@/lib/db";
@@ -418,5 +418,190 @@ describe("Model evaluation harness", () => {
     await setAi(u.workspaceId, { approvedProviders: ["openai"] });
     await expect(evalTargets(u.workspaceId, "standard", [{ provider: "google", model: "gemini-2.5-flash" }])).rejects.toMatchObject({ code: "provider_not_allowed" });
     expect(await evalTargets(u.workspaceId, "standard")).toEqual([{ provider: "openai", model: "gpt-5-mini" }]);
+  });
+});
+
+describe("weightedPick (pure)", () => {
+  it("splits in exact proportion to weight: evenly spaced draws land each entry its share of the time", () => {
+    const weights: Array<["a" | "b" | "c", number]> = [["a", 80], ["b", 15], ["c", 5]];
+    const counts = { a: 0, b: 0, c: 0 };
+    const N = 1000;
+    for (let i = 0; i < N; i++) counts[weightedPick(weights, () => i / N)!]++;
+    expect(counts).toEqual({ a: 800, b: 150, c: 50 });
+  });
+
+  it("never returns an entry with weight 0, and returns null when every weight is 0", () => {
+    expect(weightedPick([["a", 0], ["b", 0]], () => 0.5)).toBeNull();
+    for (let i = 0; i < 50; i++) expect(weightedPick([["a", 0], ["b", 10]], () => i / 50)).toBe("b");
+  });
+
+  it("ignores a negative weight instead of letting it cancel another entry's share", () => {
+    expect(weightedPick([["a", -50], ["b", 10]], () => 0)).toBe("b");
+  });
+});
+
+describe("Traffic split routing (Blueprint §8.4 extension)", () => {
+  it("genuinely splits calls across approved providers by configured weight, not just a deterministic winner", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 80, google: 20 } } });
+    const N = 100;
+    const picks = { openai: 0, google: 0 };
+    for (let i = 0; i < N; i++) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand: () => i / N });
+      picks[d.candidates[0].provider as "openai" | "google"]++;
+    }
+    expect(picks).toEqual({ openai: 80, google: 20 });
+  });
+
+  it("records the split draw in the candidate's reason, including its share of this call", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 1, google: 3 } } });
+    const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand: () => 0.9 }); // 0.9*4=3.6 -> past openai's 1, into google's share
+    expect(d.candidates[0].provider).toBe("google");
+    expect(d.candidates[0].reason).toContain("traffic split (75% weight this call)");
+  });
+
+  it("a preferred provider overrides the split draw entirely, deterministically", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", preferredProvider: "google", trafficSplit: { openai: 99, google: 1 } } });
+    for (const rand of [() => 0, () => 0.5, () => 0.99]) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", rand });
+      expect(d.candidates[0].provider).toBe("google");
+    }
+  });
+
+  it("never rolls a provider the request's data classification excludes, however much weight it has", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: {
+      approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers",
+      classificationCeiling: { anthropic: "confidential", openai: "internal", google: "confidential" },
+      trafficSplit: { openai: 1, google: 99 }, // overwhelmingly weighted to the provider this call cannot use
+    } });
+    for (const rand of [() => 0, () => 0.5, () => 0.99]) {
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", classification: "confidential", rand });
+      expect(d.candidates.every((c) => c.provider === "google")).toBe(true); // openai excluded by ceiling, not by the roll
+    }
+  });
+
+  it("falls back to balanced ordering when routing is split but no weight has been configured yet", async () => {
+    const u = await makeUser();
+    const split = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers" } }); // trafficSplit defaults to {}
+    const balanced = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced", fallback: "approved_providers" } });
+    const a = await route({ workspaceId: u.workspaceId, settings: split, tier: "fast", rand: () => 0.5 });
+    const b = await route({ workspaceId: u.workspaceId, settings: balanced, tier: "fast" });
+    expect(a.candidates.map((c) => c.provider)).toEqual(b.candidates.map((c) => c.provider));
+  });
+
+  it("an agent pinned to one provider is unaffected by split weights (there is nothing to split among)", async () => {
+    const u = await makeUser();
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", trafficSplit: { openai: 1, google: 99 } } });
+    const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", agentProvider: "openai", rand: () => 0.999 });
+    expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
+  });
+
+  // PR#41 correction: route() re-rolls the weighted split on every call with no memory of earlier rounds. Without
+  // stickyProvider, two rounds of one non-pinned agent's multi-round step could land on two different providers,
+  // and the step's message history (built from provider A's response) would then be sent to provider B — notably
+  // a signed Anthropic thinking block, whose signature is meaningless (and invalid) to any other provider.
+  describe("stickyProvider (PR#41 correction: mid-conversation provider switching)", () => {
+    it("overrides the weighted roll entirely, however the dice would otherwise land", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 99, google: 1 } } });
+      for (const rand of [() => 0, () => 0.01, () => 0.99]) {
+        const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google", rand });
+        expect(d.candidates[0].provider).toBe("google");
+        expect(d.candidates[0].reason).toContain("sticky");
+      }
+    });
+
+    it("is never confused with an agent-level pin: it does not claim the 'agent policy' reason", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced" } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(d.candidates[0].reason).not.toContain("agent policy");
+    });
+
+    it("is ignored (never throws) once the sticky provider is no longer allowed, and routes normally instead", async () => {
+      const u = await makeUser();
+      // Only openai is approved now; a conversation that started on google (recorded before the policy changed)
+      // must not fail outright just because its sticky provider fell out of the approved list.
+      const settings = parseSettings({ ai: { approvedProviders: ["openai"], routing: "balanced" } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(d.candidates.every((c) => c.provider === "openai")).toBe(true);
+    });
+
+    it("a preferred provider does not override stickiness; the conversation's own provider still wins", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", preferredProvider: "openai", trafficSplit: { openai: 50, google: 50 } } });
+      const d = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google", rand: () => 0.5 });
+      expect(d.candidates[0].provider).toBe("google");
+    });
+
+    it("never offers a cross-provider fallback candidate once sticky, even when the workspace's own fallback scope allows one", async () => {
+      const u = await makeUser();
+      const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], routing: "balanced", fallback: "approved_providers" } });
+      // Baseline, no sticky provider: fallback: "approved_providers" means a non-first candidate from a different
+      // provider is a normal, expected part of the candidate list.
+      const noSticky = await route({ workspaceId: u.workspaceId, settings, tier: "standard" });
+      expect(noSticky.candidates.some((c) => c.provider !== noSticky.candidates[0].provider)).toBe(true);
+      // Sticky to google: callModel() sends req.messages — which can hold content bound to google specifically,
+      // such as a signed Anthropic thinking block in a real conversation — to each candidate in turn on an
+      // availability error. A cross-provider candidate here would mean genuinely falling back mid-call to a
+      // provider that was never meant to see this conversation's history, the exact risk stickyProvider exists to
+      // prevent. Only candidates for the sticky provider itself (its own fallback model/tiers) remain.
+      const sticky = await route({ workspaceId: u.workspaceId, settings, tier: "standard", stickyProvider: "google" });
+      expect(sticky.candidates.every((c) => c.provider === "google")).toBe(true);
+      // openai is still a generally approved, usable provider — just never offered as a fallback for this one
+      // sticky call — so it is not reported as excluded either.
+      expect(sticky.excluded).not.toContainEqual(expect.objectContaining({ provider: "openai" }));
+    });
+
+    it("end to end through chat(): a later call in the same conversation is pinned to the first call's provider, even when the roll would otherwise flip it", async () => {
+      const u = await makeUser();
+      await fundWorkspace(u.workspaceId);
+      await setAi(u.workspaceId, { approvedProviders: ["openai", "google"], routing: "split", fallback: "approved_providers", trafficSplit: { openai: 50, google: 50 } });
+      const randSpy = vi.spyOn(Math, "random");
+      try {
+        randSpy.mockReturnValueOnce(0.01); // round 1's roll: openai
+        const round1 = await chat({ system: "s", messages: [{ role: "user", content: "x" }], ctx: { workspaceId: u.workspaceId, purpose: "test" } });
+        expect(round1.provider).toBe("openai");
+        randSpy.mockReturnValueOnce(0.99); // round 2's roll, uncorrected, would land on google
+        const round2 = await chat({
+          system: "s", messages: [{ role: "user", content: "x" }], stickyProvider: round1.provider,
+          ctx: { workspaceId: u.workspaceId, purpose: "test" },
+        });
+        expect(round2.provider).toBe("openai"); // pinned to round 1's provider, not the fresh roll
+      } finally {
+        randSpy.mockRestore();
+      }
+    });
+  });
+});
+
+describe("splitPriceSpread (pure)", () => {
+  it("flags a large per-tier price gap between weighted providers", () => {
+    // openai's "fast" tier pointed at full gpt-5 instead of gpt-5-mini: a realistic misconfiguration, priced far
+    // above google's default fast tier (gemini-2.5-flash).
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"], models: { openai: { fast: "gpt-5", standard: "gpt-5", advanced: "gpt-5" } } } });
+    const gap = splitPriceSpread(settings, ["openai", "google"], { openai: 70, google: 30 });
+    expect(gap).not.toBeNull();
+    expect(gap!.ratio).toBeGreaterThan(2);
+    expect([gap!.cheapest.provider, gap!.priciest.provider].sort()).toEqual(["google", "openai"]);
+  });
+
+  it("returns null when every weighted provider is priced closely (openai vs google)", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["openai", "google"] } });
+    expect(splitPriceSpread(settings, ["openai", "google"], { openai: 50, google: 50 })).toBeNull();
+  });
+
+  it("returns null with fewer than two weighted providers", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["anthropic", "openai"] } });
+    expect(splitPriceSpread(settings, ["anthropic", "openai"], { anthropic: 100, openai: 0 })).toBeNull();
+  });
+
+  it("ignores a provider that is approved but not weighted in this split", () => {
+    const settings = parseSettings({ ai: { approvedProviders: ["anthropic", "openai", "google"] } });
+    // anthropic (expensive) has zero weight, so only openai vs google (close) should be compared.
+    expect(splitPriceSpread(settings, ["anthropic", "openai", "google"], { anthropic: 0, openai: 50, google: 50 })).toBeNull();
   });
 });

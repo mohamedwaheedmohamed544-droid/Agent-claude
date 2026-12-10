@@ -54,6 +54,8 @@ export interface ChatRequest {
   /** Allow reuse of a cached answer for deterministic internal decisions (see optimizer/cache CACHEABLE). */
   cache?: boolean;
   maxTokens?: number;
+  /** See RouteInput.stickyProvider: pins this call to the provider that answered an earlier round of the same conversation. */
+  stickyProvider?: ProviderId | null;
   ctx: CallContext;
 }
 
@@ -259,6 +261,7 @@ async function callModel(req: ChatRequest): Promise<ChatResult> {
     workspaceId: req.ctx.workspaceId, settings, tier, classification: req.classification,
     agentProvider: req.provider ?? null, agentModel: req.modelOverride ?? null,
     needsTools: Boolean(req.tools?.length), needsStructured: Boolean(req.jsonSchema),
+    stickyProvider: req.stickyProvider ?? null,
   });
 
   if (isMockMode()) {
