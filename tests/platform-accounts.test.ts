@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { query, queryOne } from "@/lib/db";
 import { assertAccountActive, resetAccountStatusCache, setCustomerAccountStatus, workspaceAccount } from "@/lib/platform/accounts";
 import { createTaskFromPlan, controlTask, runTask } from "@/lib/orchestrator/engine";
-import { chat } from "@/lib/ai/llm";
+import { chat, webSearch, embed } from "@/lib/ai/llm";
 import { executeTool } from "@/lib/tools/executor";
 import { runDueSchedules } from "@/lib/schedules/store";
 import { ensureSystemAgents } from "@/lib/agents/store";
@@ -77,6 +77,10 @@ describe("Suspension", () => {
     await expect(assertAccountActive(u.workspaceId)).rejects.toMatchObject({ status: 403, code: "account_suspended" });
     await expect(newTask(u)).rejects.toMatchObject({ code: "account_suspended" });
     await expect(chat(chatReq(u.workspaceId))).rejects.toMatchObject({ code: "account_suspended" });
+    // webSearch() and embed() bypass callModel() entirely (they call Anthropic/Voyage directly), so each needs its
+    // own assertAccountActive check; a suspended/cancelled account must block them exactly like chat().
+    await expect(webSearch("q", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "account_suspended" });
+    await expect(embed(["t"], { workspaceId: u.workspaceId, purpose: "embed" })).rejects.toMatchObject({ code: "account_suspended" });
     await expect(executeTool("list_files", {}, { workspaceId: u.workspaceId, userId: u.userId, agentSlug: "operations" } as never, ["list_files"]))
       .rejects.toMatchObject({ code: "account_suspended" });
     expect(await runTask(before)).toBe("paused");

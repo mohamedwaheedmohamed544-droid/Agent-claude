@@ -260,7 +260,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
   try {
     const result = await executeStep(agent, s, cp, optimizing);
     await outcome(true);
-    await chargeStepAttempt(agent, s, cp);
+    await chargeStepAttempt({ workspaceId: s.workspaceId, agentSlug: agent.slug, taskId: s.taskId, stepId: s.stepId }, cp);
     await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: true }).catch(() => {});
     if ((cp.compactionSavedTokens ?? 0) > 0) {
       await logEvent(s.workspaceId, "compaction", { agentSlug: agent.slug, purpose: "agent_step", tokensSaved: cp.compactionSavedTokens, detail: { stepId: s.stepId, removedTokens: cp.compactedTokens } });
@@ -272,7 +272,7 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
       && (!(e instanceof AppError) || e.code === "invalid_model_output");
     if (quality) {
       await outcome(false);
-      await chargeStepAttempt(agent, s, cp);
+      await chargeStepAttempt({ workspaceId: s.workspaceId, agentSlug: agent.slug, taskId: s.taskId, stepId: s.stepId }, cp);
       await recordStepUsage({ workspaceId: s.workspaceId, taskId: s.taskId, stepId: s.stepId, agentSlug: agent.slug, offered: cp.skills?.offered ?? [], loaded: cp.skills?.loaded ?? [], succeeded: false }).catch(() => {});
       cp.lastAttemptFailed = true;
       await saveCheckpoint(s, cp);
@@ -282,25 +282,26 @@ export async function runAgentStep(agent: AgentConfig, s: StepContext, checkpoin
 }
 
 /**
- * Charges the attempt that just concluded (succeeded, or failed on quality) for its accumulated exact SAR price,
- * rounded to credits once (creditsFor — never per call). Idempotent per cp.attemptId, so a retry after a crash or a
- * lease handoff never double-charges. A billing failure here is logged, never thrown: the attempt's result is
+ * Charges the attempt that just concluded (succeeded, failed on quality, or was permanently abandoned — see
+ * flushAbandonedAttemptCharge) for its accumulated exact SAR price, rounded to credits once (creditsFor — never
+ * per call). Idempotent per cp.attemptId, so a retry after a crash, a lease handoff, or a second flush of the same
+ * terminal attempt never double-charges. A billing failure here is logged, never thrown: the attempt's result is
  * already decided and the provider has already been paid for the work, so a billing hiccup must not discard it.
  * A no-cost attempt (every call unpriced or free — e.g. a mock-mode run) charges nothing.
  */
-async function chargeStepAttempt(agent: AgentConfig, s: StepContext, cp: Checkpoint): Promise<void> {
+export async function chargeStepAttempt(usage: { workspaceId: string; agentSlug: string; taskId: string; stepId: string }, cp: Checkpoint): Promise<void> {
   const priceSar = cp.attemptPriceSar ?? 0;
   if (priceSar <= 0 || !cp.attemptId) return;
   try {
-    const [{ customer }, billingSettings] = await Promise.all([billingScopeOf(s.workspaceId), getBillingSettings()]);
+    const [{ customer }, billingSettings] = await Promise.all([billingScopeOf(usage.workspaceId), getBillingSettings()]);
     const accountId = await ensureBillingAccount(customer);
     const credits = creditsFor(priceSar, billingSettings);
     await chargeWalletAttempt({
-      accountId, amount: credits, refType: "task_step_attempt", refId: `${s.stepId}:${cp.attemptId}`,
-      idempotencyKey: `task_step_attempt:${s.stepId}:${cp.attemptId}`, usage: { workspaceId: s.workspaceId, agentSlug: agent.slug, taskId: s.taskId },
+      accountId, amount: credits, refType: "task_step_attempt", refId: `${usage.stepId}:${cp.attemptId}`,
+      idempotencyKey: `task_step_attempt:${usage.stepId}:${cp.attemptId}`, usage: { workspaceId: usage.workspaceId, agentSlug: usage.agentSlug, taskId: usage.taskId },
     });
   } catch (e) {
-    console.error(JSON.stringify({ level: "error", msg: "billing.charge_attempt_failed", stepId: s.stepId, attemptId: cp.attemptId, error: e instanceof Error ? e.message : String(e) }));
+    console.error(JSON.stringify({ level: "error", msg: "billing.charge_attempt_failed", stepId: usage.stepId, attemptId: cp.attemptId, error: e instanceof Error ? e.message : String(e) }));
   }
 }
 
@@ -355,7 +356,7 @@ async function executeStep(agent: AgentConfig, s: StepContext, cp: Checkpoint, o
         const outcome = await executeTool(call.name, call.input ?? {}, toolCtx, agent.allowedTools, {
           alwaysApproveModify: agent.permissions.alwaysApproveModify, maxRiskLevel: agent.permissions.maxRiskLevel,
           restrictedCategories: agent.permissions.restrictedCategories, memoryAccess: agent.permissions.memoryAccess,
-          dataClearance: agent.permissions.dataClearance ?? DEFAULT_CLEARANCE, integrations: agent.permissions.integrations ?? null,
+          dataClearance: agent.permissions.dataClearance ?? DEFAULT_CLEARANCE, classification: cp.classification ?? "internal", integrations: agent.permissions.integrations ?? null,
         });
         if (outcome.status === "ok") harvest(cp, call.name, outcome.output);
         cp.toolCalls.push({ name: call.name, status: outcome.status });

@@ -22,6 +22,8 @@ export interface ToolContext {
   memoryAccess?: "own" | "shared";
   /** Highest data classification the calling agent may receive. */
   dataClearance?: "internal" | "confidential" | "restricted";
+  /** Highest classification of workspace data this step has actually read so far (the step's live Checkpoint.classification, not the agent's static dataClearance ceiling). A tool that forwards content to an AI provider directly (e.g. web_search) gates on this, the same value chat() calls are gated on. */
+  classification?: string | null;
   /** Integrations the calling agent may use; null/absent = any connected integration. */
   allowedIntegrations?: string[] | null;
   /** The approval that authorised this call (approval-gated tools only). */

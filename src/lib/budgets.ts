@@ -156,8 +156,16 @@ export async function enforceBudgets(workspaceId: string, settings: WorkspaceSet
  *    a larger change deliberately left out of this PR.
  *  - A retried step attempt re-enters this function like any other call, so once the ledger sum is at or over the
  *    limit, every subsequent attempt (retry included) is blocked the same way.
- *  - Only *charged* spend counts. A call that fails before it is billed, or a mock-mode call (never priced or
- *    charged), leaves no ledger entry and so does not move the task closer to the threshold.
+ *  - Only *charged* spend counts. A mock-mode call (never priced or charged) leaves no ledger entry and so does
+ *    not move the task closer to the threshold. A call that fails is different: the orchestrator charges a step's
+ *    already-incurred cost (see runner.ts's chargeStepAttempt, flushed by engine.ts's
+ *    flushAbandonedAttemptCharge) whenever that step's current attempt concludes for any reason — success, a
+ *    quality failure, or a terminal failure that will never be retried — so real, already-provider-paid cost from
+ *    a failed attempt still lands in the ledger (usually within the same request) and still counts here. The one
+ *    remaining gap is the live window of a call still in flight: its cost has not yet reached the ledger, so it is
+ *    not yet counted, which is exactly what the sequential- and concurrent-overshoot notes above describe.
+ *  - Applies to every credit-charging AI call attributed to the task, embeddings included (embed() calls this the
+ *    same way chat()/callModel() do), not only agent-step chat calls.
  *  - No taskId (null/undefined, e.g. calls made outside of a task) is always a no-op: there is nothing to sum.
  *
  * An admin can still raise, lower or (by setting it to 0) disable this in Settings → Budgets.

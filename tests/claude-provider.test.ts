@@ -245,7 +245,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     await fundWorkspace(u.workspaceId);
     const settings = await getWorkspaceSettings(u.workspaceId);
     const normalized = "corrupt json entry".trim().toLowerCase().replace(/\s+/g, " ");
-    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized, model: "claude-opus-5-5", classification: "internal" });
     await cachePut(u.workspaceId, key, "web_search", {
       content: "{this is not valid json", model: "claude-opus-5-5", provider: "anthropic",
       promptTokens: 10, completionTokens: 10, costUsd: 0.01,
@@ -269,7 +269,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     await fundWorkspace(u.workspaceId);
     const settings = await getWorkspaceSettings(u.workspaceId);
     const normalized = "wrong shape entry".trim().toLowerCase().replace(/\s+/g, " ");
-    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized, model: "claude-opus-5-5", classification: "internal" });
     // Valid JSON, but missing the WebSearchResult shape entirely (e.g. a row from a schema that changed).
     await cachePut(u.workspaceId, key, "web_search", {
       content: JSON.stringify({ unrelatedField: "not a WebSearchResult" }), model: "claude-opus-5-5", provider: "anthropic",
@@ -289,7 +289,7 @@ describe("Claude provider (real SDK path, local fake API)", () => {
     await fundWorkspace(u.workspaceId);
     const settings = await getWorkspaceSettings(u.workspaceId);
     const normalized = "bad source shape entry".trim().toLowerCase().replace(/\s+/g, " ");
-    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+    const key = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized, model: "claude-opus-5-5", classification: "internal" });
     // answer/sources are present, but one source element is missing its url — still corrupt by isWebSearchResult's check.
     await cachePut(u.workspaceId, key, "web_search", {
       content: JSON.stringify({ answer: "stale", sources: [{ title: "Missing URL" }] }), model: "claude-opus-5-5", provider: "anthropic",
@@ -513,6 +513,58 @@ describe("Claude provider (real SDK path, local fake API)", () => {
   it("webSearch() enforces the credit pre-flight check on an empty wallet, same as chat()", async () => {
     const u = await makeUser(); // not funded
     await expect(webSearch("GCC events", { workspaceId: u.workspaceId, purpose: "web_search" })).rejects.toMatchObject({ code: "insufficient_credits" });
+  });
+
+  // ───────────────────────── PR#42: classification enforcement + model identity in cache/dedup keys ─────────────────────────
+
+  it("web search sent to Anthropic is gated by the workspace's Anthropic classification ceiling, same as chat()", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    // jsonb_set can't create a nested path through a missing intermediate key (a fresh workspace has no `ai` key
+    // at all), so this replaces the whole `ai` object, like the equivalent helper in multi-provider.test.ts.
+    await query("UPDATE workspaces SET settings = jsonb_set(COALESCE(settings,'{}'::jsonb), '{ai}', $2::jsonb) WHERE id=$1",
+      [u.workspaceId, JSON.stringify({ approvedProviders: ["anthropic"], classificationCeiling: { anthropic: "internal", openai: "internal", google: "internal" } })]);
+    const before = captured.length;
+    await expect(webSearch("confidential rollup", { workspaceId: u.workspaceId, purpose: "web_search", classification: "confidential" }))
+      .rejects.toMatchObject({ status: 403, code: "no_approved_provider" });
+    expect(captured.length).toBe(before); // blocked before any provider call
+    // Data at or below the ceiling still goes through.
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Internal answer." }] }];
+    const r = await webSearch("internal rollup", { workspaceId: u.workspaceId, purpose: "web_search", classification: "internal" });
+    expect(r.answer).toContain("Internal answer");
+    expect(captured.length - before).toBe(1);
+  });
+
+  it("a web-search cache entry is never served across classification levels, even for the identical query text", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Internal-level answer." }] }];
+    const internalResult = await webSearch("same query, different levels", { workspaceId: u.workspaceId, purpose: "web_search", classification: "internal" });
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Public-level answer." }] }];
+    const publicResult = await webSearch("same query, different levels", { workspaceId: u.workspaceId, purpose: "web_search", classification: "public" });
+    expect(captured.length - before).toBe(2); // the second call was not served from the first's cache entry
+    expect(publicResult.answer).not.toBe(internalResult.answer);
+  });
+
+  it("a model change between calls (e.g. ANTHROPIC_SEARCH_MODEL updated) is never joined to the other model's cached or in-flight answer", async () => {
+    const u = await makeUser();
+    await fundWorkspace(u.workspaceId);
+    const before = captured.length;
+    nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the first model." }] }];
+    const first = await webSearch("model identity query", { workspaceId: u.workspaceId, purpose: "web_search" });
+    expect(captured.length - before).toBe(1);
+
+    process.env.ANTHROPIC_SEARCH_MODEL = "claude-some-other-search-model";
+    try {
+      nextResponses = [{ stop: "end_turn", blocks: [{ type: "text", text: "Answer under the second model." }] }];
+      const second = await webSearch("model identity query", { workspaceId: u.workspaceId, purpose: "web_search" });
+      // A resolved-model change is a cache miss, not a hit on the first model's stale entry.
+      expect(captured.length - before).toBe(2);
+      expect(second.answer).not.toBe(first.answer);
+    } finally {
+      delete process.env.ANTHROPIC_SEARCH_MODEL;
+    }
   });
 
   it("batches Voyage calls at 128 texts and never charges a repeated identical call twice", async () => {

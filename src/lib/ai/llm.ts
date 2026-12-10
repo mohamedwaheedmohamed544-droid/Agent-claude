@@ -6,7 +6,7 @@ import { getPlatformAiPolicy, isModelBlocked } from "../platform/ai-policy";
 import { AppError, unavailable } from "../errors";
 import { getWorkspaceSettings, type WorkspaceSettings } from "../settings";
 import { redactSecrets } from "../security/crypto";
-import type { Level } from "../security/classification";
+import { permits, type Level } from "../security/classification";
 import { estimateCostUsd, resolveModels, type ModelTier, type ResolvedModels } from "./models";
 import { mockChat, mockEmbed, mockWebSearch } from "./mock";
 import { route } from "./router";
@@ -30,6 +30,8 @@ export interface CallContext {
   taskId?: string | null;
   agentSlug?: string | null;
   purpose: string;
+  /** Highest classification of the data behind this call (default internal). Only webSearch reads it today. */
+  classification?: string | null;
 }
 
 export interface ChatRequest {
@@ -353,6 +355,15 @@ export async function embed(
   texts: string[], ctx: CallContext, inputType: "document" | "query" = "document",
 ): Promise<{ vectors: number[][]; model: string }> {
   if (!texts.length) return { vectors: [], model: "none" };
+  const settings = await getWorkspaceSettings(ctx.workspaceId);
+  // Matches callModel()'s governance, in the same order (emergencyStop, then account state, then the workspace's
+  // own budgets, then the per-task safety threshold — all unconditional, even in mock mode, exactly like a chat
+  // call) — embeddings previously only ever checked the wallet balance, so they bypassed emergency stop, a
+  // suspended/cancelled account, and both budget mechanisms entirely.
+  if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  await assertAccountActive(ctx.workspaceId);
+  await enforceBudgets(ctx.workspaceId, settings, ctx.agentSlug ?? null);
+  await enforceTaskBudget(ctx.workspaceId, settings, ctx.taskId);
   if (isMockMode()) return { vectors: texts.map(mockEmbed), model: "mock-embedding" };
   const key = process.env.VOYAGE_API_KEY;
   if (!key) throw new AppError(503, "embeddings_unavailable", "Semantic embeddings are not configured (VOYAGE_API_KEY); keyword search is used instead.");
@@ -437,12 +448,24 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   // Checked before even a cache lookup, matching chat()/callModel(): an admin who has hit emergency stop expects
   // every AI-driven call to halt, cached answers included, not just newly-billed ones.
   if (settings.emergencyStop) throw new AppError(423, "emergency_stop", "Emergency stop is active for this workspace");
+  // Matches callModel()'s order (checked right after emergencyStop, before any routing/cache/budget decision): a
+  // suspended or cancelled account starts no new work, cached answers included.
+  await assertAccountActive(ctx.workspaceId);
   if (!settings.ai.approvedProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is not an approved provider for this workspace.");
   }
   const platform = await getPlatformAiPolicy();
   if (platform.disabledProviders.includes("anthropic")) {
     throw new AppError(403, "provider_not_allowed", "Web search uses Claude's search tool, and Anthropic is disabled for the platform.");
+  }
+  // The classification of the data behind this call (the agent's own accumulated step classification, same value
+  // chat()/route() enforce against — see RouteInput.classification): web search sends the caller's query text
+  // straight to Anthropic, so it is gated by the exact same per-provider ceiling a chat call would be, not left
+  // ungated just because this path calls the provider directly instead of through route().
+  const classification: Level = (cacheLevel(ctx.classification) ?? "internal") as Level;
+  if (!permits(settings.ai.classificationCeiling.anthropic, classification)) {
+    throw new AppError(403, "no_approved_provider",
+      `No approved AI provider may process this request (${classification} data). Anthropic: not allowed to receive ${classification} data (ceiling: ${settings.ai.classificationCeiling.anthropic}).`);
   }
   // Web search calls Claude directly (not through the router), so the platform's blocked models are checked here.
   const model = process.env.ANTHROPIC_SEARCH_MODEL || resolveModels(settings).primary!;
@@ -459,10 +482,19 @@ export async function webSearch(q: string, ctx: CallContext): Promise<WebSearchR
   // itself part of the hashed key (see cacheKey), so a search entry can never be mistaken for a cached planning or
   // condition decision, and the row lookup is additionally scoped by workspace_id, so two workspaces normalizing to
   // the same key never share an entry either.
+  // `model` (the search's actually-resolved model) and `classification` are both part of the hashed key, not just
+  // the governance check below: a model or classification change (an admin edits ANTHROPIC_SEARCH_MODEL, the
+  // platform blocks the previous model, or a different caller's own classification level differs) produces a
+  // genuinely different key, so it can never collide with — or, just as important, join as an in-flight dedupe
+  // partner (see dedupeInFlightSearch below) — a search that was or is running under a different resolved model or
+  // classification. Each caller's own policy checks above still run in full before it ever reaches this point, so
+  // the fix here closes a narrower gap: without `model` in the key, a caller whose own checks just passed under a
+  // freshly-changed model could still have been silently joined to someone else's in-flight call that was started,
+  // and is being billed and will be cached, under the stale pre-change model.
   const normalized = q.trim().toLowerCase().replace(/\s+/g, " ");
-  const searchKey = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized });
+  const searchKey = cacheKey({ purpose: "web_search", tier: "n/a", system: "", messages: normalized, model, classification });
   const searchPolicyHash = policyFingerprint(settings);
-  const searchCheck = { classification: cacheLevel(null)!, policyHash: searchPolicyHash, ai: settings.ai };
+  const searchCheck = { classification, policyHash: searchPolicyHash, ai: settings.ai };
   const searchHit = await cacheGet(ctx.workspaceId, searchKey, searchCheck);
   if (searchHit) {
     // A cached entry's `content` is JSON written by this same function (cachePut below), but it is still untrusted

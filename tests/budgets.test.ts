@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { chat } from "@/lib/ai/llm";
+import { chat, embed } from "@/lib/ai/llm";
 import { budgetStatus, enforceTaskBudget } from "@/lib/budgets";
 import { query, queryOne } from "@/lib/db";
 import { getWorkspaceSettings, WorkspaceSettingsSchema } from "@/lib/settings";
@@ -220,5 +220,44 @@ describe("Per-task safety threshold (enforceTaskBudget) — pre-call check, not 
     for (let attempt = 1; attempt <= 3; attempt++) {
       await expect(callForTask(u.workspaceId, taskId)).rejects.toMatchObject({ code: "task_budget_exceeded" });
     }
+  });
+});
+
+/**
+ * PR#42: embed() previously checked only the wallet balance before calling Voyage, bypassing emergency stop, the
+ * workspace/department/agent budgets and the per-task safety threshold entirely — all of which chat()/callModel()
+ * already enforce. These confirm embed() is now covered the same way, in the same order (checked in mock mode,
+ * which still runs every governance check before the mock substitution — only enforceCredits/the real Voyage call
+ * are skipped there).
+ */
+describe("embed() governance coverage (PR#42)", () => {
+  const embedCtx = (workspaceId: string, taskId?: string | null) => ({ workspaceId, taskId: taskId ?? null, purpose: "test" });
+
+  it("enforces the workspace monthly budget, same as chat()", async () => {
+    const u = await makeUser();
+    await setSettings(u.workspaceId, budgets({ monthlyCreditLimit: 10_000 }));
+    await spend(u.workspaceId, 10_000);
+    await expect(embed(["hello"], embedCtx(u.workspaceId))).rejects.toMatchObject({ code: "budget_exceeded" });
+  });
+
+  it("enforces the per-task safety threshold, same as chat()", async () => {
+    const u = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 500, { taskId });
+    await expect(embed(["hello"], embedCtx(u.workspaceId, taskId))).rejects.toMatchObject({ code: "task_budget_exceeded" });
+  });
+
+  it("is blocked by emergency stop, same as chat()", async () => {
+    const u = await makeUser();
+    await setSettings(u.workspaceId, { emergencyStop: true });
+    await expect(embed(["hello"], embedCtx(u.workspaceId))).rejects.toMatchObject({ code: "emergency_stop" });
+  });
+
+  it("an embedding call's charge counts toward the same task's budget the way a chat call's does", async () => {
+    const u = await makeUser();
+    const taskId = randomUUID();
+    await recordCreditUse(u.workspaceId, 500, { taskId }); // simulates an earlier *charged* embed() call on this task
+    await expect(chat({ system: "s", messages: [{ role: "user", content: "hello" }], ctx: { workspaceId: u.workspaceId, taskId, purpose: "test" } }))
+      .rejects.toMatchObject({ code: "task_budget_exceeded" });
   });
 });
