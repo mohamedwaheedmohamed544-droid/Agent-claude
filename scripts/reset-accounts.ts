@@ -29,12 +29,14 @@ import { checkMigrationAuthorization, fingerprintOf, parseTarget } from "./migra
 const PHRASE = "DELETE ALL ACCOUNTS";
 
 function assertAuthorizedTarget(): void {
-  const decision = checkMigrationAuthorization("direct", process.env);
+  // "destructive" — deliberately its own operation, never inherited from the migration role's "migrate"
+  // authorization (Phase 3B.1 Task 2). A role that may run migrations is not thereby authorized to run this.
+  const decision = checkMigrationAuthorization("direct", process.env, "destructive");
   if (decision.code !== 0) {
     throw new Error(
-      `refusing: target is not an explicitly authorized isolated database (${decision.rule}: ${decision.reason})` +
+      `refusing: target is not an explicitly authorized isolated database for destructive operations (${decision.rule}: ${decision.reason})` +
         ` — scripts/reset-accounts.ts requires MIGRATION_CONTEXT=local|ci, MIGRATE_ALLOW_NON_PRODUCTION=1, and an` +
-        ` approved entry in config/migration-targets.json's isolated list for this exact context and role`
+        ` approved entry in config/migration-targets.json's isolated list with this role in destructiveRoles for this exact context`
     );
   }
 }

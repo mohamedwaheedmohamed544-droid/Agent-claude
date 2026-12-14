@@ -101,8 +101,12 @@ export function preConnectionCheck(env: NodeJS.ProcessEnv = process.env): PreCon
   } else {
     // local/ci/preview/development all share this rule: Production must never be reachable.
     if (isProduction) throw new DbIdentityError(`unauthorized target: Production identity supplied to context "${context}"`);
-    const entry = config.isolated.find((i) => i.fingerprint === target.fingerprint && i.contexts.includes(context) && (!i.roles || i.roles.includes(target.user)));
-    if (!entry) throw new DbIdentityError(`unknown target: not an approved isolated target for context "${context}"`);
+    // Phase 3B.1 Task 2: ordinary application runtime traffic is authorized against `runtimeRoles`, a
+    // list that is separate from — and never satisfied by — `roles` (migration) or `destructiveRoles`
+    // (admin scripts). A role that may migrate or may run scripts/reset-accounts.ts is not thereby
+    // authorized for ordinary queries, and vice versa: each operation has its own explicit allowlist.
+    const entry = config.isolated.find((i) => i.fingerprint === target.fingerprint && i.contexts.includes(context) && (i.runtimeRoles ?? []).includes(target.user));
+    if (!entry) throw new DbIdentityError(`unknown target: not an approved isolated target for runtime queries in context "${context}"`);
   }
 
   return { context, url: raw, database, user: target.user, fingerprint: target.fingerprint, isProduction };

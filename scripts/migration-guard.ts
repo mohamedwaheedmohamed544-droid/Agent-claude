@@ -29,10 +29,18 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 export type GuardCode = 0 | 1 | 78;
-export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11";
+export type Rule = "GD1" | "GD2" | "GD3" | "GD4" | "GD5" | "GD6" | "GD7" | "GD8" | "GD9" | "GD10" | "GD11" | "GD12";
 export interface GuardDecision { code: GuardCode; rule: Rule; reason: string; context?: Context }
 export type Context = "production" | "preview" | "development" | "local" | "ci";
 export type Invocation = "build" | "direct";
+/**
+ * Phase 3B.1 Task 2: which kind of thing the caller is about to do — checked against a SEPARATE,
+ * non-inheriting role list per isolated target (below). A role never becomes authorized for an
+ * operation just because it is authorized for a different one: `migrate` never implies `destructive`,
+ * `destructive` never implies `migrate`, and `runtime` never implies either. Absent list = fail closed,
+ * not "no restriction" — every target must say explicitly, per operation, which roles may do it.
+ */
+export type Operation = "migrate" | "runtime" | "destructive";
 
 export type Endpoint = "direct" | "pooled";
 export interface IsolatedTarget {
@@ -40,7 +48,12 @@ export interface IsolatedTarget {
   fingerprint: string;
   endpoint: Endpoint;
   contexts: Context[];
+  /** Roles authorized to run scripts/migrate.ts against this target. */
   roles?: string[];
+  /** Roles authorized for ordinary application runtime queries (src/lib/db-identity.ts). Never implies `roles` or `destructiveRoles`. */
+  runtimeRoles?: string[];
+  /** Roles authorized for irreversible admin operations (scripts/reset-accounts.ts and alike). Never inherited from `roles`; always empty/absent for any target whose `contexts` includes "preview" (enforced by validateConfig — a shared Preview target must never be destructive-authorized). */
+  destructiveRoles?: string[];
   /** Preview/Development only: the Git branches (VERCEL_GIT_COMMIT_REF) this target is approved for. */
   gitRefs?: string[];
 }
@@ -85,7 +98,17 @@ export type MigrationUrl = { url?: string; source?: UrlSource; error?: string };
 /** Host of a Neon pooled endpoint, mapped to its direct host ("ep-x-pooler.region…" → "ep-x.region…"). */
 const directHostOf = (host: string) => host.toLowerCase().replace(/-pooler(?=[.-])/, "");
 
-/** The single selection of the connection migrations use (guard and runner alike). Never returns a URL in errors. */
+/**
+ * The single selection of the connection migrations use (guard and runner alike). Never returns a URL in errors.
+ *
+ * Phase 3B.1 Task 2: DATABASE_URL (runtime) and DATABASE_URL_UNPOOLED (migrations) are deliberately allowed to
+ * authenticate as DIFFERENT roles — a restricted runtime role and a separate migration role — as long as they
+ * still name the SAME underlying database target (host/endpoint and database). Requiring the same role here
+ * would make genuine runtime/migration role separation impossible to configure at all; the earlier, stricter
+ * check (same role required) is what this corrects. Role authorization itself is a job for evaluateGuard's
+ * per-operation role lists below, never for this consistency check — this function only proves "these two
+ * variables point at one target," not "either role is allowed to do anything."
+ */
 export function migrationUrl(env: Env): MigrationUrl {
   const unpooled = env.DATABASE_URL_UNPOOLED?.trim() || undefined;
   const pooled = env.DATABASE_URL?.trim() || undefined;
@@ -93,9 +116,8 @@ export function migrationUrl(env: Env): MigrationUrl {
     let a: URL, b: URL;
     try { a = new URL(unpooled); b = new URL(pooled); } catch { return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED cannot both be parsed" }; }
     const same = directHostOf(a.hostname) === directHostOf(b.hostname)
-      && decodeURIComponent(a.pathname) === decodeURIComponent(b.pathname)
-      && decodeURIComponent(a.username) === decodeURIComponent(b.username);
-    if (!same) return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED do not name the same database, endpoint and role" };
+      && decodeURIComponent(a.pathname) === decodeURIComponent(b.pathname);
+    if (!same) return { error: "DATABASE_URL and DATABASE_URL_UNPOOLED do not name the same database and endpoint" };
   }
   if (env.VERCEL) return unpooled ? { url: unpooled, source: "DATABASE_URL_UNPOOLED" } : {};
   if (unpooled) return { url: unpooled, source: "DATABASE_URL_UNPOOLED" };
@@ -115,10 +137,15 @@ export function validateConfig(c: unknown): TargetConfig | null {
     if (t.endpoint !== "direct" && t.endpoint !== "pooled") return null;
     if (pooled.includes(t.fingerprint)) return null;
     if (!Array.isArray(t.contexts) || !t.contexts.length || !t.contexts.every((k) => CONTEXTS.includes(k) && k !== "production")) return null;
-    if (t.roles !== undefined && (!Array.isArray(t.roles) || !t.roles.every((r) => typeof r === "string" && r))) return null;
+    for (const list of [t.roles, t.runtimeRoles, t.destructiveRoles]) {
+      if (list !== undefined && (!Array.isArray(list) || !list.every((r) => typeof r === "string" && r))) return null;
+    }
     if (t.gitRefs !== undefined && (!Array.isArray(t.gitRefs) || !t.gitRefs.length || !t.gitRefs.every((r) => typeof r === "string" && r && !r.includes("*")))) return null;
     // P2 (owner-approved): a Preview/Development target is authorized only for named roles AND exact Git branches.
     if (t.contexts.some((k) => k === "preview" || k === "development") && (!t.roles?.length || !t.gitRefs?.length)) return null;
+    // Phase 3B.1 Task 2 (mandatory): a shared/non-local target must never carry destructive-operation
+    // authorization. destructiveRoles is reserved for explicit local/ci disposable-database authorization.
+    if (t.contexts.some((k) => k === "preview" || k === "development") && t.destructiveRoles?.length) return null;
     if (x.production.fingerprints.includes(t.fingerprint)) return null; // a target cannot be both
   }
   return x as TargetConfig;
@@ -127,7 +154,7 @@ export function validateConfig(c: unknown): TargetConfig | null {
 const fail = (rule: Rule, reason: string, context?: Context): GuardDecision => ({ code: 1, rule, reason, context });
 
 /** The §6.5 point 4 decision table. Common validation first, then the context rows in order. */
-export function evaluateGuard(env: Env, config: TargetConfig | null, invocation: Invocation): GuardDecision {
+export function evaluateGuard(env: Env, config: TargetConfig | null, invocation: Invocation, operation: Operation = "migrate"): GuardDecision {
   // ---- common validation
   if (!config) return fail("GD2", "required target identity configuration is absent or malformed");
   const sel = migrationUrl(env);
@@ -140,9 +167,25 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   /** The runner needs one stable session (session advisory lock): pooled endpoints are never runnable. */
   const isPooled = (t: ParsedTarget, entry?: IsolatedTarget) => t.pooledHost || prodPooled.includes(t.fingerprint) || entry?.endpoint === "pooled";
   const POOLED = "migrations require the verified direct endpoint; a pooled (transaction-mode) endpoint cannot hold the runner's session lock";
-  const isolatedFor = (t: ParsedTarget, ctx: Context) =>
-    config.isolated.find((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx) && (!i.roles || i.roles.includes(t.user))
+  /** entries matching fingerprint/context/gitRef, regardless of role — role is checked separately, per operation, with no fallback between operations. */
+  const entriesFor = (t: ParsedTarget, ctx: Context) =>
+    config.isolated.filter((i) => i.fingerprint === t.fingerprint && i.contexts.includes(ctx)
       && (!i.gitRefs || (!!env.VERCEL_GIT_COMMIT_REF && i.gitRefs.includes(env.VERCEL_GIT_COMMIT_REF))));
+  /** The role list for one operation on one entry. No fallback to another operation's list: absent = nobody is authorized. */
+  const rolesFor = (entry: IsolatedTarget, op: Operation): string[] =>
+    (op === "migrate" ? entry.roles : op === "destructive" ? entry.destructiveRoles : entry.runtimeRoles) ?? [];
+  /**
+   * Resolves a target+context+operation to one of: no matching target at all (null); a matching target but the
+   * connecting role is not on THIS operation's list (authorized: false — still reports the entry, so the caller
+   * can tell a runtime-only role apart from a truly unknown one); or a matching, role-authorized target.
+   */
+  const resolveIsolated = (t: ParsedTarget, ctx: Context, op: Operation): { entry: IsolatedTarget; authorized: boolean } | null => {
+    const candidates = entriesFor(t, ctx);
+    if (!candidates.length) return null;
+    const authorizedEntry = candidates.find((c) => rolesFor(c, op).includes(t.user));
+    if (authorizedEntry) return { entry: authorizedEntry, authorized: true };
+    return { entry: candidates[0], authorized: false };
+  };
   const optIn = env.MIGRATE_ALLOW_NON_PRODUCTION === "1";
 
   // ---- execution context (§6.5 point 4: unclassified contexts fail; local/CI is explicit, never a catch-all)
@@ -164,10 +207,18 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
     if (!target) return fail("GD1", "no DATABASE_URL", context);
     if (!optIn) return fail("GD1", "MIGRATE_ALLOW_NON_PRODUCTION=1 is required", context);
     if (isProd(target)) return fail("GD1", "the target is the Production database", context);
-    const entry = isolatedFor(target, context);
-    if (!entry) return fail("GD1", "the target is not an approved isolated target for this context and role", context);
-    if (isPooled(target, entry)) return fail("GD1", POOLED, context);
-    return { code: 0, rule: "GD1", reason: "approved isolated target", context };
+    const resolved = resolveIsolated(target, context, operation);
+    if (!resolved) return fail("GD1", "the target is not an approved isolated target for this context", context);
+    if (!resolved.authorized) {
+      // A role authorized for a DIFFERENT operation on this exact target is a more specific, more useful
+      // refusal than "unknown role" — and proves operations never silently inherit each other's authorization.
+      if (operation !== "migrate" && (resolved.entry.roles ?? []).includes(target.user)) return fail("GD12", `the migration role is not automatically authorized for ${operation}`, context);
+      if (operation === "migrate" && (resolved.entry.runtimeRoles ?? []).includes(target.user)) return fail("GD12", "this role is authorized only for ordinary runtime queries, not migrations", context);
+      if (operation === "destructive" && (resolved.entry.runtimeRoles ?? []).includes(target.user)) return fail("GD12", "this role is authorized only for ordinary runtime queries, not destructive operations", context);
+      return fail("GD1", `the credential is not authorized for ${operation} on this target`, context);
+    }
+    if (isPooled(target, resolved.entry)) return fail("GD1", POOLED, context);
+    return { code: 0, rule: "GD1", reason: `approved isolated target for ${operation}`, context };
   }
 
   // ---- Production
@@ -187,8 +238,10 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
   // ---- Preview / Development
   if (target) {
     if (isProd(target)) return fail("GD8", "a non-production build points at Production", context);
-    const entry = isolatedFor(target, context);
-    if (!entry) return fail("GD8", "unknown, unapproved or ambiguous non-production target, or credential not isolated", context);
+    const resolved = resolveIsolated(target, context, operation);
+    if (!resolved) return fail("GD8", "unknown, unapproved or ambiguous non-production target", context);
+    if (!resolved.authorized) return fail("GD8", `the credential is not authorized for ${operation} on this target`, context);
+    const entry = resolved.entry;
     if (optIn && isPooled(target, entry)) return fail("GD10", POOLED, context);
     if (optIn) return { code: 0, rule: "GD10", reason: "verified isolated target with opt-in", context };
     if (invocation === "build") return { code: 78, rule: "GD11", reason: "isolated target without opt-in: build only", context };
@@ -208,8 +261,8 @@ export function loadConfig(env: Env = process.env): TargetConfig | null {
 }
 
 /** Evaluates the guard for this process. Logs the rule and reason only (never the URL). */
-export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env): GuardDecision {
-  const d = evaluateGuard(env, loadConfig(env), invocation);
+export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env, operation: Operation = "migrate"): GuardDecision {
+  const d = evaluateGuard(env, loadConfig(env), invocation, operation);
   const src = migrationUrl(env).source;
   const line = `[migration-guard]${src ? ` (${src})` : ""} ${d.rule} → ${d.code === 0 ? "run" : d.code === 78 ? "skip" : "FAIL"}: ${d.reason}${d.context ? ` (context: ${d.context})` : ""}`;
   if (d.code === 1) console.error(line); else console.log(line);

@@ -230,11 +230,15 @@ describe("MIG-D1 option B: migrations use DATABASE_URL_UNPOOLED only (prepared f
   it.each([
     ["different endpoints", url(PREVIEW_HOST)],
     ["different database", url(PROD_POOLER, "otherdb")],
-    ["different role", url(PROD_POOLER, "neondb", "someone_else")],
   ])("the two URLs disagree (%s) → GD2, for build and direct invocation alike", (_n, pooled) => {
     for (const inv of ["build", "direct"] as const) {
       expect(g({ ...PROD_ENV, DATABASE_URL: pooled, DATABASE_URL_UNPOOLED: PROD_DIRECT }, inv)).toMatchObject({ code: 1, rule: "GD2" });
     }
+  });
+  it("Phase 3B.1 Task 2: a DIFFERENT role on the pooled runtime URL than on the direct migration URL is NOT a disagreement — only the database/endpoint must match, so a restricted runtime role and a separate migration role can coexist", () => {
+    const differentRole = url(PROD_POOLER, "neondb", "someone_else");
+    expect(migrationUrl({ VERCEL: "1", DATABASE_URL: differentRole, DATABASE_URL_UNPOOLED: PROD_DIRECT }).error).toBeUndefined();
+    expect(g({ ...PROD_ENV, DATABASE_URL: differentRole, DATABASE_URL_UNPOOLED: PROD_DIRECT }, "build")).toMatchObject({ code: 0, rule: "GD7" });
   });
   it("an unpooled variable that is in fact a pooled host is refused (GD6)", () => {
     expect(g({ ...PROD_ENV, DATABASE_URL: PROD_POOLED_URL, DATABASE_URL_UNPOOLED: PROD_POOLED_URL }, "build")).toMatchObject({ code: 1, rule: "GD6" });
@@ -322,12 +326,14 @@ describe("P2: statically authorized Preview target, migrations disabled (owner-a
     const OTHER = "ep-something-else.eu-central-1.aws.neon.tech";
     for (const over of [
       { DATABASE_URL: pooled(OTHER) },                    // runtime and migrations on different endpoints
-      { DATABASE_URL: pooled(HOST, "another_role") },     // different role
       { DATABASE_URL: pooled(HOST, ROLE, "otherdb") },    // different database
       { DATABASE_URL: pooled(PROD) },                     // runtime on production, migrations on the preview
     ]) {
       for (const inv of ["build", "direct"] as const) expect(g(previewEnv(over), inv, cfg)).toMatchObject({ code: 1, rule: "GD2" });
     }
+  });
+  it("Phase 3B.1 Task 2: a different role on the pooled runtime var alone is not a GD2 disagreement — authorization still runs against the (unchanged, authorized) direct migration URL's own role", () => {
+    expect(g(previewEnv({ DATABASE_URL: pooled(HOST, "another_role") }), "build", cfg)).toMatchObject({ code: 78, rule: "GD11" });
   });
   it("a direct-URL variable that is actually the pooled host is refused even without opt-in", () => {
     expect(g(previewEnv({ DATABASE_URL_UNPOOLED: pooled(HOST) }), "build", cfg).code).not.toBe(0);
