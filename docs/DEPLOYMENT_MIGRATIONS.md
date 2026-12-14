@@ -115,4 +115,84 @@ A cost-efficient shared Preview architecture means several PR builds can point a
 **What remains a documented architectural constraint, not something this gate can enforce in code:**
 
 - **Cross-PR write interference between two already-running, schema-compatible builds.** Once two builds both pass the compatibility gate (because neither has introduced an incompatible schema change), nothing stops them writing data under assumptions the other doesn't share (e.g. a new nullable column one build populates and the other ignores). This is an application-level expand/contract discipline for anyone adding a migration intended for the shared Preview target, not a runtime check — no code-level gate can distinguish "two compatible app versions sharing a database" from "data corruption" without encoding product-specific invariants. Documented here as an open constraint for whoever authors future shared-Preview migrations, per the instruction to specify (not necessarily fully automate) this control.
-- **Where this gate should run, once a shared Preview target exists:** as a read-only pre-traffic check in the build orchestrator (`scripts/vercel-build.ts`), gated on an explicit `shared: true` marker to be added to a Preview entry in `config/migration-targets.json` — deliberately not added this phase, since no hosted shared-Preview database has been authorized or provisioned yet (`"No hosted database provisioning is authorized during this phase"`). Wiring it in before such a target is recorded would have no effect and risks bit-rotting against an imagined shape; it is left as the explicit next step once Phase 1C/2's DB-isolation remediation actually provisions that target.
+- **Correction (Phase 2F Final Completion Gate):** the paragraph above, from an earlier phase, said this gate was "deliberately not added" pending a hosted target. It has since been wired in: `scripts/migrate.ts` calls `assertSharedPreviewCompatible()` whenever `isSharedTarget(url, loadConfig(env))` is true for the resolved target (i.e. an `isolated` entry carries `shared: true`), inside the runner's existing advisory-lock section, before any migration file is read or applied. Proven end-to-end against the disposable `nexus_scale_test` database with a synthetic `shared: true` config entry (`tests/preview-schema-compatibility-wiring.test.ts`), including that two concurrent "builds" deploying against the same shared target serialize correctly (same advisory lock) and that a realistic shared-Preview target (`contexts: ["preview"]` only, never `local`/`ci`) is refused by every destructive entry point (`scripts/reset-accounts.ts` included) regardless of the `shared` marker — defense in depth, not reliance on one field. Still true: no hosted shared-Preview database has been authorized or provisioned, so this is exercised only against local fixtures; adding a real `shared: true` entry to the committed `config/migration-targets.json` for a hosted target remains a future, separately-authorized step.
+
+## Phase 2F Task 8 — deployment, activation and rollback prerequisites
+
+This implementation changes two things that run on every build and every migration, so it is
+**not inert** merely because it hasn't been pushed: the moment this branch (or any branch built
+from it) is merged, `npm run vercel-build` and `npx tsx scripts/migrate.ts` behave differently than
+`main` does today. The exact prerequisites, in order, before any of the standing restrictions
+below can be lifted:
+
+### Before this branch may be pushed, opened as a PR, or merged (none done from this workspace)
+
+1. **Record Production's verified identity (DP13).** `config/migration-targets.json`'s
+   `production.fingerprints`/`pooledFingerprints` are empty. Until they are populated with the
+   real, confirmed fingerprint of `br-damp-cake-be5ct7j8`'s direct and pooled endpoints, **every
+   Production build fails closed at GD6** the moment this merges — intended fail-closed behavior,
+   but it must be planned, not discovered during a deploy. Computing the fingerprint
+   (`DATABASE_URL=... npx tsx scripts/migration-guard.ts --fingerprint`) never prints the URL and
+   is safe to run against the real Production `DATABASE_URL_UNPOOLED`; recording the resulting hash
+   in the committed config is the only step needed, and it is explicitly **not authorized** from
+   this session (hosted Production value, even read-only fingerprinting, was not run).
+2. **Resolve Task 7's open DATABASE_URL-identity question first.** If Production's own app runtime
+   `DATABASE_URL` (plain, pooled) does not actually match the Neon-integration-managed
+   `DATABASE_URL_UNPOOLED` whose fingerprint gets recorded in step 1, the recorded fingerprint would
+   authorize migrations against one database while the live app serves traffic from another. This
+   must be ruled out (by direct dashboard comparison, or an authorized run of
+   `scripts/test-db/preview-target-evidence.ts`) before step 1, not after.
+3. **Provide Preview/Development an isolated target, or accept all non-production builds skip
+   migrations.** Every Preview/Development build whose `DATABASE_URL` is not in `isolated` fails at
+   GD8 if a URL is present, or silently skips migration (GD9/GD11, build-only) if it isn't. Given
+   Task 7's finding that the generic (un-branched) Preview/Development `DATABASE_URL` is still the
+   same pre-integration manual value shared with Production, **every currently un-branched Preview
+   build would either fail outright (if treated as unknown) or — if that generic value really does
+   equal Production's — would be silently authorized to migrate Production**, which is exactly the
+   failure mode this whole workstream exists to prevent. This is the one blocking item: it cannot
+   be answered without resolving item 2 first.
+4. **CI**, if any is added later, must set `MIGRATION_CONTEXT=ci` and the same opt-in/allowlist
+   discipline as local — there is no special-cased "CI is always safe" path anywhere in the guard.
+
+### Vercel/Neon automatic behavior to account for, not bypass
+
+- Vercel auto-builds every pushed branch and PR; the Neon Marketplace integration auto-provisions a
+  dedicated branch per git branch **when under quota**. Per Task 7, the org is now exactly at its
+  10-branch quota, so the very next PR branch this work generates may not get a dedicated branch
+  and will fall back to the generic (and, per above, identity-unconfirmed) Preview `DATABASE_URL`.
+  Pushing this branch without first freeing quota (pruning the orphaned
+  `preview/personalization/*` branches Task 7 lists, or raising the Neon plan) risks exactly the
+  un-isolated-fallback scenario this guard is meant to catch — the guard will do its job and fail
+  the build closed, which is correct but will look like this workstream "broke CI" if not
+  anticipated.
+- Nothing in this codebase can disable Vercel's automatic per-push builds or the Neon integration's
+  automatic branch cloning; both are dashboard-level settings outside every tool available in this
+  session (confirmed, Task 7 and earlier phases).
+
+### Rollback
+
+If this branch is merged and then needs to be rolled back (reverted, or the deployment rolled back
+on Vercel):
+
+- **A rollback must never remove an active security boundary without an equivalent verified
+  replacement already in place.** Concretely: reverting `src/lib/db.ts`/`src/lib/db-identity.ts`
+  back to a pre-verification version while leaving `scripts/migrate.ts`'s guard active (or vice
+  versa) is permitted — each boundary is independent and fails closed on its own. Reverting the
+  guard config (`config/migration-targets.json`) back to an *empty* `isolated` list while Production
+  fingerprints are still populated is also safe (every non-production build just starts skipping
+  migrations again, GD9). What is **never** safe: reverting to a version of `src/lib/db.ts` that
+  reads `DATABASE_URL` directly without `acquireVerified()`, while any other part of the system
+  (cron route, admin scripts) still assumes runtime identity verification is happening — that would
+  silently reintroduce the exact unverified-connection risk this workstream closes, without any
+  error or build failure signaling it.
+- **A rollback must never restore an unverified database target.** If a rollback ever needs to
+  point the app at a *different* `DATABASE_URL` (e.g. restoring from a Neon PITR snapshot to a new
+  branch), that branch's fingerprint must be added to `config/migration-targets.json` and verified
+  before traffic is pointed at it — restoring to an un-recorded target would make every guard in
+  this codebase fail closed (correct), but doing so by temporarily disabling a guard to "get
+  through" the rollback would be exactly the kind of unauthorized bypass this entire workstream
+  exists to prevent, and is not permitted under any circumstance by this document.
+- Git-level rollback (reverting the merge commit) requires no special sequencing beyond normal
+  revert hygiene — none of this phase's code depends on a migration that can't be safely left
+  applied (the migration guard concerns *authorization to run*, not schema reversibility; no new
+  destructive migration was added this phase).
