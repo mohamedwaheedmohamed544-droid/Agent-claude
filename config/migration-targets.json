@@ -125,6 +125,19 @@
       "roles": [
         "nexus_test_runner"
       ]
+    },
+    {
+      "label": "local nexus_role_test (127.0.0.1) — Phase 3B.1 restricted-runtime-role fixture",
+      "fingerprint": "bf090ea75ee0f6291184f47bae3464e59aa72bb685ba68be57dc594d9f802180",
+      "endpoint": "direct",
+      "contexts": [
+        "local",
+        "ci"
+      ],
+      "roles": [
+        "nexus_test_runner",
+        "nexus_app_runtime"
+      ]
     }
   ]
 }

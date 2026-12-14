@@ -143,7 +143,13 @@ describe("the committed configuration (config/migration-targets.json)", () => {
   it("approves only loopback disposable databases, for local and CI, with the test runner role", () => {
     for (const t of cfg!.isolated) {
       expect(t.contexts.every((c) => c === "local" || c === "ci")).toBe(true);
-      expect(t.roles).toEqual(["nexus_test_runner"]);
+      // The migration/owner role is always authorized. Phase 3B.1's restricted-runtime-role
+      // fixture (nexus_role_test) additionally authorizes nexus_app_runtime on the SAME target —
+      // the guard's config only gates which target+role pairs may connect at all; it is Postgres's
+      // own GRANTs (scripts/test-db/restricted-runtime-role.sql), not this config, that stop the
+      // runtime role from running migrations once connected (see tests/runtime-role-restriction.test.ts).
+      expect(t.roles).toContain("nexus_test_runner");
+      expect(t.roles!.every((r) => r === "nexus_test_runner" || r === "nexus_app_runtime")).toBe(true);
     }
     for (const db of ["nexus_test", "nexus_e2e", "nexus_scale_test", "nexus_signup_race_test", "nexus_dev"]) {
       expect(g({ ...LOCAL_ENV, DATABASE_URL: `postgres://nexus_test_runner@127.0.0.1:5432/${db}` }, "direct", cfg).code, db).toBe(0);
