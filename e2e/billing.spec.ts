@@ -86,13 +86,14 @@ test("plans, packages, settings and a customer's subscription and credits", asyn
   await card.getByLabel("Payment reference").fill("TRX-1001");
   await card.getByLabel("Reason", { exact: true }).last().fill("Bank transfer received");
   await card.getByRole("button", { name: "Apply" }).last().click();
-  await expect(card.getByTestId("wallet-balances")).toContainText("5,500");
+  // 500 plan trial + 5,000 top-up + 300 signup-trial credits (promotional wallet).
+  await expect(card.getByTestId("wallet-balances")).toContainText("Spendable credits5,800");
   await expect(card).toContainText("Ledger verified");
   await snap(page, "customer-billing");
 
   // Every change is in the platform audit log.
   const audit = await sql("SELECT action FROM platform_audit_log WHERE customer_ref=$1 AND action LIKE 'billing.%' ORDER BY id", [workspaceId]);
-  expect(audit.map((a) => a.action)).toEqual(["billing.subscription.created", "billing.topup.recorded"]);
+  expect(audit.map((a) => a.action)).toEqual(["billing.trial.granted", "billing.subscription.created", "billing.topup.recorded"]);
 
   // The API refuses unauthenticated calls.
   expect((await adminApi(page, "/api/admin/billing/overview")).status).toBe(200);
