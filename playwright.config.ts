@@ -44,6 +44,10 @@ export default defineConfig({
     env: {
       DATABASE_URL: DB,
       E2E_DATABASE_URL: DB,
+      // Required by src/lib/db-identity.ts (runtime connections) and tests/db-reset-guard.ts (e2e/prepare-db.ts),
+      // off Vercel — the same context concept scripts/migration-guard.ts already uses.
+      MIGRATION_CONTEXT: "local",
+      NEXUS_ALLOW_TEST_DB_RESET: "1",
       NEXUS_LLM_PROVIDER: "mock",
       NEXUS_ALLOW_MOCK: "1",
       ANTHROPIC_MODEL: "mock-model",

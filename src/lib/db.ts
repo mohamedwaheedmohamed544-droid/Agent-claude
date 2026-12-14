@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { ensureVerified } from "./db-identity";
 
 declare global {
   var __nexusPool: Pool | undefined;
@@ -36,13 +37,39 @@ export function getPool(): Pool {
 
 export type Queryable = Pick<PoolClient, "query">;
 
+/**
+ * Checks out a connection and runs the server-side identity verification barrier (src/lib/db-identity.ts) before
+ * handing it back. A connection that fails verification is destroyed (release(err)), never returned to the idle
+ * pool. This is the only place the pool is checked out from in this file — query()/queryOne()/transaction() both
+ * go through it, so there is one gate, not two to keep in sync.
+ */
+async function acquireVerified(): Promise<PoolClient> {
+  const client = await getPool().connect();
+  try {
+    await ensureVerified(client);
+    return client;
+  } catch (e) {
+    client.release(e as Error);
+    throw e;
+  }
+}
+
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params: unknown[] = [],
   client?: Queryable,
 ): Promise<T[]> {
-  const res = await (client ?? getPool()).query<T>(text, params as unknown[]);
-  return res.rows;
+  if (client) {
+    const res = await client.query<T>(text, params as unknown[]);
+    return res.rows;
+  }
+  const c = await acquireVerified();
+  try {
+    const res = await c.query<T>(text, params as unknown[]);
+    return res.rows;
+  } finally {
+    c.release();
+  }
 }
 
 export async function queryOne<T extends QueryResultRow = QueryResultRow>(
@@ -55,7 +82,7 @@ export async function queryOne<T extends QueryResultRow = QueryResultRow>(
 }
 
 export async function transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect();
+  const client = await acquireVerified();
   try {
     await client.query("BEGIN");
     const result = await fn(client);

@@ -142,13 +142,17 @@ test.describe("API end-to-end (production build, real Postgres, mock LLM)", () =
     await viewer.dispose();
   });
 
-  test("cron endpoint requires the secret", async ({ request }) => {
+  test("cron endpoint requires the secret, and is never authorized outside a verified Production deployment", async ({ request }) => {
     expect((await request.get("/api/cron/tick")).status()).toBe(401);
-    const ok = await request.get("/api/cron/tick", { headers: { authorization: "Bearer e2e-cron-secret" } });
-    expect(ok.status(), await ok.text()).toBe(200);
-    const body = await ok.json();
-    expect(body).toMatchObject({ status: "ok", failedJobs: [], failedCriticalJobs: [] });
-    expect(body.jobs.length).toBeGreaterThanOrEqual(10);
+    // The e2e deployment is deliberately not a Production deployment (no VERCEL_ENV=production). A valid secret
+    // alone must not run maintenance jobs here — this is the exact case the design calls out: "a non-production
+    // deployment must reject cron execution even when it has a valid cron secret." The e2e harness cannot
+    // authenticate as a real Production deployment with a verified Production database identity (that requires
+    // hosted DP13 evidence this suite does not and must not fabricate), so the 200-success path is not exercised
+    // here — see tests/cron.test.ts's equivalent it.todo for the same reason.
+    const withSecret = await request.get("/api/cron/tick", { headers: { authorization: "Bearer e2e-cron-secret" } });
+    expect(withSecret.status(), await withSecret.text()).toBe(403);
+    expect((await withSecret.json()).error.code).toBe("forbidden_context");
   });
 
   test("analytics and admin health report usage and configuration presence only", async ({ request }) => {

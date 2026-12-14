@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 import { timeStep, totpAt } from "../src/lib/auth/totp";
 import { PASSWORD } from "./helpers";
+import { guardedSql as sql } from "./db-guard";
 
 /**
  * Responsive and RTL audit: every customer section and every admin panel page, on a phone and a tablet, in English and
@@ -11,14 +11,7 @@ import { PASSWORD } from "./helpers";
 const SECTIONS = ["/", "/activity", "/agents", "/agents/new", "/analytics", "/approvals", "/chat", "/files", "/integrations", "/knowledge",
   "/memory", "/organizations", "/schedules", "/settings", "/tasks", "/workflows"];
 const ADMIN_PAGES = ["/admin-panel", "/admin-panel/customers", "/admin-panel/usage", "/admin-panel/health", "/admin-panel/registry", "/admin-panel/audit", "/admin-panel/security"];
-const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
 const VIEWPORTS = [{ name: "phone", width: 390, height: 844 }, { name: "tablet", width: 820, height: 1180 }];
-
-async function sql(text: string, params: unknown[] = []) {
-  const c = new Client({ connectionString: DB });
-  await c.connect();
-  try { return (await c.query(text, params)).rows; } finally { await c.end(); }
-}
 async function overflowOf(page: Page) {
   await page.waitForLoadState("networkidle");
   return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
