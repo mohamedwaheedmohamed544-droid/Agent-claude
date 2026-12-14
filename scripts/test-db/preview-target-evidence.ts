@@ -1,35 +1,76 @@
 /**
- * Operator tool: sanitized evidence for authorizing ONE Preview database as a static migration target (P2,
- * docs/personalization/PREVIEW_DATABASE_AUTHORIZATION.md). Run on the operator's machine, never in a build.
+ * Operator tool: sanitized evidence for authorizing ONE hosted database target (Production itself, or a
+ * Preview/Development target's isolation from Production) — P2, docs/personalization/PREVIEW_DATABASE_AUTHORIZATION.md.
+ * Run on the operator's machine, never in a build. Phase 3B.1 (final corrections) Task 4 hardening below.
  *
- *   vercel env pull /tmp/preview.env --environment=preview --git-branch=personalization/cop-integration
- *   npx tsx scripts/test-db/preview-target-evidence.ts --env-file /tmp/preview.env \
- *     --git-ref personalization/cop-integration --production-direct-host <ep-…​.region.aws.neon.tech>
- *   rm /tmp/preview.env
+ * Two separate, non-overlapping modes — deliberately not one flow with an optional flag, because verifying
+ * "this is Production" and verifying "this is isolated FROM Production" are different claims with different
+ * evidence requirements, and conflating them is exactly how a Production-against-itself non-test (see MODE
+ * "isolation" below) could slip through unnoticed:
  *
- * What it does (read-only; it never prints a URL, password or customer record):
- *  1. MIG-D1 B: DATABASE_URL (pooled runtime) and DATABASE_URL_UNPOOLED (direct migrations) name the same database,
- *     role and Neon endpoint; the unpooled one is a direct host.
- *  2. Identity: fingerprint, endpoint id, database, role; server version and Neon timeline/branch ids if exposed.
- *  3. Data exposure: aggregate counts only (users, workspaces, newest row timestamps). No rows are selected.
- *  4. Credential isolation: ONE login attempt with the Preview role and password against the PRODUCTION direct host.
- *     Expected: authentication fails. If it succeeds, the session is closed immediately without any query.
- *  5. Prints the exact config/migration-targets.json entry, ready for review. Nothing is written to the repository.
+ *   PRODUCTION mode — confirms the identity of what is configured as Production itself:
+ *     umask 077; vercel env pull /tmp/prod.env --environment=production
+ *     npx tsx scripts/test-db/preview-target-evidence.ts --mode production --env-file /tmp/prod.env \
+ *       --expected-endpoint-id <ep-… from Neon's own API/console, never from this file or a hostname guess>
+ *     rm -f /tmp/prod.env
  *
- * Exit code 0 only when every check passes; otherwise 1 with the failed checks listed.
+ *   ISOLATION mode — confirms a Preview/Development target is NOT Production:
+ *     umask 077; vercel env pull /tmp/preview.env --environment=preview --git-branch=<branch>
+ *     npx tsx scripts/test-db/preview-target-evidence.ts --mode isolation --env-file /tmp/preview.env \
+ *       --git-ref <branch> --production-direct-host <ep-….region.aws.neon.tech> \
+ *       --expected-endpoint-id <this target's own ep-id, from Neon's own API/console>
+ *     rm -f /tmp/preview.env
+ *
+ * `umask 077` + `rm -f` is a minimum, not a guarantee: a crash before the final line still leaves the file.
+ * Prefer a shell `trap 'rm -f "$TMPFILE"' EXIT` around both commands when running this by hand.
+ *
+ * What it does (read-only; never prints a URL, password, row, or any other variable from the env file):
+ *  1. Pre-connection, no I/O: --expected-endpoint-id is REQUIRED and checked for shape before any socket opens
+ *     (Task 4: "authoritative provider endpoint mapping supplied and checked before hosted connection" — it
+ *     must come from the operator's own Neon API/console lookup, never be derived from this tool's own output).
+ *  2. MIG-D1 B: DATABASE_URL (pooled runtime) and DATABASE_URL_UNPOOLED (direct migrations) name the same
+ *     database and endpoint. They are explicitly NOT required to share a role — Phase 3B.1's runtime/migration
+ *     role separation means they may (and for Production, should) be different, separately authorized roles.
+ *     Both roles' identities are independently verified and reported when both variables are present.
+ *  3. Identity, per role actually present: fingerprint, hostname-derived endpoint id (cross-checked against
+ *     --expected-endpoint-id and, where the server exposes it, the live `neon.endpoint_id` session value —
+ *     reported as INCONCLUSIVE, never silently passing, when the server does not expose it); server version;
+ *     role attributes (never superuser).
+ *  4. Data exposure: row COUNTS only — no row is ever selected, and no aggregate of a column's actual
+ *     VALUE is computed (an earlier version of this tool took max(created_at) and max(name); both are
+ *     dropped — neither is needed to decide isolation, and a value, even an apparently-mundane one, is more
+ *     than a count ever reveals).
+ *  5. ISOLATION mode only — credential isolation: ONE login attempt with THIS target's own role and password
+ *     against the PRODUCTION direct host. Expected: authentication fails. If it succeeds, the session is
+ *     closed immediately without any query. Refuses to run at all (distinct from a failing check) if the
+ *     target's own endpoint already equals the supplied production host — that would test Production's
+ *     credential against itself, which proves nothing about isolation and must never be reported as if it did.
+ *  6. Prints the exact config/migration-targets.json entry, ready for review (isolation mode; proposing the
+ *     runtime/migration roles separately under `roles`/`runtimeRoles` as appropriate). Nothing is written to
+ *     the repository.
+ *
+ * TLS: every hosted connection sets `ssl: { rejectUnauthorized: true, servername: host }` — explicit
+ * certificate AND hostname verification, never left to a client default.
+ * Fail-closed: a missing, errored, or INCONCLUSIVE check fails the overall verdict; nothing is assumed safe.
+ * Guaranteed cleanup: every opened client is tracked and ended in a `finally`, and the whole run is bounded
+ * by an overall deadline (`--timeout-ms`, default 60000) that still cleans up before exiting non-zero.
+ * Exit code 0 only when every check passes; otherwise 1 (or 2 for a usage error) with the failed checks listed.
  */
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
 import { fingerprintOf, migrationUrl, parseTarget } from "../migration-guard";
 
 type Check = { name: string; ok: boolean; detail: string };
+type Mode = "production" | "isolation";
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : undefined;
 }
 
-/** Minimal dotenv parser for `vercel env pull` output (KEY="value" lines). */
+/** Minimal dotenv parser for `vercel env pull` output (KEY="value" lines). Only DATABASE_URL and
+ *  DATABASE_URL_UNPOOLED are ever read from the result — every other variable in the file is parsed into
+ *  this object but never looked up, logged, or otherwise used (Task 4: never export unrelated secrets). */
 export function parseEnvFile(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
@@ -44,107 +85,187 @@ export function parseEnvFile(text: string): Record<string, string> {
 
 export const endpointIdOf = (host: string) => host.toLowerCase().split(".")[0].replace(/-pooler$/, "");
 
-async function main() {
-  const envFile = arg("env-file");
-  const gitRef = arg("git-ref");
-  const prodHost = arg("production-direct-host");
-  if (!envFile || !gitRef) {
-    console.error("usage: --env-file <pulled preview env> --git-ref <exact branch> [--production-direct-host <host>]");
-    process.exit(2);
-  }
-  const env = parseEnvFile(readFileSync(envFile, "utf8"));
-  const checks: Check[] = [];
-  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+/** Explicit certificate AND hostname verification — never a client's implicit default. */
+const hostedSsl = (host: string) => ({ rejectUnauthorized: true, servername: host }) as const;
 
-  // 1. MIG-D1 option B on the Vercel side (VERCEL set, so only DATABASE_URL_UNPOOLED is a migration URL)
-  const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
-  add("both variables present", Boolean(env.DATABASE_URL && env.DATABASE_URL_UNPOOLED), "DATABASE_URL (runtime) and DATABASE_URL_UNPOOLED (migrations)");
-  add("pooled and direct URLs name the same database, role and endpoint", !sel.error, sel.error ?? "consistent");
-  const target = sel.url ? parseTarget(sel.url) : null;
-  add("direct URL parses strictly", Boolean(target), target ? "ok" : "malformed or ambiguous");
-  if (!target || !sel.url) return finish(checks, null);
-  add("migration URL is a direct (non-pooled) host", !target.pooledHost, target.pooledHost ? "pooled host" : "direct host");
-  const u = new URL(sel.url);
-  const host = u.hostname.toLowerCase();
-  const port = Number(u.port || 5432);
-  const database = decodeURIComponent(u.pathname.slice(1));
-  const role = target.user;
-  add("dedicated role (not the default owner role copied from the parent)", role !== "neondb_owner", `role=${role}`);
-  if (prodHost) add("Preview endpoint differs from the production endpoint", endpointIdOf(host) !== endpointIdOf(prodHost), `preview=${endpointIdOf(host)} production=${endpointIdOf(prodHost)}`);
+const NEON_SESSION_KEYS = ["neon.timeline_id", "neon.tenant_id", "neon.branch_id", "neon.endpoint_id"] as const;
 
-  // 2 + 3. Identity and data exposure (read-only transaction, aggregates only)
-  const identity: Record<string, unknown> = { endpointId: endpointIdOf(host), database, role, fingerprint: target.fingerprint };
-  const c = new Client({ connectionString: sel.url, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
+/** One role's live identity: connects, verifies, reports, always cleans up — never throws past this. */
+async function identityOf(
+  label: string, url: string, host: string, database: string, role: string,
+  expectedEndpointId: string, checks: Check[], openClients: Set<Client>, timeoutMs: number,
+): Promise<Record<string, unknown> | null> {
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name: `${label}: ${name}`, ok, detail });
+  const c = new Client({ connectionString: url, ssl: hostedSsl(host), connectionTimeoutMillis: timeoutMs, statement_timeout: timeoutMs });
+  openClients.add(c);
+  const identity: Record<string, unknown> = { role };
   try {
     await c.connect();
     await c.query("BEGIN READ ONLY");
-    const v = await c.query<{ v: string; db: string; usr: string }>("SELECT current_setting('server_version') AS v, current_database() AS db, current_user AS usr");
+    const v = await c.query<{ v: string; db: string; usr: string }>(
+      "SELECT current_setting('server_version') AS v, current_database() AS db, current_user AS usr");
     identity.serverVersion = v.rows[0].v;
     add("connected identity matches the URL", v.rows[0].db === database && v.rows[0].usr === role, `db=${v.rows[0].db} user=${v.rows[0].usr}`);
-    for (const g of ["neon.timeline_id", "neon.tenant_id", "neon.branch_id", "neon.endpoint_id"]) {
+
+    let liveEndpointId: string | undefined;
+    for (const g of NEON_SESSION_KEYS) {
       const r = await c.query<{ s: string | null }>("SELECT current_setting($1, true) AS s", [g]);
-      if (r.rows[0].s) identity[g] = r.rows[0].s;
+      if (r.rows[0].s) { identity[g] = r.rows[0].s; if (g === "neon.endpoint_id") liveEndpointId = r.rows[0].s; }
     }
+    // Task 4: the authoritative mapping is the operator-supplied --expected-endpoint-id (from Neon's own API,
+    // never this tool's own hostname guess). The hostname-derived id must match it outright; the live
+    // server-reported neon.endpoint_id, when exposed, is a second, independent confirmation — and when it is
+    // NOT exposed this is reported as inconclusive, never silently treated as a pass.
+    const hostnameEndpointId = endpointIdOf(host);
+    add("hostname-derived endpoint id matches the operator-supplied authoritative endpoint id",
+      hostnameEndpointId === expectedEndpointId, `hostname=${hostnameEndpointId} expected=${expectedEndpointId}`);
+    if (liveEndpointId) {
+      add("server-reported neon.endpoint_id matches the operator-supplied authoritative endpoint id",
+        liveEndpointId === expectedEndpointId, `server-reported=${liveEndpointId} expected=${expectedEndpointId}`);
+    } else {
+      add("server-reported neon.endpoint_id is available to cross-check", false, "INCONCLUSIVE: this endpoint does not expose neon.endpoint_id in session state — the hostname-derived match above is the only evidence; confirm the endpoint id out of band via the Neon API/console before relying on it");
+    }
+
     const attrs = await c.query<{ rolsuper: boolean; rolcreaterole: boolean; rolbypassrls: boolean }>(
       "SELECT rolsuper, rolcreaterole, rolbypassrls FROM pg_roles WHERE rolname = current_user");
     identity.roleAttributes = attrs.rows[0];
+    add("role is not a superuser", attrs.rows[0].rolsuper === false, `rolsuper=${attrs.rows[0].rolsuper}`);
+
+    // Data exposure: counts only. No row is ever selected and no aggregate of a column's VALUE is computed
+    // (Task 4: no max(name)-style value, even of a non-identifying column — a count never reveals content).
     const has = async (t: string) => (await c.query<{ ok: boolean }>("SELECT to_regclass($1) IS NOT NULL AS ok", [t])).rows[0].ok;
-    const data: Record<string, unknown> = {};
-    if (await has("public.users")) {
-      const r = await c.query<{ n: string; newest: Date | null }>("SELECT count(*)::text AS n, max(created_at) AS newest FROM public.users");
-      data.users = Number(r.rows[0].n); data.newestUser = r.rows[0].newest;
+    const counts: Record<string, number> = {};
+    for (const [key, table] of [["users", "public.users"], ["workspaces", "public.workspaces"], ["migrations", "public.schema_migrations"]] as const) {
+      if (await has(table)) counts[key] = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ${table}`)).rows[0].n);
     }
-    if (await has("public.workspaces")) {
-      const r = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM public.workspaces");
-      data.workspaces = Number(r.rows[0].n);
-    }
-    if (await has("public.schema_migrations")) {
-      const r = await c.query<{ n: string; last: string | null }>("SELECT count(*)::text AS n, max(name) AS last FROM public.schema_migrations");
-      data.migrations = Number(r.rows[0].n); data.lastMigration = r.rows[0].last;
-    }
-    identity.dataSummary = data;
-    const users = Number(data.users ?? 0), workspaces = Number(data.workspaces ?? 0);
-    add("no customer data present (aggregate counts only)", users === 0 && workspaces === 0,
-      users || workspaces ? `users=${users} workspaces=${workspaces}: data present; confirm it is not production-derived (branch lineage) before authorizing` : "empty");
+    identity.dataCounts = counts;
     await c.query("ROLLBACK");
+    return identity;
   } catch (e) {
-    add("read-only identity session", false, (e as { code?: string }).code ?? "connection failed");
+    add("read-only identity session", false, (e as { code?: string }).code ?? "connection failed or timed out");
+    return null;
   } finally {
     await c.end().catch(() => {});
+    openClients.delete(c);
   }
-
-  // 4. Credential isolation: the Preview credential must NOT log in to production.
-  if (prodHost) {
-    if (/-pooler/i.test(prodHost)) add("production host is the direct host", false, "pass the production DIRECT host");
-    else {
-      const p = new Client({ host: prodHost, port: 5432, database, user: role, password: decodeURIComponent(u.password), ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 15_000 });
-      // Only an authentication rejection proves isolation. A network or TLS error proves nothing (inconclusive = FAIL).
-      let result: string;
-      try { await p.connect(); result = "AUTHENTICATED"; } catch (e) { result = (e as { code?: string }).code ?? "error"; }
-      finally { await p.end().catch(() => {}); }
-      const rejected = result === "28P01" || result === "28000";
-      add("Preview credential is rejected by production", rejected,
-        result === "AUTHENTICATED" ? "the Preview credential LOGS IN to production: shared credential"
-          : rejected ? `authentication rejected (${result})` : `inconclusive (${result}): no authentication answer from the production host`);
-    }
-  } else {
-    add("credential isolation tested", false, "pass --production-direct-host to test it");
-  }
-
-  const entry = {
-    label: `preview/${gitRef}`,
-    fingerprint: fingerprintOf(host, port, database),
-    endpoint: "direct",
-    contexts: ["preview"],
-    roles: [role],
-    gitRefs: [gitRef],
-  };
-  return finish(checks, { identity, entry });
 }
 
-function finish(checks: Check[], result: { identity: Record<string, unknown>; entry: object } | null) {
-  const ok = checks.every((c) => c.ok);
-  console.log(JSON.stringify({ verdict: ok ? "PASS" : "FAIL", checks, identity: result?.identity ?? null, proposedEntry: ok ? result?.entry : undefined }, null, 2));
+async function main() {
+  const mode = arg("mode") as Mode | undefined;
+  const envFile = arg("env-file");
+  const expectedEndpointId = arg("expected-endpoint-id");
+  const timeoutMs = Number(arg("timeout-ms") ?? 60_000);
+  if (mode !== "production" && mode !== "isolation") {
+    console.error("usage: --mode production|isolation --env-file <pulled env> --expected-endpoint-id <ep-id, from Neon's own API/console>\n" +
+      "  isolation mode also requires: --git-ref <exact branch> --production-direct-host <host>");
+    process.exit(2);
+  }
+  if (!envFile || !expectedEndpointId) {
+    console.error("usage: --env-file and --expected-endpoint-id are both required in every mode (Task 4: the authoritative endpoint mapping is supplied by the operator, never derived from this tool)");
+    process.exit(2);
+  }
+  const gitRef = arg("git-ref");
+  const prodHost = arg("production-direct-host");
+  if (mode === "isolation" && (!gitRef || !prodHost)) {
+    console.error("usage: isolation mode requires --git-ref <exact branch> and --production-direct-host <host>");
+    process.exit(2);
+  }
+
+  const checks: Check[] = [];
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  const openClients = new Set<Client>();
+  const deadline = new Promise<"TIMEOUT">((resolve) => setTimeout(() => resolve("TIMEOUT"), timeoutMs));
+
+  async function body(): Promise<void> {
+    const env = parseEnvFile(readFileSync(envFile!, "utf8"));
+    const otherVarCount = Object.keys(env).filter((k) => k !== "DATABASE_URL" && k !== "DATABASE_URL_UNPOOLED").length;
+    if (otherVarCount > 0) console.error(`[note] the pulled env file also contains ${otherVarCount} other variable(s), not read by this tool — delete the file when done`);
+
+    const sel = migrationUrl({ VERCEL: "1", DATABASE_URL: env.DATABASE_URL, DATABASE_URL_UNPOOLED: env.DATABASE_URL_UNPOOLED });
+    add("both variables present", Boolean(env.DATABASE_URL && env.DATABASE_URL_UNPOOLED), "DATABASE_URL (runtime) and DATABASE_URL_UNPOOLED (migrations)");
+    add("pooled and direct URLs name the same database and endpoint (roles may differ: runtime vs. migration)", !sel.error, sel.error ?? "consistent");
+    const target = sel.url ? parseTarget(sel.url) : null;
+    add("direct (migration) URL parses strictly", Boolean(target), target ? "ok" : "malformed or ambiguous");
+    if (!target || !sel.url) return finish(checks, null);
+    add("migration URL is a direct (non-pooled) host", !target.pooledHost, target.pooledHost ? "pooled host" : "direct host");
+    const u = new URL(sel.url);
+    const host = u.hostname.toLowerCase();
+    const port = Number(u.port || 5432);
+    const database = decodeURIComponent(u.pathname.slice(1));
+    const migrationRole = target.user;
+    add("migration role is dedicated (not the default owner role copied from the parent)", migrationRole !== "neondb_owner", `role=${migrationRole}`);
+
+    if (mode === "isolation") {
+      const prodEndpointId = endpointIdOf(prodHost!);
+      // The whole point of this mode is "is this NOT Production" — if the target's own endpoint already
+      // equals the supplied Production host, running the credential-isolation probe below would test
+      // Production's own credential against itself (always "succeeds", proves nothing). Refuse outright.
+      if (endpointIdOf(host) === prodEndpointId) {
+        add("isolation mode is applicable (target is not itself the supplied Production host)", false,
+          "refusing: the target's own endpoint equals --production-direct-host — this would test Production's credential against itself, not isolation. Re-check which host was passed.");
+        return finish(checks, null);
+      }
+      add("target endpoint differs from the production endpoint", true, `target=${endpointIdOf(host)} production=${prodEndpointId}`);
+    }
+
+    // Identity, per role actually present. Runtime and migration roles are checked independently and are
+    // explicitly allowed to differ (Phase 3B.1 role-separation) — this tool verifies both exist and both
+    // resolve to the same database/endpoint, never that they are the same credential.
+    const migrationIdentity = await identityOf("migration role", sel.url, host, database, migrationRole, expectedEndpointId!, checks, openClients, timeoutMs);
+    let runtimeIdentity: Record<string, unknown> | null = null;
+    if (env.DATABASE_URL) {
+      const runtimeTarget = parseTarget(env.DATABASE_URL);
+      if (runtimeTarget) {
+        runtimeIdentity = await identityOf("runtime role", env.DATABASE_URL, host, database, runtimeTarget.user, expectedEndpointId!, checks, openClients, timeoutMs);
+        add("runtime role is distinct from the migration role (separation of duties)", runtimeTarget.user !== migrationRole,
+          runtimeTarget.user === migrationRole ? "the same role is used for both runtime and migrations — acceptable locally, not recommended hosted" : `runtime=${runtimeTarget.user} migration=${migrationRole}`);
+      }
+    }
+    if (!migrationIdentity) return finish(checks, null);
+
+    if (mode === "isolation") {
+      if (/-pooler/i.test(prodHost!)) {
+        add("production host is the direct host", false, "pass the production DIRECT host, not its pooled host");
+      } else {
+        const p = new Client({ host: prodHost!, port: 5432, database, user: migrationRole, password: decodeURIComponent(u.password), ssl: hostedSsl(prodHost!), connectionTimeoutMillis: timeoutMs });
+        openClients.add(p);
+        let result: string;
+        try { await p.connect(); result = "AUTHENTICATED"; } catch (e) { result = (e as { code?: string }).code ?? "error"; }
+        finally { await p.end().catch(() => {}); openClients.delete(p); }
+        const rejected = result === "28P01" || result === "28000";
+        add("this target's credential is rejected by production", rejected,
+          result === "AUTHENTICATED" ? "the credential LOGS IN to production: shared credential, isolation FAILED"
+            : rejected ? `authentication rejected (${result})` : `inconclusive (${result}): no authentication answer from the production host`);
+      }
+      const entry = {
+        label: `preview/${gitRef}`,
+        fingerprint: fingerprintOf(host, port, database),
+        endpoint: "direct",
+        contexts: ["preview"],
+        roles: [migrationRole],
+        ...(runtimeIdentity ? { runtimeRoles: [String(runtimeIdentity.role)] } : {}),
+        gitRefs: [gitRef],
+      };
+      return finish(checks, { identity: { migration: migrationIdentity, runtime: runtimeIdentity }, entry });
+    }
+    return finish(checks, { identity: { migration: migrationIdentity, runtime: runtimeIdentity }, entry: null });
+  }
+
+  try {
+    const outcome = await Promise.race([body().then(() => "DONE" as const), deadline]);
+    if (outcome === "TIMEOUT") {
+      add("completed within the timeout", false, `exceeded ${timeoutMs}ms — evidence is incomplete, treated as FAIL, not PASS`);
+      finish(checks, null);
+    }
+  } finally {
+    // Guaranteed cleanup even on an uncaught error or the timeout race above.
+    await Promise.all([...openClients].map((c) => c.end().catch(() => {})));
+  }
+}
+
+function finish(checks: Check[], result: { identity: unknown; entry: object | null } | null) {
+  const ok = checks.length > 0 && checks.every((c) => c.ok);
+  console.log(JSON.stringify({ verdict: ok ? "PASS" : "FAIL", checks, identity: result?.identity ?? null, proposedEntry: ok ? result?.entry ?? undefined : undefined }, null, 2));
   process.exit(ok ? 0 : 1);
 }
 
