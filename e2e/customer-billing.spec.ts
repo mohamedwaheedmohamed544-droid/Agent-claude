@@ -87,7 +87,8 @@ test("customer requests a plan and a top-up, the team completes them, the custom
   expect((await adminApi(page, `/api/admin/billing/requests/${topup.id}`, { body: { decision: "complete", reason: "Paid", reference: "TRX-77" } })).status).toBe(200);
 
   await c.page.reload();
-  await expect(c.page.getByTestId("credits-total")).toHaveText("30,000");
+  // 5,000 plan trial + 25,000 top-up + 300 signup-trial credits (promotional wallet).
+  await expect(c.page.getByTestId("credits-total")).toHaveText("30,300");
   await expect(c.page.getByTestId("credit-history")).toContainText("Credits added");
   await expect(c.page.getByTestId("plans")).toContainText("Current");
   await snap(c.page, "customer-billing-en");
