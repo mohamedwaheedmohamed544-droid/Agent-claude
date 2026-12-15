@@ -8,21 +8,30 @@
  * evidence requirements, and conflating them is exactly how a Production-against-itself non-test (see MODE
  * "isolation" below) could slip through unnoticed:
  *
+ * Phase 3B.1 QA hardening: a fixed, predictable path like `/tmp/prod.env` is guessable by any other local
+ * user/process and can collide across concurrent runs. Always generate the path with `mktemp`, restrict it
+ * with `umask 077` BEFORE creation (not after), and set an EXIT trap so the file is removed on normal
+ * completion, an error, AND an interrupt (Ctrl-C / SIGINT / SIGTERM) — not only the "happy path" last line
+ * of the command:
+ *
  *   PRODUCTION mode — confirms the identity of what is configured as Production itself:
- *     umask 077; vercel env pull /tmp/prod.env --environment=production
- *     npx tsx scripts/test-db/preview-target-evidence.ts --mode production --env-file /tmp/prod.env \
- *       --expected-endpoint-id <ep-… from Neon's own API/console, never from this file or a hostname guess>
- *     rm -f /tmp/prod.env
+ *     ( umask 077; TMPFILE=$(mktemp -t nexus-prod-env.XXXXXXXXXX); trap 'rm -f "$TMPFILE"' EXIT INT TERM
+ *       vercel env pull "$TMPFILE" --environment=production
+ *       npx tsx scripts/test-db/preview-target-evidence.ts --mode production --env-file "$TMPFILE" \
+ *         --expected-endpoint-id <ep-… from Neon's own API/console, never from this file or a hostname guess> )
  *
  *   ISOLATION mode — confirms a Preview/Development target is NOT Production:
- *     umask 077; vercel env pull /tmp/preview.env --environment=preview --git-branch=<branch>
- *     npx tsx scripts/test-db/preview-target-evidence.ts --mode isolation --env-file /tmp/preview.env \
- *       --git-ref <branch> --production-direct-host <ep-….region.aws.neon.tech> \
- *       --expected-endpoint-id <this target's own ep-id, from Neon's own API/console>
- *     rm -f /tmp/preview.env
+ *     ( umask 077; TMPFILE=$(mktemp -t nexus-preview-env.XXXXXXXXXX); trap 'rm -f "$TMPFILE"' EXIT INT TERM
+ *       vercel env pull "$TMPFILE" --environment=preview --git-branch=<branch>
+ *       npx tsx scripts/test-db/preview-target-evidence.ts --mode isolation --env-file "$TMPFILE" \
+ *         --git-ref <branch> --production-direct-host <ep-….region.aws.neon.tech> \
+ *         --expected-endpoint-id <this target's own ep-id, from Neon's own API/console> )
  *
- * `umask 077` + `rm -f` is a minimum, not a guarantee: a crash before the final line still leaves the file.
- * Prefer a shell `trap 'rm -f "$TMPFILE"' EXIT` around both commands when running this by hand.
+ * The `( … )` subshell confines the trap and the `umask` to this one invocation and restores the caller's
+ * shell state afterward regardless of how the subshell exits. The trap fires on EXIT (including a thrown
+ * error) and on INT/TERM (Ctrl-C, a killed job) alike — a predictable fixed filename plus a `rm -f` only on
+ * the final line is insufficient: it leaves the file behind on any earlier failure or interruption, and a
+ * guessable name lets another local process read or race it before the final line even runs.
  *
  * What it does (read-only; never prints a URL, password, row, or any other variable from the env file):
  *  1. Pre-connection, no I/O: --expected-endpoint-id is REQUIRED and checked for shape before any socket opens
@@ -176,6 +185,22 @@ async function main() {
   const openClients = new Set<Client>();
   const deadline = new Promise<"TIMEOUT">((resolve) => setTimeout(() => resolve("TIMEOUT"), timeoutMs));
 
+  // Phase 3B.1 QA hardening: the try/finally below only runs on normal return or a thrown JS error. An
+  // operator Ctrl-C (SIGINT) or a killed job (SIGTERM) bypasses that and would otherwise leave open sockets
+  // until the OS reaps them. Force the same guaranteed-cleanup path on both signals, then exit non-zero —
+  // an interrupted run is incomplete evidence, never treated as a pass.
+  const onSignal = (sig: NodeJS.Signals) => {
+    console.error(`[note] interrupted by ${sig} — closing connections, no evidence emitted`);
+    // Best-effort graceful end(); a client whose connect() is still pending (e.g. a hung TCP handshake)
+    // can leave end() itself unresolved, so this is never awaited indefinitely — exit is guaranteed below
+    // on its own short timer regardless of whether every end() settled. process.exit() tears down every
+    // remaining socket fd itself, so a slow/stuck end() cannot turn into a hung process.
+    for (const c of openClients) c.end().catch(() => {});
+    setTimeout(() => process.exit(130), 200);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   async function body(): Promise<void> {
     const env = parseEnvFile(readFileSync(envFile!, "utf8"));
     const otherVarCount = Object.keys(env).filter((k) => k !== "DATABASE_URL" && k !== "DATABASE_URL_UNPOOLED").length;
@@ -217,8 +242,13 @@ async function main() {
       const runtimeTarget = parseTarget(env.DATABASE_URL);
       if (runtimeTarget) {
         runtimeIdentity = await identityOf("runtime role", env.DATABASE_URL, host, database, runtimeTarget.user, expectedEndpointId!, checks, openClients, timeoutMs);
-        add("runtime role is distinct from the migration role (separation of duties)", runtimeTarget.user !== migrationRole,
-          runtimeTarget.user === migrationRole ? "the same role is used for both runtime and migrations — acceptable locally, not recommended hosted" : `runtime=${runtimeTarget.user} migration=${migrationRole}`);
+        // Phase 3B.1 QA hardening: this is a REQUIRED acceptance gate, not advisory — it is pushed onto
+        // `checks` the same as every other check, so a shared role fails the overall verdict (see finish()).
+        // Earlier wording ("acceptable locally, not recommended hosted") implied this was only a soft
+        // recommendation; it never was in the code (the check already drove the exit code), so the message
+        // is corrected to say what the gate actually does.
+        add("runtime role is distinct from the migration role (required for acceptance — separation of duties)", runtimeTarget.user !== migrationRole,
+          runtimeTarget.user === migrationRole ? "the same role is used for both runtime and migrations — not acceptable for final acceptance; a dedicated, distinct runtime role is required" : `runtime=${runtimeTarget.user} migration=${migrationRole}`);
       }
     }
     if (!migrationIdentity) return finish(checks, null);

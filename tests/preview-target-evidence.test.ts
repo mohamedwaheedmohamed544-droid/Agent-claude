@@ -6,8 +6,9 @@
  * column's VALUE), and the refusal (not just a failing check) when isolation mode's target already equals the
  * supplied production host. It must never print a URL or password.
  */
-import { execFile } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -54,6 +55,16 @@ describe("preview-target-evidence", () => {
     expect(endpointIdOf("ep-cool-name-123.eu-central-1.aws.neon.tech")).toBe("ep-cool-name-123");
   });
 
+  it("normalizes a pooled hostname alias (mixed case, with and without -pooler) to the same endpoint id", () => {
+    // Phase 3B.1 QA hardening: an operator could be handed the pooled or the direct hostname, in any case,
+    // for the same Neon endpoint — all four must resolve to one identity or a real pooled/direct pair could
+    // be silently treated as two different targets.
+    expect(endpointIdOf("EP-Cool-Name-123.eu-central-1.aws.neon.tech")).toBe("ep-cool-name-123");
+    expect(endpointIdOf("EP-Cool-Name-123-POOLER.eu-central-1.aws.neon.tech".toLowerCase())).toBe("ep-cool-name-123");
+    expect(endpointIdOf("ep-cool-name-123-pooler.eu-central-1.aws.neon.tech"))
+      .toBe(endpointIdOf("ep-cool-name-123.eu-central-1.aws.neon.tech"));
+  });
+
   describe("usage errors (exit code 2, no connection attempted)", () => {
     it("refuses with no --mode", async () => {
       const r = await run(`DATABASE_URL="${LOCAL}"\n`, ["--expected-endpoint-id", LOCAL_ENDPOINT_ID]);
@@ -97,13 +108,14 @@ describe("preview-target-evidence", () => {
     expect(r.out).not.toMatch(/postgres(ql)?:\/\//);
   }, 60_000);
 
-  it("reports the runtime role's identity independently when DATABASE_URL and DATABASE_URL_UNPOOLED share a role (acceptable locally, flagged as such)", async () => {
+  it("reports the runtime role's identity independently, and FAILS the overall verdict (hard acceptance gate, not advisory) when DATABASE_URL and DATABASE_URL_UNPOOLED share a role", async () => {
     const r = await run(`DATABASE_URL="${LOCAL}"\nDATABASE_URL_UNPOOLED="${LOCAL}"\n`, ["--mode", "production", "--expected-endpoint-id", LOCAL_ENDPOINT_ID]);
     const report = parsed(r.stdout);
-    const sameRole = checkNamed(report, "runtime role is distinct from the migration role (separation of duties)");
+    const sameRole = checkNamed(report, "runtime role is distinct from the migration role (required for acceptance — separation of duties)");
     expect(sameRole?.ok).toBe(false);
-    expect(sameRole?.detail).toMatch(/acceptable locally, not recommended hosted/);
+    expect(sameRole?.detail).toMatch(/not acceptable for final acceptance/);
     expect(report.identity.runtime).not.toBeNull();
+    expect(report.verdict).toBe("FAIL"); // the shared-role check alone is enough to fail acceptance
   }, 60_000);
 
   it("FAILS when the runtime and migration URLs name different databases", async () => {
@@ -155,4 +167,80 @@ describe("preview-target-evidence", () => {
     expect(r.out).not.toContain(realPassword);
     expect(r.out).not.toMatch(/postgres(ql)?:\/\//);
   }, 60_000);
+
+  it("FAILS closed when DATABASE_URL_UNPOOLED is not a valid URL at all (malformed connection string)", async () => {
+    const r = await run(`DATABASE_URL="${LOCAL}"\nDATABASE_URL_UNPOOLED="not a postgres url"\n`, ["--mode", "production", "--expected-endpoint-id", LOCAL_ENDPOINT_ID]);
+    expect(r.code).toBe(1);
+    const report = parsed(r.stdout);
+    expect(report.verdict).toBe("FAIL");
+    expect(r.out).toContain("DATABASE_URL and DATABASE_URL_UNPOOLED cannot both be parsed");
+    // Never echoes the malformed value back, even though it isn't a real credential.
+    expect(r.out).not.toContain("not a postgres url");
+  }, 60_000);
+
+  it("FAILS closed (never silently passes) when the migration role's connection cannot be established at all", async () => {
+    // Both variables point at the same (unreachable) host, so the "name the same database/endpoint"
+    // consistency check passes and the run proceeds to the actual connection attempt, which then fails —
+    // this exercises the "no identity available" path distinctly from the INCONCLUSIVE-GUC path covered
+    // above (a successful connection with missing session state) and from the malformed-URL case above it
+    // (which fails before any connection is even attempted).
+    const badHost = "203.0.113.1"; // RFC 5737 TEST-NET-3: guaranteed unreachable, never routed
+    const unreachable = new URL(LOCAL);
+    unreachable.hostname = badHost;
+    const r = await run(`DATABASE_URL="${unreachable}"\nDATABASE_URL_UNPOOLED="${unreachable}"\n`,
+      ["--mode", "production", "--expected-endpoint-id", endpointIdOf(badHost), "--timeout-ms", "3000"]);
+    expect(r.code).toBe(1);
+    const report = parsed(r.stdout);
+    expect(report.verdict).toBe("FAIL");
+    const session = checkNamed(report, "migration role: read-only identity session");
+    expect(session?.ok).toBe(false);
+    expect(report.identity).toBeNull();
+  }, 20_000);
+
+  it("the overall run deadline fails closed (not a silent pass) and still cleans up when exceeded", async () => {
+    // A 1ms timeout races the deadline against the connection/check work started in body() — on a real
+    // hosted target with meaningful latency this is the normal defense against a hung verification query;
+    // locally it is exercised by setting the budget below what any connection can complete in.
+    const r = await run(`DATABASE_URL="${LOCAL}"\nDATABASE_URL_UNPOOLED="${LOCAL}"\n`,
+      ["--mode", "production", "--expected-endpoint-id", LOCAL_ENDPOINT_ID, "--timeout-ms", "1"]);
+    expect(r.code).toBe(1);
+    const report = parsed(r.stdout);
+    expect(report.verdict).toBe("FAIL");
+    const deadline = checkNamed(report, "completed within the timeout");
+    expect(deadline?.ok).toBe(false);
+    expect(deadline?.detail).toMatch(/exceeded 1ms/);
+  }, 20_000);
+
+  it("cleans up open connections and exits distinctly (130) on SIGINT/SIGTERM, instead of hanging or leaking sockets", async () => {
+    // A bare TCP listener that accepts the socket but never sends the Postgres startup response keeps the
+    // client's pg.connect() genuinely pending — this container's network returns ECONNREFUSED for an
+    // unreachable IP almost instantly, too fast to reliably interrupt mid-flight, so a real hang is needed.
+    const stuck = createServer((socket) => { socket.on("error", () => {}); /* never responds */ });
+    await new Promise<void>((resolve) => stuck.listen(0, "127.0.0.1", resolve));
+    const port = (stuck.address() as { port: number }).port;
+    try {
+      const stuckUrl = new URL(LOCAL);
+      stuckUrl.port = String(port);
+      const dir = mkdtempSync(path.join(tmpdir(), "evidence-sig-"));
+      const file = path.join(dir, "preview.env");
+      writeFileSync(file, `DATABASE_URL="${stuckUrl}"\nDATABASE_URL_UNPOOLED="${stuckUrl}"\n`);
+      const child = spawn(TSX, [SCRIPT, "--env-file", file, "--mode", "production", "--expected-endpoint-id", LOCAL_ENDPOINT_ID, "--timeout-ms", "55000"]);
+      let stderr = "";
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+        child.on("exit", (code, signal) => resolve({ code, signal })));
+      // Give the process a brief moment to reach the (now-hung) connect() call before interrupting.
+      await new Promise((r) => setTimeout(r, 300));
+      child.kill("SIGTERM");
+      const { code } = await Promise.race([
+        exited,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("did not exit after SIGTERM — cleanup handler may be hanging")), 10_000)),
+      ]);
+      expect(code).toBe(130);
+      expect(stderr).toMatch(/interrupted by SIGTERM/);
+      expect(stderr).not.toMatch(/postgres(ql)?:\/\//);
+    } finally {
+      stuck.close();
+    }
+  }, 15_000);
 });
