@@ -158,7 +158,7 @@ describe("GET /api/cron/tick", () => {
     // A verification that cannot complete in time is a DbIdentityError, same shape as a mismatch — authorizeCron's
     // catch does not need to special-case it, but this proves it explicitly rather than assuming the generic catch
     // happens to also cover a timeout.
-    vi.doMock("@/lib/db", async (orig) => ({ ...(await orig<typeof import("@/lib/db")>()), query: async () => { throw new (await import("@/lib/db-identity")).DbIdentityError("identity verification timed out before the server responded"); } }));
+    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), verifyFreshContext: async () => { throw new (await orig<typeof import("@/lib/db-identity")>()).DbIdentityError("identity verification timed out before the server responded"); } }));
     process.env.VERCEL = "1";
     process.env.VERCEL_ENV = "production";
     const q = quiet();
@@ -169,7 +169,7 @@ describe("GET /api/cron/tick", () => {
   });
 
   it("a database initialization failure (e.g. connection refused) during the forced identity check is also forbidden_target, not a 500 or a leaked error", async () => {
-    vi.doMock("@/lib/db", async (orig) => ({ ...(await orig<typeof import("@/lib/db")>()), query: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:5432"); } }));
+    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), verifyFreshContext: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:5432"); } }));
     process.env.VERCEL = "1";
     process.env.VERCEL_ENV = "production";
     const q = quiet();
@@ -186,17 +186,27 @@ describe("GET /api/cron/tick", () => {
     // dependency injection (vi.doMock, test-process-only — nothing in src/ has a bypass), exactly as the pre-
     // existing "failing critical job" test below already does, so a genuine positive case for authorizeCron's own
     // logic can be exercised without a hosted Production fingerprint. It does NOT exercise or stand in for the
-    // real hosted verification: whether a genuine Vercel Production deployment's `getVerifiedDbContext()` actually
+    // real hosted verification: whether a genuine Vercel Production deployment's own live-verified context actually
     // resolves to "production" against the real Neon Production branch still requires DP13 evidence recorded
     // against the real hosted target — that remains the separate, outstanding hosted-activation blocker, tracked
     // in the Phase 2/2F reports, not something any local test can close.
-    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), ensureVerified: async () => {}, getVerifiedDbContext: () => "production" }));
+    //
+    // Phase 3B.1 C-01..C-04: acquireVerified() is now the ONLY function db.ts's query()/transaction() go through
+    // (there is no exported getPool()/ensureVerified() bypass anymore — acquireVerified() calls the private
+    // authorizedPool() and verifyLiveConnection() directly). Mocking it here to connect straight to the real local
+    // test database (DATABASE_URL, unchanged by this mock) is the direct replacement for the old
+    // `ensureVerified: async () => {}` bypass, which served the same purpose under the old db.ts/db-identity split.
+    const { Pool } = await import("pg");
+    const { normalizeSslMode } = await import("@/lib/db-identity");
+    const testPool = new Pool({ connectionString: normalizeSslMode(process.env.DATABASE_URL!) });
+    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), acquireVerified: async () => testPool.connect(), verifyFreshContext: async () => "production" }));
     process.env.VERCEL = "1";
     process.env.VERCEL_ENV = "production";
     const q = quiet();
     const res = await call();
     q.restore();
     const body = await res.json();
+    await testPool.end();
     expect(res.status).toBe(200);
     expect(body.status).toBe("ok");
     expect(body.failedJobs).toEqual([]);
@@ -212,7 +222,10 @@ describe("GET /api/cron/tick", () => {
     // Only this test bypasses live identity verification (not a product bypass — vi.doMock rewrites the module
     // for the test process only) to isolate runCronJobs' own job-failure propagation from the authorization layer,
     // which is already covered on its own above and in tests/db-identity.test.ts.
-    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), ensureVerified: async () => {}, getVerifiedDbContext: () => "production" }));
+    const { Pool } = await import("pg");
+    const { normalizeSslMode } = await import("@/lib/db-identity");
+    const testPool = new Pool({ connectionString: normalizeSslMode(process.env.DATABASE_URL!) });
+    vi.doMock("@/lib/db-identity", async (orig) => ({ ...(await orig<typeof import("@/lib/db-identity")>()), acquireVerified: async () => testPool.connect(), verifyFreshContext: async () => "production" }));
     vi.doMock("@/lib/orchestrator/engine", async (orig) => ({ ...(await orig<typeof import("@/lib/orchestrator/engine")>()), resumeStaleTasks: async () => { throw new Error("simulated outage"); } }));
     process.env.VERCEL = "1";
     process.env.VERCEL_ENV = "production";
@@ -220,6 +233,7 @@ describe("GET /api/cron/tick", () => {
     const res = await call();
     q.restore();
     const body = await res.json();
+    await testPool.end();
     expect(res.status).toBe(500);
     expect(body).toMatchObject({ status: "failed", failedJobs: ["resume_stale_tasks"], failedCriticalJobs: ["resume_stale_tasks"] });
     expect(body.jobs.filter((j: { ok: boolean }) => j.ok).length).toBe(body.jobs.length - 1);

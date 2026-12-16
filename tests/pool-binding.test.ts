@@ -1,0 +1,266 @@
+/**
+ * Phase 3B.1 C-01..C-04 regression coverage for the pool-owning path added to src/lib/db-identity.ts
+ * (authorizedPool() / acquireVerified() / verifyFreshContext()). Additive to the pre-existing suite — every test
+ * here is new; none replaces or weakens an existing assertion.
+ *
+ * C-01 — raw pool encapsulation: no exported getPool()/getAuthorizedPool() anywhere.
+ * C-02 — authorization cache consistency: one immutable {signature, pool, auth} binding; reused on an unchanged
+ *        signature (with or without a module reload); rejected, without mutating anything, on drift (with or
+ *        without a module reload); an A → B-rejected → A-restored round trip; independent outcomes for concurrent
+ *        acquisitions spanning a drift.
+ * C-03 — connection cleanup: zero connection attempts for an unauthorized/drifted target (nothing to release);
+ *        verifyFreshContext()'s own connect+verify+release cycle leaves the pool's idle count unchanged.
+ * C-04 — configuration invalidation: the long-lived binding retains only {context, database, user} — never the
+ *        raw URL, fingerprint, or isProduction flag — and no thrown error ever contains the connection string.
+ *
+ * Runs against the same local disposable Postgres every other test file in this suite uses (DATABASE_URL, set in
+ * tests/setup-env.ts). This file manages its own module/env/global state explicitly (see resetAll()) rather than
+ * relying on vi.resetModules() alone, because g.__nexusPoolBinding is a true global, not module state —
+ * exactly the property under test.
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// db-identity.ts's own PoolBinding type isn't exported (C-01: the pool-owning machinery is deliberately private);
+// this test reaches g.__nexusPoolBinding structurally, through a local type, rather than redeclaring the
+// same global with a conflicting shape.
+interface TestVisibleBinding {
+  signature: string;
+  pool: { end: () => Promise<void>; totalCount: number; idleCount: number };
+  auth: Record<string, unknown>;
+}
+const g = globalThis as unknown as { __nexusPoolBinding?: TestVisibleBinding };
+
+const pools: Set<{ end: () => Promise<void> }> = new Set();
+
+function resetAll() {
+  if (g.__nexusPoolBinding) pools.add(g.__nexusPoolBinding.pool);
+  delete g.__nexusPoolBinding;
+  vi.resetModules();
+}
+
+function setEnv(key: string, value: string): void {
+  (process.env as Record<string, string | undefined>)[key] = value;
+}
+function unsetEnv(key: string): void {
+  delete (process.env as Record<string, string | undefined>)[key];
+}
+
+beforeEach(resetAll);
+afterEach(resetAll);
+afterAll(async () => {
+  for (const p of pools) await p.end().catch(() => {});
+});
+
+describe("C-01: raw pool encapsulation", () => {
+  it("db-identity.ts exports no raw pool accessor", async () => {
+    const mod = (await import("../src/lib/db-identity")) as unknown as Record<string, unknown>;
+    expect(mod.getPool).toBeUndefined();
+    expect(mod.getAuthorizedPool).toBeUndefined();
+    expect(mod.authorizedPool).toBeUndefined();
+  });
+
+  it("db.ts exports no raw pool accessor either (the old getPool() is gone, not just renamed)", async () => {
+    const mod = (await import("../src/lib/db")) as unknown as Record<string, unknown>;
+    expect(mod.getPool).toBeUndefined();
+  });
+
+  it("getVerifiedDbContext() no longer exists (SEC-04 removal, replaced by verifyFreshContext())", async () => {
+    const mod = (await import("../src/lib/db-identity")) as unknown as Record<string, unknown>;
+    expect(mod.getVerifiedDbContext).toBeUndefined();
+    expect(typeof mod.verifyFreshContext).toBe("function");
+    expect(typeof mod.acquireVerified).toBe("function");
+  });
+});
+
+describe("C-02: authorization cache consistency", () => {
+  it("reuses the same pool when configuration is unchanged (no module reload)", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const c1 = await acquireVerified();
+    c1.release();
+    const bindingAfterFirst = g.__nexusPoolBinding;
+    expect(bindingAfterFirst).toBeDefined();
+    const c2 = await acquireVerified();
+    c2.release();
+    expect(g.__nexusPoolBinding).toBe(bindingAfterFirst); // same object: no new binding, no new pool
+  });
+
+  it("reuses the same pool after a simulated module reload when configuration is unchanged", async () => {
+    const mod1 = await import("../src/lib/db-identity");
+    const c1 = await mod1.acquireVerified();
+    c1.release();
+    const bindingAfterFirst = g.__nexusPoolBinding;
+    vi.resetModules(); // fresh module instance; g.__nexusPoolBinding deliberately survives (by design)
+    const mod2 = await import("../src/lib/db-identity");
+    const c2 = await mod2.acquireVerified();
+    c2.release();
+    expect(g.__nexusPoolBinding).toBe(bindingAfterFirst); // same binding reused across the "reload"
+  });
+
+  it("rejects configuration drift without a module reload, before any connection is attempted, and leaves the existing binding untouched", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const c1 = await acquireVerified();
+    c1.release();
+    const before = g.__nexusPoolBinding;
+    expect(before).toBeDefined();
+
+    const savedNodeEnv = process.env.NODE_ENV;
+    setEnv("NODE_ENV", "phase3b1-drift-probe"); // changes configSignature() without changing the actual
+    // authorization outcome (loadConfig()'s test-file override needs NODE_ENV==="test" exactly, which we've just
+    // broken, so it still reads the same committed config/migration-targets.json either way) — isolates the drift
+    // check from "did authorization actually change", proving the signature comparison itself, not just outcomes.
+    try {
+      await expect(acquireVerified()).rejects.toThrow(/drift|unauthorized|unknown target/i);
+    } finally {
+      setEnv("NODE_ENV", savedNodeEnv ?? "test");
+    }
+    expect(g.__nexusPoolBinding).toBe(before); // untouched by the rejected drift attempt
+  });
+
+  it("rejects configuration drift after a module reload too, and still leaves the existing binding untouched", async () => {
+    const mod1 = await import("../src/lib/db-identity");
+    const c1 = await mod1.acquireVerified();
+    c1.release();
+    const before = g.__nexusPoolBinding;
+
+    vi.resetModules();
+    const mod2 = await import("../src/lib/db-identity");
+    const savedNodeEnv = process.env.NODE_ENV;
+    setEnv("NODE_ENV", "phase3b1-drift-probe-reloaded");
+    try {
+      await expect(mod2.acquireVerified()).rejects.toThrow(/drift|unauthorized|unknown target/i);
+    } finally {
+      setEnv("NODE_ENV", savedNodeEnv ?? "test");
+    }
+    expect(g.__nexusPoolBinding).toBe(before);
+  });
+
+  it("A → B (rejected) → A: after a rejected drift attempt, the original configuration still works, reusing the same pool", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const cA1 = await acquireVerified();
+    cA1.release();
+    const bindingA = g.__nexusPoolBinding;
+
+    const savedNodeEnv = process.env.NODE_ENV;
+    setEnv("NODE_ENV", "phase3b1-drift-probe-b");
+    await expect(acquireVerified()).rejects.toThrow();
+    setEnv("NODE_ENV", savedNodeEnv ?? "test"); // restore A
+
+    const cA2 = await acquireVerified();
+    const row = await cA2.query("SELECT 1 AS ok");
+    cA2.release();
+    expect(row.rows[0]).toEqual({ ok: 1 });
+    expect(g.__nexusPoolBinding).toBe(bindingA); // still the very same binding/pool throughout
+  });
+
+  it("concurrent acquisitions spanning a configuration drift resolve independently: the in-flight original-config acquisition still succeeds while the drifted one is rejected", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    // Establish the binding first so the "original" call below is a reuse, not the one creating it.
+    const seed = await acquireVerified();
+    seed.release();
+    const bindingBefore = g.__nexusPoolBinding;
+
+    const p1 = acquireVerified(); // synchronously authorizes under the ORIGINAL env, then yields on connect()
+    const savedNodeEnv = process.env.NODE_ENV;
+    setEnv("NODE_ENV", "phase3b1-drift-probe-concurrent"); // mutate before p1's connect() resolves
+    const p2 = acquireVerified(); // synchronously authorizes under the DRIFTED env against the untouched binding
+
+    const [r1, r2] = await Promise.allSettled([p1, p2]);
+    setEnv("NODE_ENV", savedNodeEnv ?? "test");
+
+    expect(r1.status).toBe("fulfilled");
+    if (r1.status === "fulfilled") r1.value.release();
+    expect(r2.status).toBe("rejected");
+    expect(g.__nexusPoolBinding).toBe(bindingBefore); // the drifted attempt never touched the binding
+  });
+});
+
+describe("C-03: connection cleanup", () => {
+  it("an unauthorized target (simulated Production context, no verified Production fingerprint) makes zero connection attempts — nothing to release", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    expect(g.__nexusPoolBinding).toBeUndefined(); // first call in this test: nothing exists yet to compare against
+
+    const saved = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, MIGRATION_CONTEXT: process.env.MIGRATION_CONTEXT };
+    setEnv("VERCEL", "1");
+    setEnv("VERCEL_ENV", "production");
+    unsetEnv("MIGRATION_CONTEXT");
+    const t0 = Date.now();
+    try {
+      await expect(acquireVerified()).rejects.toThrow(/unknown target|not the verified Production identity/i);
+    } finally {
+      if (saved.VERCEL === undefined) unsetEnv("VERCEL"); else setEnv("VERCEL", saved.VERCEL);
+      if (saved.VERCEL_ENV === undefined) unsetEnv("VERCEL_ENV"); else setEnv("VERCEL_ENV", saved.VERCEL_ENV);
+      if (saved.MIGRATION_CONTEXT !== undefined) setEnv("MIGRATION_CONTEXT", saved.MIGRATION_CONTEXT);
+    }
+    // preConnectionCheck() is pure/no-I/O; a rejection that actually attempted a TCP connect to a nonexistent or
+    // slow target would take materially longer than this (and would show up as a different error class entirely).
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(g.__nexusPoolBinding).toBeUndefined(); // no binding, no pool, nothing was ever created
+  });
+
+  it("verifyFreshContext() performs its own dedicated connect + verify + release, leaving the pool's idle count unchanged afterward", async () => {
+    const { acquireVerified, verifyFreshContext } = await import("../src/lib/db-identity");
+    const seed = await acquireVerified(); // ensures the binding/pool exist before we measure
+    seed.release();
+    const pool = g.__nexusPoolBinding!.pool;
+    await new Promise((r) => setTimeout(r, 20)); // let the seed release settle into the idle pool
+    const idleBefore = pool.idleCount;
+
+    const ctx = await verifyFreshContext();
+    expect(ctx).toBe("local");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pool.idleCount).toBe(idleBefore); // connected, verified, and released back — no net change
+  });
+});
+
+describe("C-04: configuration invalidation and credential minimization", () => {
+  it("the long-lived binding retains only {context, database, user} — never the raw URL, fingerprint, or isProduction flag", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const c = await acquireVerified();
+    c.release();
+    const auth = g.__nexusPoolBinding!.auth;
+    expect(Object.keys(auth).sort()).toEqual(["context", "database", "user"]);
+    expect(auth).not.toHaveProperty("url");
+    expect(auth).not.toHaveProperty("fingerprint");
+    expect(auth).not.toHaveProperty("isProduction");
+  });
+
+  it("no thrown error, from a drift rejection or an unauthorized target, ever contains the connection string or a credential", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const seed = await acquireVerified();
+    seed.release();
+
+    const savedNodeEnv = process.env.NODE_ENV;
+    setEnv("NODE_ENV", "phase3b1-drift-probe-leak-check");
+    let driftMessage = "";
+    try {
+      await acquireVerified();
+    } catch (e) {
+      driftMessage = e instanceof Error ? e.message : String(e);
+    } finally {
+      setEnv("NODE_ENV", savedNodeEnv ?? "test");
+    }
+    const rawUrl = process.env.DATABASE_URL ?? "";
+    expect(driftMessage.length).toBeGreaterThan(0);
+    expect(driftMessage).not.toContain(rawUrl);
+    expect(driftMessage.toLowerCase()).not.toContain("password");
+    expect(driftMessage).not.toMatch(/postgres(ql)?:\/\//);
+  });
+
+  it("NODE_ENV and NEXUS_MIGRATION_TARGETS_FILE are both part of the authorization-relevant signature (not just DATABASE_URL/VERCEL*/MIGRATION_CONTEXT)", async () => {
+    // Direct regression for the concrete finding in scripts/migration-guard.ts's loadConfig(): these two variables
+    // can change which config file is read, independent of every other input preConnectionCheck() consults.
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const seed = await acquireVerified();
+    seed.release();
+    const before = g.__nexusPoolBinding;
+
+    const savedFile = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", "/nonexistent/phase3b1-probe-targets.json");
+    try {
+      await expect(acquireVerified()).rejects.toThrow();
+    } finally {
+      if (savedFile === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", savedFile);
+    }
+    expect(g.__nexusPoolBinding).toBe(before); // drift from this input alone is caught too, untouched binding
+  });
+});

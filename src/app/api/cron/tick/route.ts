@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { query } from "@/lib/db";
-import { DbIdentityError, getVerifiedDbContext } from "@/lib/db-identity";
+import { DbIdentityError, verifyFreshContext } from "@/lib/db-identity";
 import { resumeStaleTasks } from "@/lib/orchestrator/engine";
 import { pruneRateLimits } from "@/lib/security/rate-limit";
 import { runDueSchedules } from "@/lib/schedules/store";
@@ -37,11 +37,10 @@ function authenticated(req: NextRequest): boolean {
  *  1. Authentication — the timing-safe CRON_SECRET comparison (unchanged).
  *  2. Authorization — this deployment must be the authorized Production context (VERCEL_ENV), not merely "has a
  *     cron secret". A Preview/Development deployment with a correctly configured CRON_SECRET must still be denied.
- *  3. Database identity — not read from a value cached at cold start (which could be stale, or never actually set
- *     if no query has run yet in this instance): a real query is forced through query() first, so
- *     getVerifiedDbContext() reflects a connection this request itself just verified live, via
- *     src/lib/db-identity.ts's server-side check — never derived from VERCEL_ENV's own name string a second time.
- *     A correctly configured non-production database must fail here even if steps 1 and 2 both passed.
+ *  3. Database identity — verifyFreshContext() (src/lib/db-identity.ts) performs its own dedicated connect +
+ *     live-verify + release and returns the RuntimeContext that THIS SPECIFIC call verified — never a value cached
+ *     at cold start, and never evidence left over from some other, unrelated request. A correctly configured
+ *     non-production database must fail here even if steps 1 and 2 both passed.
  * Never exposes which specific check failed in detail to the caller (all three return the same shape of response
  * below); the distinction is for operators via server logs only, and never includes a URL, secret, or row data.
  */
@@ -51,13 +50,14 @@ async function authorizeCron(req: NextRequest): Promise<CronAuthResult> {
     console.error("[cron] forbidden: deployment context is not production");
     return { ok: false, status: 403, code: "forbidden_context", message: "Cron is not authorized in this deployment context" };
   }
+  let verifiedContext;
   try {
-    await query("SELECT 1"); // forces a live, request-fresh identity verification (src/lib/db-identity.ts) before any job runs
+    verifiedContext = await verifyFreshContext(); // this request's own dedicated connect+verify, not cached/shared state
   } catch (e) {
     console.error("[cron] forbidden: database identity verification failed —", e instanceof DbIdentityError ? e.message : "unexpected error");
     return { ok: false, status: 403, code: "forbidden_target", message: "Cron is not authorized against this database target" };
   }
-  if (getVerifiedDbContext() !== "production") {
+  if (verifiedContext !== "production") {
     console.error("[cron] forbidden: verified database context is not production");
     return { ok: false, status: 403, code: "forbidden_target", message: "Cron is not authorized against this database target" };
   }

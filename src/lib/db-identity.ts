@@ -34,7 +34,7 @@
  * never returned to the idle pool and never reused. No bypass, kill switch, or alternate pathway is provided, by
  * design (Phase 1C §3, reaffirmed Phase 2F).
  */
-import type { PoolClient } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { loadConfig, migrationUrl, parseTarget, type Context, type TargetConfig } from "../../scripts/migration-guard";
 
 /**
@@ -58,7 +58,7 @@ import { loadConfig, migrationUrl, parseTarget, type Context, type TargetConfig 
  * Inert by default (gated behind NEXUS_DB_IDENTITY_LOG_EVIDENCE=1) and intended to be enabled only for a bounded
  * verification window, then disabled again. Removable in full by deleting this function and its one call site.
  */
-function logIdentityEvidenceIfEnabled(auth: PreConnectionAuthorization): void {
+function logIdentityEvidenceIfEnabled(auth: Pick<PreConnectionAuthorization, "context">): void {
   if (process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE !== "1") return;
   // A failure here must never surface as if it were the identity check itself failing — logging is strictly
   // best-effort observability, not part of the security boundary. verifyLiveConnection() has already resolved by
@@ -153,21 +153,133 @@ export function preConnectionCheck(env: NodeJS.ProcessEnv = process.env): PreCon
   return { context, url: raw, database, user: target.user, fingerprint: target.fingerprint, isProduction };
 }
 
-/** Cached: the environment is fixed for the life of a cold start, so the pure check runs at most once per process. */
+/**
+ * Cached: the environment is fixed for the life of a cold start, so the pure check runs at most once per process.
+ * Used ONLY by ensureVerified() below, which remains its own self-contained, legacy/test-only verification
+ * primitive (exercised exclusively by tests/db-identity.test.ts's own raw-client suite). The pool-owning code path
+ * added further below (authorizedPool() / acquireVerified() / verifyFreshContext()) deliberately does NOT read or
+ * write this singleton at all — see the large comment on authorizedPool() for why sharing it across the two systems
+ * would be unsafe (a drift-rejection in one could otherwise desync identity evidence for connections already live
+ * under the other).
+ */
 let cachedAuthorization: PreConnectionAuthorization | undefined;
 function authorization(): PreConnectionAuthorization {
   if (!cachedAuthorization) cachedAuthorization = preConnectionCheck();
   return cachedAuthorization;
 }
 
-/** The runtime context this process has actually verified, for callers (e.g. the cron route) that must not trust
- *  their own environment variables in isolation. Throws, rather than returning undefined, if never verified — a
- *  caller that reads this before any query has run has a logic error, not a security exception to paper over. */
-export function getVerifiedDbContext(): RuntimeContext {
-  return authorization().context;
+type MinimalClient = Pick<PoolClient, "query">;
+
+/**
+ * Every environment input that can change which authorization decision preConnectionCheck() produces. Established
+ * by direct source read of scripts/migration-guard.ts (not assumed): loadConfig() reads NODE_ENV and
+ * NEXUS_MIGRATION_TARGETS_FILE to decide WHICH config file is loaded from disk (a test-only override path, gated on
+ * NODE_ENV==="test" && !VERCEL), independently of DATABASE_URL/DATABASE_URL_UNPOOLED/VERCEL/VERCEL_ENV/
+ * MIGRATION_CONTEXT — so a signature that omitted them could silently keep serving a pool authorized against a
+ * stale config file after NEXUS_MIGRATION_TARGETS_FILE changed with every other variable held constant.
+ * NEXUS_DB_IDENTITY_LOG_EVIDENCE and NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS do not affect which target is authorized
+ * (only how verification behaves once a target is already decided), and are deliberately excluded.
+ */
+function configSignature(env: NodeJS.ProcessEnv = process.env): string {
+  return JSON.stringify([
+    env.VERCEL ?? "",
+    env.VERCEL_ENV ?? "",
+    env.MIGRATION_CONTEXT ?? "",
+    env.DATABASE_URL ?? "",
+    env.DATABASE_URL_UNPOOLED ?? "",
+    env.NODE_ENV ?? "",
+    env.NEXUS_MIGRATION_TARGETS_FILE ?? "",
+  ]);
 }
 
-type MinimalClient = Pick<PoolClient, "query">;
+/**
+ * pg 8 treats sslmode=prefer/require/verify-ca as verify-full and logs a SECURITY WARNING on every cold start (Neon
+ * URLs use sslmode=require). Spell out verify-full: identical behaviour today, no warning, and no silent downgrade
+ * when pg 9 gives those modes their weaker libpq meaning. Other modes (disable, verify-full, libpq-compat) are left
+ * as they are. Moved here from src/lib/db.ts (Phase 3B.1 C-01..C-04) so db.ts no longer needs to import anything
+ * pool-constructing; db.ts re-exports this unchanged for tests/db-ssl.test.ts's existing import path.
+ */
+export function normalizeSslMode(url: string): string {
+  if (/[?&]uselibpqcompat=true/i.test(url)) return url;
+  return url.replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, "$1verify-full");
+}
+
+function createPool(rawUrl: string): Pool {
+  const connectionString = normalizeSslMode(rawUrl);
+  const pool = new Pool({
+    connectionString,
+    max: Number(process.env.DB_POOL_MAX ?? 5),
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 30_000,
+  });
+  pool.on("error", (err) => console.error("[db] idle client error", err.message));
+  return pool;
+}
+
+/** The 3 fields verifyLiveConnection() actually reads — never the raw URL/fingerprint/isProduction flag — so the
+ *  long-lived pool binding below never retains plaintext credentials past the one-time createPool() call that
+ *  consumes them (C-04). */
+type BoundAuth = Pick<PreConnectionAuthorization, "context" | "database" | "user">;
+
+interface PoolBinding {
+  readonly signature: string;
+  readonly pool: Pool;
+  readonly auth: Readonly<BoundAuth>;
+}
+
+declare global {
+  var __nexusPoolBinding: PoolBinding | undefined;
+}
+
+/**
+ * The ONLY place a Pool is created or held (C-01: deliberately not exported — acquireVerified()/verifyFreshContext()
+ * below are the sole sanctioned ways to reach it; there is no exported getPool()/getAuthorizedPool() anywhere in
+ * this module).
+ *
+ * One immutable binding — {signature, pool, auth} — lives on a single global slot with one shared lifetime (C-02
+ * requirement 1): there is no second, independently-lifetimed piece of state (the earlier design's split between
+ * globalThis.__nexusPool and a module-scope poolBoundToUrl variable was exactly the kind of construction that can
+ * desync across a module reload, and Codex correctly rejected it). Every call recomputes configSignature()
+ * unconditionally (no reload-vs-no-reload special-casing, C-02 requirement 3): if a binding already exists and its
+ * signature matches, it is reused as-is (C-02 requirement 2 — this is what makes "same config after reload" and
+ * "same config, no reload" both just the fast path of the same comparison). If a binding exists under a DIFFERENT
+ * signature, this is configuration drift: a fresh preConnectionCheck() is run purely to produce a sanitized
+ * DbIdentityError to throw, and — this is the critical correction — nothing is read from or written to the
+ * existing binding, the module-level `cachedAuthorization` singleton, or `globalThis.__nexusPoolBinding` itself; the
+ * old binding is left byte-for-byte untouched (C-02 requirement "never mutate active cached authorization when
+ * rejecting configuration drift"). Only when no binding exists at all (first call, or after a drift-throw where the
+ * caller never had anything to keep using) is a brand-new binding constructed and stored.
+ *
+ * Deliberately decoupled from authorization()/cachedAuthorization/ensureVerified(): this function's own
+ * preConnectionCheck() call (fresh, on every signature mismatch, and once on first construction) is independent of
+ * the OTHER authorization cache used by the legacy ensureVerified() path. Sharing one cache between the two would
+ * mean a drift-rejection computed for THIS path could overwrite the authorization that an already-open pool's live
+ * verification (via the OTHER path) depends on — exactly the correctness bug reasoned through and avoided here.
+ * verifyLiveConnection() is called directly, below, using the `auth` stored INSIDE the same binding the pool itself
+ * came from, so "live verification uses the authorization belonging to the exact acquired pool" holds by
+ * construction, not by coincidence (C-02 requirement 3's live-correctness half).
+ */
+function authorizedPool(): PoolBinding {
+  const signature = configSignature();
+  const existing = globalThis.__nexusPoolBinding;
+  if (existing) {
+    if (existing.signature === signature) return existing;
+    // Drift detected: compute a fresh check ONLY to produce a sanitized error. The existing binding (pool + auth)
+    // is left completely untouched — concurrent callers already holding/using the old pool are unaffected.
+    preConnectionCheck(); // re-validates the current environment; throws its own DbIdentityError if it is itself invalid
+    throw new DbIdentityError("configuration drift detected: authorization-relevant environment changed after the pool was created");
+  }
+  const auth = preConnectionCheck();
+  const pool = createPool(auth.url);
+  const binding: PoolBinding = Object.freeze({
+    signature,
+    pool,
+    auth: Object.freeze({ context: auth.context, database: auth.database, user: auth.user }),
+  });
+  globalThis.__nexusPoolBinding = binding;
+  return binding;
+}
 
 /**
  * Bounded wait for the identity-verification query itself (Phase 2F §4 — distinct from pg Pool's own
@@ -182,8 +294,11 @@ function verifyTimeoutMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 5_000;
 }
 
-/** Phase 2 — one live query per acquisition. Proves what the server reports, not what the URL claimed. */
-async function verifyLiveConnection(client: MinimalClient, auth: PreConnectionAuthorization): Promise<void> {
+/** Phase 2 — one live query per acquisition. Proves what the server reports, not what the URL claimed. Narrowed
+ *  (Phase 3B.1 C-04) to the 3 fields it actually reads, so the credential-minimized PoolBinding.auth above
+ *  satisfies this parameter without a cast; the full PreConnectionAuthorization (used by ensureVerified()'s legacy
+ *  path) still satisfies this narrower type unchanged. */
+async function verifyLiveConnection(client: MinimalClient, auth: BoundAuth): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new DbIdentityError("identity verification timed out before the server responded")), verifyTimeoutMs());
@@ -203,6 +318,49 @@ async function verifyLiveConnection(client: MinimalClient, auth: PreConnectionAu
   if (row.db !== auth.database) throw new DbIdentityError("server-side identity mismatch: connected database name does not match the authorized target");
   if (row.cu !== auth.user || row.su !== auth.user) throw new DbIdentityError("server-side identity mismatch: authenticated role does not match the authorized target");
   logIdentityEvidenceIfEnabled(auth);
+}
+
+/**
+ * acquireVerified(): returns a connected, live-verified client for the caller to run further queries on and
+ * release exactly once itself (mirrors the pre-existing db.ts contract that query()/queryOne()/transaction()
+ * already rely on). C-03 exactly-once-release across every path:
+ *  - authorizedPool() throws (drift / invalid config) → nothing was ever connected, nothing to release.
+ *  - pool.connect() itself throws → nothing to release.
+ *  - verifyLiveConnection() throws (mismatch, timeout, or any other verification exception) → the client is
+ *    destroyed via client.release(err), exactly once, never returned to the idle pool.
+ *  - success → the client is handed to the caller, who releases it exactly once (unchanged db.ts contract).
+ */
+export async function acquireVerified(): Promise<PoolClient> {
+  const { pool, auth } = authorizedPool(); // throws before any connection is attempted on drift/invalid config
+  const client = await pool.connect();
+  try {
+    await verifyLiveConnection(client, auth);
+    return client;
+  } catch (e) {
+    client.release(e as Error); // destroy — never returned to the idle pool after a failed verification
+    throw e;
+  }
+}
+
+/**
+ * verifyFreshContext(): performs its OWN dedicated connect + live-verify + release, and returns the RuntimeContext
+ * that THIS SPECIFIC call verified — zero shared/global state (Phase 3B.1 SEC-04 redesign). Replaces the removed
+ * getVerifiedDbContext()/lastLiveVerifiedContext design, which was correctly rejected (by Codex) as "evidence of
+ * verification somewhere, sometime" rather than evidence tied to the caller's own acquisition. The one extra
+ * connection round-trip per call (versus reusing an already-open connection) is an accepted, stated trade-off —
+ * cron (this function's one real caller) runs at low frequency, not on a hot path.
+ */
+export async function verifyFreshContext(): Promise<RuntimeContext> {
+  const { pool, auth } = authorizedPool();
+  const client = await pool.connect();
+  try {
+    await verifyLiveConnection(client, auth);
+    client.release();
+    return auth.context;
+  } catch (e) {
+    client.release(e as Error);
+    throw e;
+  }
 }
 
 /**

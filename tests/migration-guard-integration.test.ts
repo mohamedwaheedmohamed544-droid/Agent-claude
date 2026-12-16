@@ -175,8 +175,10 @@ describe("the runner refuses a transaction-pooled endpoint (owner item 3)", () =
 
 describe("the runner's lock wait is bounded (fail closed)", () => {
   it("a held runner lock (e.g. leaked by a pooled session) makes the runner fail after the configured wait, applying nothing", async () => {
-    const { getPool } = await import("@/lib/db");
-    const holder = await getPool().connect();
+    // Phase 3B.1 C-01..C-04: db.ts no longer exports a raw getPool() (acquireVerified() in src/lib/db-identity.ts
+    // is now the one sanctioned way to get a live-verified client; see db-identity.ts's authorizedPool()).
+    const { acquireVerified } = await import("@/lib/db-identity");
+    const holder = await acquireVerified();
     await holder.query("SELECT pg_advisory_lock(7262871)");
     try {
       const before = await schemaDigest();
