@@ -1,4 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [{ "path": "/api/cron/tick", "schedule": "0 3 * * *" }]
+  "crons": [{ "path": "/api/cron/tick", "schedule": "0 3 * * *" }],
+  "git": {
+    "deploymentEnabled": {
+      "claude/db-isolation-phase2": false
+    }
+  }
 }
