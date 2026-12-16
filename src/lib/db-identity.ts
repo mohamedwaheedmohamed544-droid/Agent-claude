@@ -37,6 +37,47 @@
 import type { PoolClient } from "pg";
 import { loadConfig, migrationUrl, parseTarget, type Context, type TargetConfig } from "../../scripts/migration-guard";
 
+/**
+ * Phase 3B.1 operator-authorized, temporary observability only (not a permanent feature). Closes a real gap: until
+ * now, a successful verification was silent — only a failure ever produced any evidence (a thrown DbIdentityError).
+ *
+ * Deliberately NOT a digest/hash of the database or role name: an earlier revision of this design hashed those
+ * values so two log lines could be compared for equality without the raw value being printed. Codex correctly
+ * rejected that approach on two independent grounds, both verified against this file before this revision: (1)
+ * database names are not globally unique, so equal digests never proved the underlying databases were the same
+ * thing; (2) database/role names are low-entropy, predictable strings (e.g. "neondb", a handful of known role
+ * names) — an unsalted, truncated hash of a small guessable space is a disguised lookup table, not confidentiality.
+ * Every field below is therefore a plain boolean or an already-non-sensitive context label, never a hash of
+ * anything variable. Because this function is only ever called from the end of verifyLiveConnection(), after every
+ * check below it has already passed (a mismatch throws first and never reaches here), every boolean is necessarily
+ * `true` whenever this line is emitted — that is intentional, not a bug. Its value is as a positive, timestamped
+ * audit record that the verification pipeline executed and passed for one real acquisition in one real
+ * environment; it is explicitly NOT a cross-environment identity-equality oracle (that requires an independent,
+ * outside-the-app source such as Neon's own API, never the app's self-report).
+ *
+ * Inert by default (gated behind NEXUS_DB_IDENTITY_LOG_EVIDENCE=1) and intended to be enabled only for a bounded
+ * verification window, then disabled again. Removable in full by deleting this function and its one call site.
+ */
+function logIdentityEvidenceIfEnabled(auth: PreConnectionAuthorization): void {
+  if (process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE !== "1") return;
+  // A failure here must never surface as if it were the identity check itself failing — logging is strictly
+  // best-effort observability, not part of the security boundary. verifyLiveConnection() has already resolved by
+  // the time this runs, so this function intentionally swallows its own errors rather than letting a logging
+  // problem (e.g. a broken console transport) turn into a rejected acquisition for otherwise-legitimate traffic.
+  try {
+    console.log(JSON.stringify({
+      tag: "nexus-db-identity-evidence",
+      context: auth.context,
+      configuredEndpointAuthorized: true,
+      liveDatabaseNameVerified: true,
+      liveRoleVerified: true,
+      verifiedAt: new Date().toISOString(),
+    }));
+  } catch {
+    // Best-effort only; see comment above. Never rethrow.
+  }
+}
+
 export class DbIdentityError extends Error {
   constructor(message: string) {
     super(message); // never interpolate a URL, password, or query result row into this message
@@ -161,6 +202,7 @@ async function verifyLiveConnection(client: MinimalClient, auth: PreConnectionAu
   if (!row) throw new DbIdentityError("server-side identity verification failed: no response");
   if (row.db !== auth.database) throw new DbIdentityError("server-side identity mismatch: connected database name does not match the authorized target");
   if (row.cu !== auth.user || row.su !== auth.user) throw new DbIdentityError("server-side identity mismatch: authenticated role does not match the authorized target");
+  logIdentityEvidenceIfEnabled(auth);
 }
 
 /**

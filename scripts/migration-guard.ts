@@ -271,6 +271,12 @@ export function checkMigrationAuthorization(invocation: Invocation, env: Env = p
 
 if (process.argv[1]?.endsWith("migration-guard.ts") && process.argv.includes("--fingerprint")) {
   // Operator helper for DP13/DP15: prints fingerprints (never URLs) to record verified identities.
+  // It DOES print the role name (`role=...`) alongside each fingerprint — that is not a credential, but it is
+  // still an infrastructure identifier. Treat this command's output the same as any other revealed environment
+  // value (Phase 3B.1 observability work): run it locally, read it yourself, and do not paste its output into
+  // chat, a ticket, or any other shared channel. Only the fingerprint hash is meant to be committed to
+  // config/migration-targets.json; the role name is for your own cross-check against that file's `roles`/
+  // `runtimeRoles` lists, not for sharing.
   let printed = 0;
   for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"] as const) {
     const raw = process.env[name];

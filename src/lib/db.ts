@@ -42,6 +42,23 @@ export type Queryable = Pick<PoolClient, "query">;
  * handing it back. A connection that fails verification is destroyed (release(err)), never returned to the idle
  * pool. This is the only place the pool is checked out from in this file — query()/queryOne()/transaction() both
  * go through it, so there is one gate, not two to keep in sync.
+ *
+ * Exact ordering, documented precisely (Phase 3B.1 correction — this was previously only described loosely):
+ *  1. `getPool().connect()` — the real, credential-based TCP/TLS connection to whatever DATABASE_URL names, and
+ *     Postgres's own password/role authentication, already happen HERE, using the pg driver directly. Everything
+ *     below is an additional, in-application check layered on top of an already-established, already-authenticated
+ *     connection — this module does not gate who can open a socket to the database, only whether a socket that
+ *     already opened successfully is then allowed to be used for a query.
+ *  2. `ensureVerified()` → `authorization()` — the pre-connection, pure, no-I/O config check (fingerprint lookup
+ *     against the committed config/migration-targets.json). Despite running syntactically inside step 2, this is
+ *     computed and cached ONCE per process (on the first acquisition only, via the module-level `cachedAuthorization`
+ *     in db-identity.ts); every later acquisition in the same process reuses the cached verdict instantly, with no
+ *     repeat config read.
+ *  3. `ensureVerified()` → `verifyLiveConnection()` — one bounded-timeout SQL round-trip on THIS acquisition's
+ *     connection (not cached, not skipped, every time), comparing what the server itself reports
+ *     (`current_database()`/`current_user`/`session_user`) against step 2's cached expectation. This is the only
+ *     step that re-runs on every single acquisition.
+ * A connection is only ever handed back to a caller after step 3 has passed for that specific acquisition.
  */
 async function acquireVerified(): Promise<PoolClient> {
   const client = await getPool().connect();

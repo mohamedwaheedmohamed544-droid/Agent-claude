@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { readFileSync } from "node:fs";
@@ -113,10 +113,75 @@ describe("preConnectionCheck", () => {
 
 describe("ensureVerified (live connection barrier)", () => {
   let client: Client;
-  beforeEach(async () => { client = new Client({ connectionString: TEST_URL }); await client.connect(); });
-  afterEach(async () => { await client.end(); });
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(async () => {
+    client = new Client({ connectionString: TEST_URL });
+    await client.connect();
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(async () => {
+    await client.end();
+    logSpy.mockRestore();
+    delete process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE;
+  });
 
   it("passes for the authorized local connection", async () => {
+    await expect(ensureVerified(client)).resolves.toBeUndefined();
+  });
+
+  it("a pre-connection authorization failure never reaches the live check or the logger", async () => {
+    // Configuration authorization (preConnectionCheck, via ensureVerified's cached authorization()) runs and can
+    // throw BEFORE verifyLiveConnection ever starts — the logger lives only inside verifyLiveConnection, so an
+    // authorization failure must produce neither a query attempt nor a log line. A fresh module instance is used
+    // so this test's deliberately-unauthorized DATABASE_URL doesn't poison the shared, already-cached authorization
+    // the rest of this file relies on.
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
+    vi.resetModules();
+    const fresh = await import("../src/lib/db-identity");
+    let queried = false;
+    const neverQueried = { query: () => { queried = true; throw new Error("must never be reached"); } };
+    await withEnvAsync({ DATABASE_URL: "postgresql://someone@127.0.0.1:5432/some_unlisted_database" }, async () => {
+      await expect(fresh.ensureVerified(neverQueried as unknown as Client)).rejects.toThrow(/unknown target/);
+    });
+    expect(queried).toBe(false);
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it("emits no evidence log when NEXUS_DB_IDENTITY_LOG_EVIDENCE is unset — disabled by default", async () => {
+    delete process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE;
+    await ensureVerified(client);
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it("emits exactly one sanitized, boolean-only evidence line when enabled, with no raw identifiers", async () => {
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
+    await ensureVerified(client);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    const line = logSpy.mock.calls[0][0] as string;
+    const parsed = JSON.parse(line);
+    expect(parsed).toEqual({
+      tag: "nexus-db-identity-evidence",
+      context: "local",
+      configuredEndpointAuthorized: true,
+      liveDatabaseNameVerified: true,
+      liveRoleVerified: true,
+      verifiedAt: expect.any(String),
+    });
+    expect(() => new Date(parsed.verifiedAt).toISOString()).not.toThrow();
+    // No digest, no hash, no raw identifier of any kind — never the database name, the role name, the host,
+    // or a connection string, in any form (hex digest, base64, or plain substring).
+    expect(line).not.toMatch(/postgres(ql)?:\/\//);
+    expect(line).not.toMatch(/nexus_test/);
+    expect(line).not.toMatch(/nexus_test_runner/);
+    expect(line).not.toMatch(/127\.0\.0\.1/);
+    expect(Object.keys(parsed).sort()).toEqual(
+      ["configuredEndpointAuthorized", "context", "liveDatabaseNameVerified", "liveRoleVerified", "tag", "verifiedAt"].sort(),
+    );
+  });
+
+  it("a logging failure (broken console transport) never fails an otherwise-legitimate acquisition", async () => {
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
+    logSpy.mockImplementation(() => { throw new Error("simulated broken log transport"); });
     await expect(ensureVerified(client)).resolves.toBeUndefined();
   });
 
@@ -140,22 +205,28 @@ describe("ensureVerified (live connection barrier)", () => {
   });
 
   it("concurrent first calls on the same new connection share one verification, not a race of several", async () => {
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
     const fresh = new Client({ connectionString: TEST_URL });
     await fresh.connect();
     try {
       const results = await Promise.allSettled([ensureVerified(fresh), ensureVerified(fresh), ensureVerified(fresh)]);
       expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+      // Three callers coalesced onto one live verification (see the WeakMap coalescing above) must produce exactly
+      // one evidence line, not three — the logger lives inside verifyLiveConnection, which only runs once here.
+      expect(logSpy).toHaveBeenCalledTimes(1);
     } finally { await fresh.end(); }
   });
 
-  it("a connection to an unauthorized database fails live verification", async () => {
+  it("a connection to an unauthorized database fails live verification, and emits no evidence line", async () => {
     // nexus_dev is a configured isolated target but not the one preConnectionCheck() currently authorizes
     // (DATABASE_URL still points at nexus_test) — the live check must catch the mismatch between what the URL
     // claimed and what this physical connection actually is.
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
     const other = new Client({ connectionString: TEST_URL.replace(/\/nexus_test(\?|$)/, "/nexus_dev$1") });
     await other.connect();
     try {
       await expect(ensureVerified(other)).rejects.toThrow(/server-side identity mismatch/);
+      expect(logSpy).not.toHaveBeenCalled();
     } finally { await other.end(); }
   });
 
@@ -173,11 +244,13 @@ describe("ensureVerified (live connection barrier)", () => {
     } finally { await dev.end(); }
   });
 
-  it("identity verification that does not respond within the bounded timeout fails closed", async () => {
+  it("identity verification that does not respond within the bounded timeout fails closed, and emits no evidence line", async () => {
+    process.env.NEXUS_DB_IDENTITY_LOG_EVIDENCE = "1";
     const hanging = { query: () => new Promise(() => { /* never resolves — simulates a stuck/unresponsive server */ }) };
     await withEnvAsync({ NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS: "100" }, async () => {
       await expect(ensureVerified(hanging as unknown as Client)).rejects.toThrow(/timed out/);
     });
+    expect(logSpy).not.toHaveBeenCalled();
   }, 2_000);
 
   describe("against a real transaction-pooling PgBouncer (backend-session rotation)", () => {
