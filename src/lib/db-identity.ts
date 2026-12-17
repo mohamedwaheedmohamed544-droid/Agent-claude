@@ -35,7 +35,9 @@
  * design (Phase 1C §3, reaffirmed Phase 2F).
  */
 import { Pool, type PoolClient } from "pg";
-import { loadConfig, migrationUrl, parseTarget, type Context, type TargetConfig } from "../../scripts/migration-guard";
+import { createHmac, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { loadConfig, migrationUrl, parseTarget, resolveConfigPath, type Context, type TargetConfig } from "../../scripts/migration-guard";
 
 /**
  * Phase 3B.1 operator-authorized, temporary observability only (not a permanent feature). Closes a real gap: until
@@ -170,6 +172,22 @@ function authorization(): PreConnectionAuthorization {
 
 type MinimalClient = Pick<PoolClient, "query">;
 
+declare global {
+  var __nexusSignatureKey: Buffer | undefined;
+}
+
+/**
+ * A random, process-private key, generated once and held only on globalThis (Phase 3B.1 F-01) — the same global
+ * lifetime as the pool binding itself (C-02: one shared lifetime, no second independently-lifetimed piece of
+ * state), so the digest below compares identically across a simulated module reload within this process, but the
+ * key itself is never derivable from, logged with, or exported alongside the digest. Never read anywhere except
+ * inside configSignature() below.
+ */
+function signatureKey(): Buffer {
+  if (!globalThis.__nexusSignatureKey) globalThis.__nexusSignatureKey = randomBytes(32);
+  return globalThis.__nexusSignatureKey;
+}
+
 /**
  * Every environment input that can change which authorization decision preConnectionCheck() produces. Established
  * by direct source read of scripts/migration-guard.ts (not assumed): loadConfig() reads NODE_ENV and
@@ -179,9 +197,35 @@ type MinimalClient = Pick<PoolClient, "query">;
  * stale config file after NEXUS_MIGRATION_TARGETS_FILE changed with every other variable held constant.
  * NEXUS_DB_IDENTITY_LOG_EVIDENCE and NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS do not affect which target is authorized
  * (only how verification behaves once a target is already decided), and are deliberately excluded.
+ *
+ * Phase 3B.1 F-01 correction: the earlier version of this function returned `JSON.stringify([...])` directly as
+ * the binding's `signature` — meaning DATABASE_URL and DATABASE_URL_UNPOOLED, including embedded credentials,
+ * were retained in plaintext on globalThis.__nexusPoolBinding for the life of the process. Fixed by hashing the
+ * whole tuple with HMAC-SHA256 under a random, process-private key (signatureKey() above) that is never itself
+ * exposed, logged, or derivable from the digest: the resulting `signature` is a keyed, one-way digest, not a
+ * reversible encoding, and an attacker without the in-memory key cannot build a rainbow table against it the way
+ * they could against an unkeyed hash of a low-entropy value (the same reasoning that ruled out an unkeyed hash for
+ * logIdentityEvidenceIfEnabled() above — here the keying is necessary rather than merely precautionary, because
+ * what is being hashed is a *high*-entropy secret, not a low-entropy name).
+ *
+ * Phase 3B.1 F-03 correction: also folds in the resolved config file's own raw contents (via the single shared
+ * resolveConfigPath() in scripts/migration-guard.ts — not a second, divergence-prone copy of that path logic), so
+ * an in-place edit to config/migration-targets.json (or an overridden NEXUS_MIGRATION_TARGETS_FILE target) at an
+ * UNCHANGED path is itself treated as configuration drift, even though every environment variable is unchanged.
+ * Without this, a committed-config revision landing while a long-lived process already holds a pool bound to the
+ * old revision would go undetected indefinitely. A missing/unreadable file is folded in as a fixed sentinel
+ * (never the exception's own message, which could itself encode a path) — preConnectionCheck()/loadConfig() are
+ * still the sole source of truth for whether a missing file is fatal; this function only needs "did the readable
+ * bytes change", not "are they valid".
  */
-function configSignature(env: NodeJS.ProcessEnv = process.env): string {
-  return JSON.stringify([
+export function configSignature(env: NodeJS.ProcessEnv = process.env): string {
+  let configFileContent: string;
+  try {
+    configFileContent = readFileSync(resolveConfigPath(env), "utf8");
+  } catch {
+    configFileContent = "<unreadable>";
+  }
+  const payload = JSON.stringify([
     env.VERCEL ?? "",
     env.VERCEL_ENV ?? "",
     env.MIGRATION_CONTEXT ?? "",
@@ -189,7 +233,9 @@ function configSignature(env: NodeJS.ProcessEnv = process.env): string {
     env.DATABASE_URL_UNPOOLED ?? "",
     env.NODE_ENV ?? "",
     env.NEXUS_MIGRATION_TARGETS_FILE ?? "",
+    configFileContent,
   ]);
+  return createHmac("sha256", signatureKey()).update(payload).digest("hex");
 }
 
 /**
@@ -349,18 +395,28 @@ export async function acquireVerified(): Promise<PoolClient> {
  * verification somewhere, sometime" rather than evidence tied to the caller's own acquisition. The one extra
  * connection round-trip per call (versus reusing an already-open connection) is an accepted, stated trade-off —
  * cron (this function's one real caller) runs at low frequency, not on a hot path.
+ *
+ * Phase 3B.1 F-02 correction: the success-path `client.release()` call used to sit INSIDE the same try block that
+ * the catch below re-releases from. If that success-path release call itself threw (release() can throw — e.g.
+ * pg's own double-release guard, or an idle-listener error raised synchronously during release), the exception
+ * would propagate into the catch block below, which would then call `client.release(e)` a SECOND time on the very
+ * same client — a double release, which pg's `_releaseOnce()` guard turns into its own (unrelated,
+ * confusing) thrown error on top of the original one. Fixed by moving the success-path release OUTSIDE the
+ * try/catch that guards verifyLiveConnection(): the catch below now only ever runs in response to
+ * verifyLiveConnection() failing, and release() is called at most once on every path — success, verification
+ * failure, or (should it ever happen) the success-path release itself failing.
  */
 export async function verifyFreshContext(): Promise<RuntimeContext> {
   const { pool, auth } = authorizedPool();
   const client = await pool.connect();
   try {
     await verifyLiveConnection(client, auth);
-    client.release();
-    return auth.context;
   } catch (e) {
     client.release(e as Error);
     throw e;
   }
+  client.release();
+  return auth.context;
 }
 
 /**

@@ -253,10 +253,20 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
 
 export const CONFIG_PATH = path.join(process.cwd(), "config", "migration-targets.json");
 
+/**
+ * Resolves which config file loadConfig() reads, without reading it. Extracted (Phase 3B.1 F-03) so
+ * src/lib/db-identity.ts's configSignature() can fold the resolved file's own contents into its drift
+ * detection — the exact same override rule, one source of truth, rather than a second copy that could drift
+ * from this one.
+ */
+export function resolveConfigPath(env: Env = process.env): string {
+  const override = env.NEXUS_MIGRATION_TARGETS_FILE;
+  return override && env.NODE_ENV === "test" && !env.VERCEL ? override : CONFIG_PATH;
+}
+
 /** Loads the committed target configuration. A test may point elsewhere only outside Vercel with NODE_ENV=test. */
 export function loadConfig(env: Env = process.env): TargetConfig | null {
-  const override = env.NEXUS_MIGRATION_TARGETS_FILE;
-  const file = override && env.NODE_ENV === "test" && !env.VERCEL ? override : CONFIG_PATH;
+  const file = resolveConfigPath(env);
   try { return validateConfig(JSON.parse(readFileSync(file, "utf8"))); } catch { return null; }
 }
 

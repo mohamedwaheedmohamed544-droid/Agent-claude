@@ -19,6 +19,10 @@
  * exactly the property under test.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Pool } from "pg";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 // db-identity.ts's own PoolBinding type isn't exported (C-01: the pool-owning machinery is deliberately private);
 // this test reaches g.__nexusPoolBinding structurally, through a local type, rather than redeclaring the
@@ -262,5 +266,226 @@ describe("C-04: configuration invalidation and credential minimization", () => {
       if (savedFile === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", savedFile);
     }
     expect(g.__nexusPoolBinding).toBe(before); // drift from this input alone is caught too, untouched binding
+  });
+});
+
+describe("F-01: configSignature() is a process-private keyed digest, never plaintext credentials", () => {
+  it("never contains the raw DATABASE_URL/DATABASE_URL_UNPOOLED substring, a synthetic password, or the URL scheme, and is a fixed-length hex digest", async () => {
+    const { configSignature } = await import("../src/lib/db-identity");
+    const url = "postgresql://nexus_test_runner:f01-synthetic-password-do-not-use@127.0.0.1:5432/nexus_test";
+    const unpooledUrl = "postgresql://nexus_test_runner:f01-synthetic-password-do-not-use@127.0.0.1:5432/nexus_test?sslmode=disable";
+    const sig = configSignature({ ...process.env, DATABASE_URL: url, DATABASE_URL_UNPOOLED: unpooledUrl });
+    expect(sig).toMatch(/^[0-9a-f]{64}$/); // HMAC-SHA256 hex digest: fixed length, hex only — not a JSON encoding
+    expect(sig).not.toContain("f01-synthetic-password-do-not-use");
+    expect(sig).not.toMatch(/postgres(ql)?:\/\//);
+    expect(sig).not.toContain("nexus_test_runner");
+  });
+
+  it("is stable for identical inputs within the same process (needed for reuse-after-reload)", async () => {
+    const { configSignature } = await import("../src/lib/db-identity");
+    const env = { ...process.env, DATABASE_URL: "postgresql://u:p@h/db" };
+    expect(configSignature(env)).toBe(configSignature(env));
+  });
+
+  it("changes when DATABASE_URL changes (sensitivity — not a constant placeholder)", async () => {
+    const { configSignature } = await import("../src/lib/db-identity");
+    const a = configSignature({ ...process.env, DATABASE_URL: "postgresql://u:p@h/db-a" });
+    const b = configSignature({ ...process.env, DATABASE_URL: "postgresql://u:p@h/db-b" });
+    expect(a).not.toBe(b);
+  });
+
+  it("is stable across a simulated module reload for unchanged input (the process-private key survives on globalThis, the same lifetime as the pool binding)", async () => {
+    const mod1 = await import("../src/lib/db-identity");
+    const env = { ...process.env, DATABASE_URL: "postgresql://u:p@h/db-reload-probe" };
+    const sigBefore = mod1.configSignature(env);
+    vi.resetModules();
+    const mod2 = await import("../src/lib/db-identity");
+    const sigAfter = mod2.configSignature(env);
+    expect(sigAfter).toBe(sigBefore);
+  });
+
+  it("the REAL binding.signature produced by acquireVerified() is itself a hex digest and contains no fragment of the real DATABASE_URL (extends the C-04 auth-object check to the signature field)", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const c = await acquireVerified();
+    c.release();
+    const sig = g.__nexusPoolBinding!.signature;
+    expect(sig).toMatch(/^[0-9a-f]{64}$/);
+    const rawUrl = process.env.DATABASE_URL ?? "";
+    expect(sig).not.toContain(rawUrl);
+    if (rawUrl.includes("@")) expect(sig).not.toContain(rawUrl.split("@")[0]); // credentials portion, if any
+  });
+});
+
+describe("F-02: verifyFreshContext() releases its client exactly once on every path", () => {
+  function spyOnNextRelease(options: { delayIdentityQueryMs?: number } = {}): { calls: () => number; restore: () => void } {
+    const origConnect = Pool.prototype.connect;
+    let calls = 0;
+    (Pool.prototype as unknown as { connect: typeof origConnect }).connect = async function (this: Pool, ...args: unknown[]) {
+      const client = await (origConnect as (...a: unknown[]) => unknown).apply(this, args);
+      const c = client as { release: (err?: Error | boolean) => void; query: (...a: unknown[]) => unknown };
+      const origRelease = c.release.bind(c);
+      c.release = (err?: Error | boolean) => { calls++; return origRelease(err); };
+      if (options.delayIdentityQueryMs) {
+        // Deterministic timeout trigger (never flaky, unlike racing a tiny real timeout against loopback latency):
+        // delays ONLY the identity-verification SELECT past NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS, so the timeout
+        // branch of verifyLiveConnection()'s Promise.race always wins, every run, on any machine.
+        const origQuery = c.query.bind(c);
+        const delayMs = options.delayIdentityQueryMs;
+        c.query = (...a: unknown[]) => {
+          const text = typeof a[0] === "string" ? a[0] : "";
+          if (text.includes("current_database")) return new Promise((resolve) => setTimeout(() => resolve(origQuery(...a)), delayMs));
+          return origQuery(...a);
+        };
+      }
+      return client;
+    } as typeof origConnect;
+    return { calls: () => calls, restore: () => { Pool.prototype.connect = origConnect; } };
+  }
+
+  it("releases exactly once on a successful verification", async () => {
+    const { verifyFreshContext } = await import("../src/lib/db-identity");
+    const spy = spyOnNextRelease();
+    try {
+      const ctx = await verifyFreshContext();
+      expect(ctx).toBe("local");
+    } finally {
+      spy.restore();
+    }
+    expect(spy.calls()).toBe(1);
+  });
+
+  it("releases exactly once when live verification times out (a real timeout against the real query path, deterministically triggered)", async () => {
+    const { verifyFreshContext } = await import("../src/lib/db-identity");
+    const spy = spyOnNextRelease({ delayIdentityQueryMs: 200 });
+    const saved = process.env.NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS;
+    setEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS", "20"); // 20ms timeout vs. a 200ms delayed query: deterministic
+    try {
+      await expect(verifyFreshContext()).rejects.toThrow(/timed out/i);
+    } finally {
+      spy.restore();
+      if (saved === undefined) unsetEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS"); else setEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS", saved);
+    }
+    expect(spy.calls()).toBe(1);
+  });
+
+  it("calls release exactly once — never a second time — when the success-path release() call itself throws", async () => {
+    // This is the exact F-02 bug: before the fix, the success-path release() sat inside the same try block the
+    // catch re-released from, so a release() that itself threw would be caught and released again.
+    const { verifyFreshContext } = await import("../src/lib/db-identity");
+    const origConnect = Pool.prototype.connect;
+    let calls = 0;
+    let realRelease: ((err?: Error | boolean) => void) | undefined;
+    (Pool.prototype as unknown as { connect: typeof origConnect }).connect = async function (this: Pool, ...args: unknown[]) {
+      const client = await (origConnect as (...a: unknown[]) => unknown).apply(this, args);
+      const c = client as { release: (err?: Error | boolean) => void };
+      realRelease = c.release.bind(c); // kept only so this test can return the client to the pool afterward —
+      // verifyFreshContext()/db-identity.ts never sees or uses this reference, so it has no bearing on what's
+      // under test: the synthetic override below is the only release() the code under test ever calls.
+      c.release = () => { calls++; throw new Error("synthetic release failure"); };
+      return client;
+    } as typeof origConnect;
+    try {
+      await expect(verifyFreshContext()).rejects.toThrow("synthetic release failure");
+    } finally {
+      Pool.prototype.connect = origConnect;
+      realRelease?.(); // avoid leaking this client as permanently "checked out" from pg's own pool bookkeeping
+    }
+    expect(calls).toBe(1); // not 2 — the catch block never gets a second chance to call release on this client
+  });
+
+  it("acquireVerified() also releases exactly once on a (real) verification failure", async () => {
+    const { acquireVerified } = await import("../src/lib/db-identity");
+    const spy = spyOnNextRelease({ delayIdentityQueryMs: 200 });
+    const saved = process.env.NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS;
+    setEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS", "20");
+    try {
+      await expect(acquireVerified()).rejects.toThrow(/timed out/i);
+    } finally {
+      spy.restore();
+      if (saved === undefined) unsetEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS"); else setEnv("NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS", saved);
+    }
+    expect(spy.calls()).toBe(1);
+  });
+});
+
+describe("F-03: an in-place edit to the authorization config file, at an unchanged path, is configuration drift", () => {
+  function writeMinimalLocalConfig(dir: string, extra: Record<string, unknown> = {}): string {
+    const file = path.join(dir, "targets.json");
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      production: { fingerprints: [] },
+      isolated: [{
+        label: "f03-probe local nexus_test",
+        // Matches config/migration-targets.json's own committed "local nexus_test (127.0.0.1)" entry — the real
+        // fingerprint of postgres://nexus_test_runner@127.0.0.1:5432/nexus_test, not a placeholder.
+        fingerprint: "fbb30830b270b264ef3ef4932b6677c7094220f64e2e658113ecb913f2b8befb",
+        endpoint: "direct",
+        contexts: ["local", "ci"],
+        runtimeRoles: ["nexus_test_runner"],
+        ...extra,
+      }],
+    }));
+    return file;
+  }
+
+  it("the same file, unchanged, is reused (no false-positive drift from merely re-reading it)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03-"));
+    const file = writeMinimalLocalConfig(dir);
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      const c1 = await acquireVerified();
+      c1.release();
+      const binding = g.__nexusPoolBinding;
+      const c2 = await acquireVerified(); // file unchanged — must reuse, not drift
+      c2.release();
+      expect(g.__nexusPoolBinding).toBe(binding);
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+
+  it("editing the config file's CONTENT in place, at the SAME path, is detected as drift and leaves the existing binding untouched", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03-"));
+    const file = writeMinimalLocalConfig(dir);
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      const c1 = await acquireVerified();
+      c1.release();
+      const before = g.__nexusPoolBinding;
+      expect(before).toBeDefined();
+
+      // Same path, different content — a harmless-looking additive field, not touching any env var.
+      writeMinimalLocalConfig(dir, { $comment: "revised after the pool was already authorized" });
+
+      await expect(acquireVerified()).rejects.toThrow(); // drift: environment-relevant file content changed
+      expect(g.__nexusPoolBinding).toBe(before); // never mutated by the rejected drift attempt (C-02, still holds)
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+
+  it("the config file becoming unreadable at an unchanged path is also treated as drift (never silently kept authorizing against stale, now-inaccessible, config)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03-"));
+    const file = writeMinimalLocalConfig(dir);
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      const c1 = await acquireVerified();
+      c1.release();
+      const before = g.__nexusPoolBinding;
+
+      const { unlinkSync } = await import("node:fs");
+      unlinkSync(file); // same path, now unreadable
+
+      await expect(acquireVerified()).rejects.toThrow();
+      expect(g.__nexusPoolBinding).toBe(before);
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
   });
 });
