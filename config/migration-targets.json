@@ -1,9 +1,19 @@
 {
   "version": 1,
-  "$comment": "Verified migration target identities (COP V7.5 \u00a76.5, PR-0.11). Fingerprint = sha256(lower-case host:port/database), a target hint, not proof of isolation. Production is empty until DP13 evidence is recorded: Production builds fail closed (GD6) until then. Compute a fingerprint with: DATABASE_URL=... npx tsx scripts/migration-guard.ts --fingerprint. Migrations run only against a DIRECT endpoint: list Production's direct identity in production.fingerprints and its pooled identity in production.pooledFingerprints (recognized as Production, never runnable). Each isolated target declares its endpoint.",
+  "$comment": "Verified migration target identities (COP V7.5 \u00a76.5, PR-0.11). Fingerprint = sha256(lower-case host:port/database), a target hint, not proof of isolation. Production requires a verified direct migration endpoint and a separate runtime role. Compute a fingerprint with: DATABASE_URL=... npx tsx scripts/migration-guard.ts --fingerprint. Migrations run only against a DIRECT endpoint: list Production's direct identity in production.fingerprints and its pooled identity in production.pooledFingerprints (recognized as Production, never runnable). Each isolated target declares its endpoint.",
   "production": {
-    "fingerprints": [],
-    "pooledFingerprints": []
+    "fingerprints": [
+      "5be1aa5758602130c134b4f2b93f05c7dfb55dbd5bee050db3dd7fe4105e21df"
+    ],
+    "pooledFingerprints": [
+      "a92db6e7b14a7c60be7efe2fc57d4705c02478221afc422990f55f79b195dbc2"
+    ],
+    "migrationRoles": [
+      "neondb_owner"
+    ],
+    "runtimeRoles": [
+      "nexus_prod_runtime"
+    ]
   },
   "isolated": [
     {
