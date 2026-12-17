@@ -4,7 +4,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
 import { DbIdentityError, ensureVerified, preConnectionCheck, runtimeContext } from "../src/lib/db-identity";
-import { fingerprintOf } from "../scripts/migration-guard";
+import { fingerprintOf, type TargetConfig } from "../scripts/migration-guard";
 
 const TEST_URL = process.env.DATABASE_URL ?? "postgresql://nexus_test_runner@127.0.0.1:5432/nexus_test";
 
@@ -108,6 +108,46 @@ describe("preConnectionCheck", () => {
     const auth = preConnectionCheck();
     expect(auth.context).toBe("local");
     expect(auth.isProduction).toBe(false);
+  });
+
+  describe("D-06: Production runtime role list is fail-closed", () => {
+    // resolveConfigPath() deliberately refuses NEXUS_MIGRATION_TARGETS_FILE whenever VERCEL is set (a test
+    // may only point elsewhere OFF Vercel) — but reaching context "production" requires VERCEL=1. So these
+    // tests use preConnectionCheck()'s own configOverride parameter (built for exactly this: letting a
+    // caller supply an already-decided config without any file I/O) instead of a temp file, and pass a
+    // standalone env object instead of mutating process.env, so no real config file is ever touched.
+    const prodUrl = "postgresql://d06_runtime_user@127.0.0.1:5432/nexus_pretend_production";
+    const prodEnv = { ...process.env, VERCEL: "1", VERCEL_ENV: "production", MIGRATION_CONTEXT: undefined, DATABASE_URL: prodUrl, DATABASE_URL_UNPOOLED: undefined };
+    const fp = fingerprintOf("127.0.0.1", 5432, "nexus_pretend_production");
+    const cfg = (production: Record<string, unknown>): TargetConfig =>
+      ({ version: 1, production: { fingerprints: [fp], ...production }, isolated: [] }) as unknown as TargetConfig;
+
+    it("missing runtimeRoles: denied, not silently allowed (the D-06 fail-open bug, runtime side)", () => {
+      expect(() => preConnectionCheck(prodEnv, cfg({}))).toThrow(/unauthorized role for Production/);
+    });
+
+    it("empty runtimeRoles array: denied", () => {
+      expect(() => preConnectionCheck(prodEnv, cfg({ runtimeRoles: [] }))).toThrow(/unauthorized role for Production/);
+    });
+
+    it("a role present only in legacy roles (migration-only) never authorizes runtime", () => {
+      expect(() => preConnectionCheck(prodEnv, cfg({ roles: ["d06_runtime_user"] }))).toThrow(/unauthorized role for Production/);
+    });
+
+    it("a role present only in migrationRoles never authorizes runtime (migration role attempting runtime access)", () => {
+      expect(() => preConnectionCheck(prodEnv, cfg({ migrationRoles: ["d06_runtime_user"] }))).toThrow(/unauthorized role for Production/);
+    });
+
+    it("a role correctly listed in runtimeRoles is authorized", () => {
+      const auth = preConnectionCheck(prodEnv, cfg({ runtimeRoles: ["d06_runtime_user"] }));
+      expect(auth.context).toBe("production");
+      expect(auth.isProduction).toBe(true);
+    });
+
+    it("a role in both migrationRoles and runtimeRoles would overlap — proven here directly against preConnectionCheck (not via validateConfig, which rejects it earlier): the runtime check still only ever consults runtimeRoles, so an overlap has no effect on THIS function's own decision", () => {
+      const auth = preConnectionCheck(prodEnv, cfg({ migrationRoles: ["d06_runtime_user"], runtimeRoles: ["d06_runtime_user"] }));
+      expect(auth.isProduction).toBe(true); // authorized via runtimeRoles alone, as expected — the overlap itself is validateConfig's job, tested in tests/migration-guard.test.ts
+    });
   });
 });
 

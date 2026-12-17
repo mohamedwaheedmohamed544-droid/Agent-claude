@@ -155,7 +155,11 @@ export function preConnectionCheck(
 
   if (context === "production") {
     if (!isProduction) throw new DbIdentityError("unknown target: not the verified Production identity");
-    if (config.production.roles && !config.production.roles.includes(target.user)) throw new DbIdentityError("unauthorized role for Production");
+    // D-06: fail CLOSED on missing OR empty runtimeRoles. D-02/D-06: deliberately never falls back to
+    // `roles`/`migrationRoles` — a role authorized to migrate Production must never be thereby authorized
+    // for its ordinary runtime traffic, and legacy `roles` (migration-only) must never authorize runtime.
+    const prodRuntimeRoles = config.production.runtimeRoles ?? [];
+    if (!prodRuntimeRoles.includes(target.user)) throw new DbIdentityError("unauthorized role for Production");
   } else {
     // local/ci/preview/development all share this rule: Production must never be reachable.
     if (isProduction) throw new DbIdentityError(`unauthorized target: Production identity supplied to context "${context}"`);

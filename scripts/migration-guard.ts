@@ -60,7 +60,24 @@ export interface IsolatedTarget {
 export interface TargetConfig {
   version: 1;
   /** Verified Production identities (direct and pooled variants). Empty until DP13 evidence is recorded. */
-  production: { fingerprints: string[]; pooledFingerprints?: string[]; roles?: string[] };
+  production: {
+    fingerprints: string[];
+    pooledFingerprints?: string[];
+    /**
+     * @deprecated use migrationRoles. Read ONLY when migrationRoles is absent from the config entirely — a
+     * config that sets both `roles` and `migrationRoles` is ambiguous and is rejected by validateConfig(),
+     * never silently resolved by preferring one. Migration-only: never authorizes runtime access.
+     */
+    roles?: string[];
+    /** Roles authorized to run migrations against Production (GD6, scripts/migrate.ts). Absent or empty = nobody authorized (fail closed), never "no restriction." */
+    migrationRoles?: string[];
+    /**
+     * Roles authorized for ordinary application runtime queries against Production (src/lib/db-identity.ts).
+     * Never inherited from `roles` or `migrationRoles` — a role authorized to migrate Production is never
+     * thereby authorized for its runtime traffic, and vice versa. Absent or empty = nobody authorized.
+     */
+    runtimeRoles?: string[];
+  };
   /** Approved isolated targets, each for the contexts it may serve. */
   isolated: IsolatedTarget[];
 }
@@ -132,6 +149,29 @@ export function validateConfig(c: unknown): TargetConfig | null {
   const pooled = x.production.pooledFingerprints ?? [];
   if (!Array.isArray(pooled) || !pooled.every((f) => typeof f === "string" && HEX64.test(f))) return null;
   if (pooled.some((f) => x.production!.fingerprints.includes(f))) return null; // one identity, one endpoint type
+  // D-06/D-07: validate Production's role-list fields with the same "array of real strings" rule already
+  // applied to every isolated target, but stricter on whitespace — a role name that is only whitespace is
+  // malformed, not merely unusual, since it could never match a real Postgres role name.
+  const isValidRoleList = (list: unknown): list is string[] =>
+    Array.isArray(list) && list.every((r) => typeof r === "string" && r.trim().length > 0);
+  for (const list of [x.production.roles, x.production.migrationRoles, x.production.runtimeRoles]) {
+    if (list !== undefined && !isValidRoleList(list)) return null;
+  }
+  // Ambiguous simultaneous declaration: a config that sets BOTH the deprecated `roles` and the new
+  // `migrationRoles` never has one silently preferred over the other — it is rejected outright, forcing
+  // an explicit choice. `roles` is a fallback for configs that have never been migrated to the new field,
+  // not an override or a second opinion alongside it.
+  if (x.production.roles !== undefined && x.production.migrationRoles !== undefined) return null;
+  const prodMigrationRoleList = x.production.migrationRoles ?? x.production.roles ?? [];
+  const prodRuntimeRoleList = x.production.runtimeRoles ?? [];
+  // Migration and runtime roles must never overlap: a credential authorized for one Production operation
+  // must never be silently authorized for the other through a shared role name.
+  const prodMigrationRoleSet = new Set(prodMigrationRoleList);
+  if (prodRuntimeRoleList.some((r) => prodMigrationRoleSet.has(r))) return null;
+  // Production must never carry destructive-operation authorization at all — defense in depth alongside
+  // the unconditional operation rejection enforced in evaluateGuard() below; this only prevents the config
+  // itself from ever asserting the opposite of what that rejection enforces.
+  if ("destructiveRoles" in x.production) return null;
   for (const t of x.isolated) {
     if (!t || typeof t.label !== "string" || typeof t.fingerprint !== "string" || !HEX64.test(t.fingerprint)) return null;
     if (t.endpoint !== "direct" && t.endpoint !== "pooled") return null;
@@ -223,6 +263,13 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
 
   // ---- Production
   if (context === "production") {
+    // D-07: Production is never a valid target for anything but an ordinary migration run through this
+    // guard. Checked FIRST, before any target/fingerprint/role evaluation, and depends on no config value
+    // at all — nothing in config/migration-targets.json can ever re-open this path. In particular this
+    // unconditionally denies "destructive" (scripts/reset-accounts.ts must never reach Production, whatever
+    // role connects) and "runtime" (not routed through this guard by any caller today, but denied here too,
+    // defensively, in case a future caller ever does).
+    if (operation !== "migrate") return fail("GD6", `operation "${operation}" is never authorized in Production`, context);
     if (!target) return fail("GD4", "Production build without DATABASE_URL_UNPOOLED (the direct migration URL)", context);
     const ref = env.VERCEL_GIT_COMMIT_REF;
     if (ref !== "main" || !env.VERCEL_GIT_COMMIT_SHA || !env.VERCEL_GIT_PROVIDER) {
@@ -231,11 +278,23 @@ export function evaluateGuard(env: Env, config: TargetConfig | null, invocation:
     if (!config.production.fingerprints.length) return fail("GD6", "no verified Production identity is configured", context);
     if (!isProd(target)) return fail("GD6", "the target does not match the verified Production identity", context);
     if (isPooled(target)) return fail("GD6", POOLED, context);
-    if (config.production.roles && !config.production.roles.includes(target.user)) return fail("GD6", "the credential is not an approved Production migration role", context);
+    // D-06: fail CLOSED on a missing OR empty list — "no roles configured" means "nobody is authorized,"
+    // never "the check is skipped." `roles` is read only as a fallback for a config that has never set
+    // `migrationRoles`; validateConfig() already rejects a config that sets both.
+    const prodMigrationRoles = config.production.migrationRoles ?? config.production.roles ?? [];
+    if (!prodMigrationRoles.includes(target.user)) return fail("GD6", "the credential is not an approved Production migration role", context);
     return { code: 0, rule: "GD7", reason: "authorized main Git deployment, verified Production target", context };
   }
 
   // ---- Preview / Development
+  // D-07 (defense in depth): destructive operations are never authorized in Preview or Development,
+  // checked unconditionally here — not relying solely on validateConfig() having already stripped any
+  // destructiveRoles from a shared/non-local entry. resolveIsolated()/rolesFor() would otherwise still
+  // authorize a hand-constructed (bypassing validateConfig) entry that carries destructiveRoles for these
+  // contexts; this closes that gap at the authorization decision layer itself, mirroring the Production fix.
+  if (operation === "destructive" && (context === "preview" || context === "development")) {
+    return fail("GD8", "destructive operations are never authorized in Preview or Development", context);
+  }
   if (target) {
     if (isProd(target)) return fail("GD8", "a non-production build points at Production", context);
     const resolved = resolveIsolated(target, context, operation);

@@ -18,7 +18,11 @@ const url = (host: string, db = "neondb", user = "app") => `postgresql://${user}
 
 const CONFIG: TargetConfig = {
   version: 1,
-  production: { fingerprints: [fingerprintOf(PROD_HOST, 5432, "neondb")], pooledFingerprints: [fingerprintOf(PROD_POOLER, 5432, "neondb")] },
+  // D-06: migrationRoles is now required for a Production migration to succeed (fail-closed: an absent or
+  // empty list denies everyone). "app" matches url()'s default user, which every existing GD7/success
+  // fixture in this file uses for the Production direct URL — added here, not invented per-test, so every
+  // pre-existing success assertion below keeps its exact expected outcome under the new fail-closed rule.
+  production: { fingerprints: [fingerprintOf(PROD_HOST, 5432, "neondb")], pooledFingerprints: [fingerprintOf(PROD_POOLER, 5432, "neondb")], migrationRoles: ["app"] },
   isolated: [
     { label: "preview branch", fingerprint: fingerprintOf(PREVIEW_HOST, 5432, "neondb"), endpoint: "direct", contexts: ["preview", "development"], roles: ["preview_migrator"] },
     { label: "local test", fingerprint: fingerprintOf("127.0.0.1", 5432, "nexus_test"), endpoint: "direct", contexts: ["local", "ci"], roles: ["nexus_test_runner"] },
@@ -347,5 +351,120 @@ describe("P2: statically authorized Preview target, migrations disabled (owner-a
   });
   it("the committed configuration authorizes no Preview target until the operator evidence is reviewed", () => {
     expect(loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"))).toEqual([]);
+  });
+});
+
+describe("D-06/D-07: Production role-list fail-closed semantics and unconditional destructive-operation denial", () => {
+  const PROD_DIRECT_URL = url(PROD_HOST); // user "app"
+  const prodEnv = (over: Record<string, string | undefined> = {}) => ({ ...PROD_ENV, DATABASE_URL_UNPOOLED: PROD_DIRECT_URL, ...over });
+
+  it("missing migrationRoles (and no legacy roles): denied, not silently allowed (the D-06 fail-open bug)", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, pooledFingerprints: CONFIG.production.pooledFingerprints } };
+    expect(g(prodEnv(), "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
+  });
+
+  it("empty migrationRoles array: denied", () => {
+    const cfg = { ...CONFIG, production: { ...CONFIG.production, migrationRoles: [] } };
+    expect(g(prodEnv(), "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
+  });
+
+  it("legacy roles only (no migrationRoles): migration still authorized via the fallback", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, pooledFingerprints: CONFIG.production.pooledFingerprints, roles: ["app"] } };
+    expect(g(prodEnv(), "build", cfg)).toMatchObject({ code: 0, rule: "GD7" });
+  });
+
+  it("a role present ONLY in runtimeRoles is denied for migration (runtime role attempting migration)", () => {
+    const cfg = { ...CONFIG, production: { ...CONFIG.production, migrationRoles: ["migrator_only"], runtimeRoles: ["app"] } };
+    expect(g(prodEnv(), "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
+  });
+
+  it("destructive operation against Production is denied unconditionally, even with an otherwise fully valid, matching, authorized-for-migrate role and fingerprint", () => {
+    expect(evaluateGuard(prodEnv(), CONFIG, "direct", "destructive")).toMatchObject({ code: 1, rule: "GD6", reason: expect.stringContaining("destructive") });
+  });
+
+  it("a hypothetical future 'runtime' operation through this guard against Production is also denied unconditionally (defensive — no real caller routes runtime through evaluateGuard today)", () => {
+    expect(evaluateGuard(prodEnv(), CONFIG, "direct", "runtime")).toMatchObject({ code: 1, rule: "GD6" });
+  });
+
+  it("the unconditional operation denial runs before any fingerprint check — even with EMPTY Production fingerprints, a destructive attempt is denied for the operation reason, not (only) the fingerprint reason", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: [], migrationRoles: ["app"] } };
+    const d = evaluateGuard(prodEnv(), cfg, "direct", "destructive");
+    expect(d).toMatchObject({ code: 1, rule: "GD6" });
+    expect(d.reason).toMatch(/destructive/);
+  });
+
+  it("empty Production fingerprints with a fully-populated, matching role configuration: still denied (the fingerprint gate runs first and is never bypassed by a well-formed role list)", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: [], migrationRoles: ["app"], runtimeRoles: ["app_runtime"] } };
+    expect(g(prodEnv(), "build", cfg)).toMatchObject({ code: 1, rule: "GD6", reason: expect.stringContaining("no verified Production identity") });
+  });
+
+  it.each([
+    ["roles not an array", { roles: "app" }],
+    ["migrationRoles containing a number", { migrationRoles: [1] }],
+    ["runtimeRoles containing an empty string", { runtimeRoles: [""] }],
+    ["runtimeRoles containing a whitespace-only string", { runtimeRoles: ["   "] }],
+    ["migrationRoles containing a whitespace-only string", { migrationRoles: ["\t\n"] }],
+  ])("validateConfig rejects malformed production role lists: %s", (_n, over) => {
+    const cfg = { ...CONFIG, production: { ...CONFIG.production, migrationRoles: undefined, ...over } };
+    expect(validateConfig(cfg)).toBeNull();
+  });
+
+  it("validateConfig rejects ambiguous simultaneous legacy roles and migrationRoles declarations", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, roles: ["app"], migrationRoles: ["app"] } };
+    expect(validateConfig(cfg)).toBeNull();
+  });
+
+  it("validateConfig rejects overlapping migrationRoles/runtimeRoles (a credential must never be authorized for both Production operations through a shared role name)", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, migrationRoles: ["shared_role"], runtimeRoles: ["shared_role"] } };
+    expect(validateConfig(cfg)).toBeNull();
+  });
+
+  it("validateConfig rejects overlap even via the legacy roles fallback (roles implicitly feeds migrationRoles for the overlap check)", () => {
+    const cfg = { ...CONFIG, production: { fingerprints: CONFIG.production.fingerprints, roles: ["shared_role"], runtimeRoles: ["shared_role"] } };
+    expect(validateConfig(cfg)).toBeNull();
+  });
+
+  it("validateConfig rejects any destructiveRoles key on production at all, regardless of contents", () => {
+    const cfg = { ...CONFIG, production: { ...CONFIG.production, destructiveRoles: [] } };
+    expect(validateConfig(cfg as unknown)).toBeNull();
+  });
+
+  it("Preview destructive-operation boundary, re-proven independently: an isolated Preview target can never be resolved for operation 'destructive', even if destructiveRoles were (hypothetically, bypassing validateConfig) non-empty", () => {
+    const previewHost = "ep-preview-destructive-check.eu-central-1.aws.neon.tech";
+    const fp = fingerprintOf(previewHost, 5432, "neondb");
+    // Constructed directly (not through validateConfig, which would itself reject this) to prove evaluateGuard's
+    // own resolution — not merely the config-loader — treats Preview as destructive-incapable.
+    const cfg: TargetConfig = {
+      version: 1,
+      production: CONFIG.production,
+      isolated: [{ label: "preview with smuggled destructiveRoles", fingerprint: fp, endpoint: "direct", contexts: ["preview"], roles: ["preview_migrator"], gitRefs: ["feature"], destructiveRoles: ["preview_migrator"] }],
+    };
+    const env = { ...PREVIEW_ENV, DATABASE_URL_UNPOOLED: url(previewHost, "neondb", "preview_migrator") };
+    expect(evaluateGuard(env, cfg, "direct", "destructive")).toMatchObject({ code: 1, rule: "GD8" });
+  });
+
+  it("Development destructive-operation boundary, re-proven independently", () => {
+    const devHost = "ep-dev-destructive-check.eu-central-1.aws.neon.tech";
+    const fp = fingerprintOf(devHost, 5432, "neondb");
+    const cfg: TargetConfig = {
+      version: 1,
+      production: CONFIG.production,
+      isolated: [{ label: "development with smuggled destructiveRoles", fingerprint: fp, endpoint: "direct", contexts: ["development"], roles: ["dev_migrator"], gitRefs: ["feature"], destructiveRoles: ["dev_migrator"] }],
+    };
+    const env = { ...PREVIEW_ENV, VERCEL_ENV: "development", DATABASE_URL_UNPOOLED: url(devHost, "neondb", "dev_migrator") };
+    expect(evaluateGuard(env, cfg, "direct", "destructive")).toMatchObject({ code: 1, rule: "GD8" });
+  });
+
+  it("valid local/CI isolated destructive authorization is unaffected by any of the Production changes above", () => {
+    const localDestructiveHost = fingerprintOf("127.0.0.1", 5432, "nexus_test");
+    const cfg: TargetConfig = {
+      ...CONFIG,
+      isolated: [...CONFIG.isolated, { label: "local destructive", fingerprint: localDestructiveHost, endpoint: "direct", contexts: ["local", "ci"], destructiveRoles: ["nexus_test_runner"] }],
+    };
+    expect(evaluateGuard(LOCAL_ENV, cfg, "direct", "destructive")).toMatchObject({ code: 0, rule: "GD1" });
+  });
+
+  it("existing GD1 local/ci migrate and runtime behavior is unchanged by any Production-only diff", () => {
+    expect(g(LOCAL_ENV, "direct")).toMatchObject({ code: 0, rule: "GD1" });
   });
 });
