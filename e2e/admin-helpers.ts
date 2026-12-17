@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
-import { Client } from "pg";
 import { timeStep, totpAt } from "../src/lib/auth/totp";
+import { guardedSql } from "./db-guard";
 
 /** Shared helpers for the owner-only admin panel specs (sign-in with the mandatory second factor, direct SQL). */
 export const PORT = Number(process.env.E2E_PORT ?? 3100);
@@ -8,13 +8,8 @@ export const ADMIN = `http://localhost:${PORT}`;
 export const ADMIN_USER = "e2e-owner";
 export const ADMIN_PASS = "e2e-admin-password-2026";
 export const SETUP_CODE = "e2e-owner-setup-code-2026";
-export const DB = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/nexus_e2e";
 
-export async function sql(text: string, params: unknown[] = []) {
-  const c = new Client({ connectionString: DB });
-  await c.connect();
-  try { return (await c.query(text, params)).rows; } finally { await c.end(); }
-}
+export const sql = guardedSql;
 
 export async function resetPanel() {
   await sql("DELETE FROM admin_panel_sessions");

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { query } from "@/lib/db";
+import { DbIdentityError, verifyFreshContext } from "@/lib/db-identity";
 import { resumeStaleTasks } from "@/lib/orchestrator/engine";
 import { pruneRateLimits } from "@/lib/security/rate-limit";
 import { runDueSchedules } from "@/lib/schedules/store";
@@ -17,12 +18,50 @@ import { expireDueLots } from "@/lib/billing/wallets";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-function authorized(req: NextRequest): boolean {
+type CronAuthResult =
+  | { ok: true }
+  | { ok: false; status: 401; code: "unauthorized"; message: "Unauthorized" }
+  | { ok: false; status: 403; code: "forbidden_context"; message: "Cron is not authorized in this deployment context" }
+  | { ok: false; status: 403; code: "forbidden_target"; message: "Cron is not authorized against this database target" };
+
+function authenticated(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET;
   if (!secret) return false;
   const got = Buffer.from(req.headers.get("authorization") ?? "");
   const want = Buffer.from(`Bearer ${secret}`);
   return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/**
+ * Three independent checks, each able to fail on its own, none substituting for another:
+ *  1. Authentication — the timing-safe CRON_SECRET comparison (unchanged).
+ *  2. Authorization — this deployment must be the authorized Production context (VERCEL_ENV), not merely "has a
+ *     cron secret". A Preview/Development deployment with a correctly configured CRON_SECRET must still be denied.
+ *  3. Database identity — verifyFreshContext() (src/lib/db-identity.ts) performs its own dedicated connect +
+ *     live-verify + release and returns the RuntimeContext that THIS SPECIFIC call verified — never a value cached
+ *     at cold start, and never evidence left over from some other, unrelated request. A correctly configured
+ *     non-production database must fail here even if steps 1 and 2 both passed.
+ * Never exposes which specific check failed in detail to the caller (all three return the same shape of response
+ * below); the distinction is for operators via server logs only, and never includes a URL, secret, or row data.
+ */
+async function authorizeCron(req: NextRequest): Promise<CronAuthResult> {
+  if (!authenticated(req)) return { ok: false, status: 401, code: "unauthorized", message: "Unauthorized" };
+  if (process.env.VERCEL_ENV !== "production") {
+    console.error("[cron] forbidden: deployment context is not production");
+    return { ok: false, status: 403, code: "forbidden_context", message: "Cron is not authorized in this deployment context" };
+  }
+  let verifiedContext;
+  try {
+    verifiedContext = await verifyFreshContext(); // this request's own dedicated connect+verify, not cached/shared state
+  } catch (e) {
+    console.error("[cron] forbidden: database identity verification failed —", e instanceof DbIdentityError ? e.message : "unexpected error");
+    return { ok: false, status: 403, code: "forbidden_target", message: "Cron is not authorized against this database target" };
+  }
+  if (verifiedContext !== "production") {
+    console.error("[cron] forbidden: verified database context is not production");
+    return { ok: false, status: 403, code: "forbidden_target", message: "Cron is not authorized against this database target" };
+  }
+  return { ok: true };
 }
 
 const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
@@ -33,7 +72,8 @@ const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
  * fails; the response lists each job's outcome and is HTTP 500 when a critical job failed (see src/lib/cron.ts).
  */
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: { code: "unauthorized", message: "Unauthorized" } }, { status: 401 });
+  const auth = await authorizeCron(req);
+  if (!auth.ok) return NextResponse.json({ error: { code: auth.code, message: auth.message } }, { status: auth.status });
   const summary = await runCronJobs([
     { name: "resume_stale_tasks", critical: true, run: () => resumeStaleTasks(10) },
     { name: "schedules", critical: true, run: () => runDueSchedules(20) },

@@ -1,48 +1,33 @@
-import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import type { PoolClient, QueryResultRow } from "pg";
+import { acquireVerified, normalizeSslMode } from "./db-identity";
 
-declare global {
-  var __nexusPool: Pool | undefined;
-}
-
-/**
- * pg 8 treats sslmode=prefer/require/verify-ca as verify-full and logs a SECURITY WARNING on every cold start (Neon URLs
- * use sslmode=require). Spell out verify-full: identical behaviour today, no warning, and no silent downgrade when pg 9
- * gives those modes their weaker libpq meaning. Other modes (disable, verify-full, libpq-compat) are left as they are.
- */
-export function normalizeSslMode(url: string): string {
-  if (/[?&]uselibpqcompat=true/i.test(url)) return url;
-  return url.replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, "$1verify-full");
-}
-
-function createPool(): Pool {
-  const raw = process.env.DATABASE_URL;
-  if (!raw) throw new Error("DATABASE_URL is not configured");
-  const connectionString = normalizeSslMode(raw);
-  const pool = new Pool({
-    connectionString,
-    max: Number(process.env.DB_POOL_MAX ?? 5),
-    idleTimeoutMillis: 10_000,
-    connectionTimeoutMillis: 10_000,
-    statement_timeout: 30_000,
-  });
-  pool.on("error", (err) => console.error("[db] idle client error", err.message));
-  return pool;
-}
-
-export function getPool(): Pool {
-  if (!globalThis.__nexusPool) globalThis.__nexusPool = createPool();
-  return globalThis.__nexusPool;
-}
+export { normalizeSslMode };
 
 export type Queryable = Pick<PoolClient, "query">;
+
+/**
+ * Pool creation, binding, and the live-verification gate all live in src/lib/db-identity.ts now (Phase 3B.1
+ * C-01..C-04): no raw Pool is created, held, or exported from this file. acquireVerified() there is the only way
+ * to obtain a connected, live-verified client — query()/queryOne()/transaction() below are unchanged in behavior
+ * and contract, just now delegating the connect+verify step instead of doing it locally.
+ */
 
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params: unknown[] = [],
   client?: Queryable,
 ): Promise<T[]> {
-  const res = await (client ?? getPool()).query<T>(text, params as unknown[]);
-  return res.rows;
+  if (client) {
+    const res = await client.query<T>(text, params as unknown[]);
+    return res.rows;
+  }
+  const c = await acquireVerified();
+  try {
+    const res = await c.query<T>(text, params as unknown[]);
+    return res.rows;
+  } finally {
+    c.release();
+  }
 }
 
 export async function queryOne<T extends QueryResultRow = QueryResultRow>(
@@ -55,7 +40,7 @@ export async function queryOne<T extends QueryResultRow = QueryResultRow>(
 }
 
 export async function transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect();
+  const client = await acquireVerified();
   try {
     await client.query("BEGIN");
     const result = await fn(client);
