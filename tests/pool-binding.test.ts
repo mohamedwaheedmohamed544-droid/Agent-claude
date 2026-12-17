@@ -489,3 +489,134 @@ describe("F-03: an in-place edit to the authorization config file, at an unchang
     }
   });
 });
+
+describe("F-03A: authorization and signature generation use exactly one immutable configuration snapshot", () => {
+  it("authorizedPool() reads the config file via loadConfigSnapshot() exactly once per call, and never calls loadConfig() at all (no second, independent read for the same decision)", async () => {
+    const mg = (await import("../scripts/migration-guard")) as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const snapshotSpy = vi.spyOn(mg, "loadConfigSnapshot");
+    const loadSpy = vi.spyOn(mg, "loadConfig");
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      const c = await acquireVerified();
+      c.release();
+      expect(snapshotSpy).toHaveBeenCalledTimes(1); // exactly one read for this authorization decision
+      expect(loadSpy).not.toHaveBeenCalled(); // never the second, independent read the old two-read design used
+    } finally {
+      snapshotSpy.mockRestore();
+      loadSpy.mockRestore();
+    }
+  });
+
+  it("a missing config file fails closed (throws, creates no binding); once the same path becomes readable, authorization succeeds from that point on", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03a-"));
+    const file = path.join(dir, "targets.json"); // does not exist yet
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      await expect(acquireVerified()).rejects.toThrow(/missing or malformed authorization configuration/i);
+      expect(g.__nexusPoolBinding).toBeUndefined(); // fail-closed: nothing was ever constructed
+
+      writeFileSync(file, JSON.stringify({
+        version: 1,
+        production: { fingerprints: [] },
+        isolated: [{
+          label: "f03a-probe local nexus_test",
+          fingerprint: "fbb30830b270b264ef3ef4932b6677c7094220f64e2e658113ecb913f2b8befb",
+          endpoint: "direct",
+          contexts: ["local", "ci"],
+          runtimeRoles: ["nexus_test_runner"],
+        }],
+      }));
+
+      const c = await acquireVerified(); // same path, now readable — must succeed
+      c.release();
+      expect(g.__nexusPoolBinding).toBeDefined();
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+
+  it("a malformed (invalid JSON) config file at the configured path fails closed, creating no binding, rather than silently falling back to a partial or stale decision", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03a-"));
+    const file = path.join(dir, "targets.json");
+    writeFileSync(file, "{ not valid json at all");
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      await expect(acquireVerified()).rejects.toThrow(/missing or malformed authorization configuration/i);
+      expect(g.__nexusPoolBinding).toBeUndefined();
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+
+  it("a well-formed config file that validateConfig() itself rejects (e.g. a destructive role leaking into a shared Preview target) also fails closed, creating no binding", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03a-"));
+    const file = path.join(dir, "targets.json");
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      production: { fingerprints: [] },
+      isolated: [{
+        label: "f03a-invalid shared-preview-with-destructive-role",
+        fingerprint: "fbb30830b270b264ef3ef4932b6677c7094220f64e2e658113ecb913f2b8befb",
+        endpoint: "direct",
+        contexts: ["preview"],
+        roles: ["nexus_test_runner"],
+        gitRefs: ["main"],
+        runtimeRoles: ["nexus_test_runner"],
+        destructiveRoles: ["nexus_test_runner"], // the ONLY violation: validateConfig() must reject on this alone — a shared Preview target may never be destructive-authorized
+      }],
+    }));
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      await expect(acquireVerified()).rejects.toThrow(/missing or malformed authorization configuration/i);
+      expect(g.__nexusPoolBinding).toBeUndefined();
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+
+  it("the binding's signature always reflects the config content that was actually just authorized against, never an earlier probe of the same file taken before it changed", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nexus-f03a-"));
+    const file = path.join(dir, "targets.json");
+    const contentA = JSON.stringify({
+      version: 1,
+      production: { fingerprints: [] },
+      isolated: [{
+        label: "f03a-content-a",
+        fingerprint: "fbb30830b270b264ef3ef4932b6677c7094220f64e2e658113ecb913f2b8befb",
+        endpoint: "direct",
+        contexts: ["local", "ci"],
+        runtimeRoles: ["nexus_test_runner"],
+      }],
+    });
+    writeFileSync(file, contentA);
+    const saved = process.env.NEXUS_MIGRATION_TARGETS_FILE;
+    setEnv("NEXUS_MIGRATION_TARGETS_FILE", file);
+    try {
+      const { configSignature } = await import("../src/lib/db-identity");
+      // Simulates a caller probing the signature once, independent of any authorization decision — representative
+      // of what the OLD two-read design effectively treated as its "first" read.
+      const probeSignatureForContentA = configSignature({ ...process.env });
+
+      // The file changes (same path) before anything is actually authorized against it.
+      const contentB = contentA.replace("f03a-content-a", "f03a-content-b-changed-before-authorization");
+      writeFileSync(file, contentB);
+
+      const { acquireVerified } = await import("../src/lib/db-identity");
+      const c = await acquireVerified(); // the ONE snapshot read this call performs sees content B
+      c.release();
+
+      const bindingSignature = g.__nexusPoolBinding!.signature;
+      const confirmSignatureForContentB = configSignature({ ...process.env }); // content B is still on disk, unchanged since authorization
+      expect(bindingSignature).toBe(confirmSignatureForContentB); // consistent with what was actually just authorized
+      expect(bindingSignature).not.toBe(probeSignatureForContentA); // never a stale signature from the earlier, since-changed read
+    } finally {
+      if (saved === undefined) unsetEnv("NEXUS_MIGRATION_TARGETS_FILE"); else setEnv("NEXUS_MIGRATION_TARGETS_FILE", saved);
+    }
+  });
+});

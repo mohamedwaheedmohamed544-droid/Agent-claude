@@ -270,6 +270,39 @@ export function loadConfig(env: Env = process.env): TargetConfig | null {
   try { return validateConfig(JSON.parse(readFileSync(file, "utf8"))); } catch { return null; }
 }
 
+export interface ConfigSnapshot {
+  readonly raw: string;
+  readonly config: TargetConfig;
+}
+
+/**
+ * Phase 3B.1 F-03A: reads the authorization config file's bytes exactly ONCE and returns both the validated config
+ * and the raw bytes from that SAME read — so a caller that needs both an authorization decision and a
+ * content-sensitive signature (src/lib/db-identity.ts's authorizedPool()) never risks the file changing between
+ * two independent reads (a TOCTOU gap: loadConfig() previously re-read and re-parsed the file a second time for
+ * that caller, after configSignature() had already read it once for hashing). Fails closed — returns null — on a
+ * missing file, a read error, invalid JSON, or a JSON value that validateConfig() rejects; never throws itself, so
+ * the caller decides how to report the failure (loadConfig() keeps its own independent read for callers, such as
+ * the migration guard's own evaluateGuard() path, that need only the config and not the matching raw bytes).
+ */
+export function loadConfigSnapshot(env: Env = process.env): ConfigSnapshot | null {
+  const file = resolveConfigPath(env);
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  let config: TargetConfig | null;
+  try {
+    config = validateConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+  if (!config) return null;
+  return { raw, config };
+}
+
 /** Evaluates the guard for this process. Logs the rule and reason only (never the URL). */
 export function checkMigrationAuthorization(invocation: Invocation, env: Env = process.env, operation: Operation = "migrate"): GuardDecision {
   const d = evaluateGuard(env, loadConfig(env), invocation, operation);

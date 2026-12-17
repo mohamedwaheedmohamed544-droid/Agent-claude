@@ -37,7 +37,7 @@
 import { Pool, type PoolClient } from "pg";
 import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { loadConfig, migrationUrl, parseTarget, resolveConfigPath, type Context, type TargetConfig } from "../../scripts/migration-guard";
+import { loadConfig, loadConfigSnapshot, migrationUrl, parseTarget, resolveConfigPath, type Context, type TargetConfig } from "../../scripts/migration-guard";
 
 /**
  * Phase 3B.1 operator-authorized, temporary observability only (not a permanent feature). Closes a real gap: until
@@ -114,8 +114,23 @@ export interface PreConnectionAuthorization {
   isProduction: boolean;
 }
 
-/** Phase 1 — pure, no I/O. Throws DbIdentityError on any ambiguity, mismatch, or missing configuration. */
-export function preConnectionCheck(env: NodeJS.ProcessEnv = process.env): PreConnectionAuthorization {
+/**
+ * Phase 1 — pure, no I/O of its own when `configOverride` is supplied. Throws DbIdentityError on any ambiguity,
+ * mismatch, or missing configuration.
+ *
+ * `configOverride` (Phase 3B.1 F-03A): when provided (including `null`), this call uses that value as the
+ * authorization config directly instead of calling loadConfig(env) itself — i.e. it performs ZERO config-file I/O
+ * of its own. This lets a caller that has already read the config file once (authorizedPool() below, via
+ * loadConfigSnapshot()) pass that exact same in-memory config into the validation decision, so the bytes used to
+ * compute a signature and the bytes used to authorize a connection are always the same read, never two
+ * independent reads of a file that could change in between. When omitted (the default, used by every pre-existing
+ * caller — `authorization()`'s legacy ensureVerified() path, and any direct test call), behavior is unchanged from
+ * before this correction: the function reads the config itself via loadConfig(env).
+ */
+export function preConnectionCheck(
+  env: NodeJS.ProcessEnv = process.env,
+  configOverride?: TargetConfig | null,
+): PreConnectionAuthorization {
   const context = runtimeContext(env);
 
   // The application always runs against the pooled DATABASE_URL at runtime (unlike the migration runner, which
@@ -132,7 +147,7 @@ export function preConnectionCheck(env: NodeJS.ProcessEnv = process.env): PreCon
   let database: string;
   try { database = decodeURIComponent(new URL(raw).pathname.replace(/^\//, "")); } catch { throw new DbIdentityError("configuration parsing failure: DATABASE_URL is malformed"); }
 
-  const config: TargetConfig | null = loadConfig(env);
+  const config: TargetConfig | null = configOverride !== undefined ? configOverride : loadConfig(env);
   if (!config) throw new DbIdentityError("missing or malformed authorization configuration");
 
   const prodPooled = config.production.pooledFingerprints ?? [];
@@ -218,13 +233,13 @@ function signatureKey(): Buffer {
  * still the sole source of truth for whether a missing file is fatal; this function only needs "did the readable
  * bytes change", not "are they valid".
  */
-export function configSignature(env: NodeJS.ProcessEnv = process.env): string {
-  let configFileContent: string;
-  try {
-    configFileContent = readFileSync(resolveConfigPath(env), "utf8");
-  } catch {
-    configFileContent = "<unreadable>";
-  }
+/**
+ * The actual HMAC computation, factored out (Phase 3B.1 F-03A) so authorizedPool() below can feed in the raw
+ * config-file bytes from a snapshot it already read once for validation — rather than configSignature() (below)
+ * performing its OWN independent file read for that caller, which is exactly the two-reads-of-one-decision gap
+ * Codex flagged. Pure: no I/O, same output for the same inputs.
+ */
+function hashConfigPayload(env: NodeJS.ProcessEnv, configFileContent: string): string {
   const payload = JSON.stringify([
     env.VERCEL ?? "",
     env.VERCEL_ENV ?? "",
@@ -236,6 +251,23 @@ export function configSignature(env: NodeJS.ProcessEnv = process.env): string {
     configFileContent,
   ]);
   return createHmac("sha256", signatureKey()).update(payload).digest("hex");
+}
+
+/**
+ * Public, standalone entry point: reads the config file itself (one read) and hashes it. Used by tests that probe
+ * the digest in isolation, and by any future caller that has not already read the file. authorizedPool() below
+ * does NOT call this function — it computes the identical hash from a snapshot it already read once via
+ * loadConfigSnapshot(), so the bytes signed and the bytes authorized-against are guaranteed to be the same read
+ * (Phase 3B.1 F-03A). This function's own output is unchanged by that correction: same inputs, same digest.
+ */
+export function configSignature(env: NodeJS.ProcessEnv = process.env): string {
+  let configFileContent: string;
+  try {
+    configFileContent = readFileSync(resolveConfigPath(env), "utf8");
+  } catch {
+    configFileContent = "<unreadable>";
+  }
+  return hashConfigPayload(env, configFileContent);
 }
 
 /**
@@ -305,18 +337,37 @@ declare global {
  * verifyLiveConnection() is called directly, below, using the `auth` stored INSIDE the same binding the pool itself
  * came from, so "live verification uses the authorization belonging to the exact acquired pool" holds by
  * construction, not by coincidence (C-02 requirement 3's live-correctness half).
+ *
+ * Phase 3B.1 F-03A correction: previously this function called configSignature() (one independent read of the
+ * config file, for hashing) and then — on first construction or on a drift mismatch — preConnectionCheck() (a
+ * SECOND, independent read of the same file via loadConfig(), for the actual authorization decision). Between
+ * those two reads the file on disk could change, so the signature could reflect one revision of the file while
+ * the authorization decision that produced the pool/error used a different revision — the file is never read
+ * atomically as a whole by this process, so two reads a few instructions apart are not guaranteed to see the same
+ * bytes. Fixed by reading the config file EXACTLY ONCE per call, via loadConfigSnapshot(): the resulting
+ * `snapshot.raw` is what gets hashed, and `snapshot.config` (the validated config parsed from that SAME read) is
+ * what gets passed into preConnectionCheck()'s new `configOverride` parameter — so the signature and the
+ * authorization decision are always computed from one single, immutable snapshot, never two independent reads.
+ * A missing, unreadable, or malformed config file now fails closed immediately, before any signature is even
+ * computed (loadConfigSnapshot() returns null in every one of those cases) — this is a strictly earlier,
+ * identically-fail-closed outcome than before: previously an unreadable file still led here to the same
+ * "missing or malformed authorization configuration" throw, just one call frame deeper, inside preConnectionCheck().
  */
 function authorizedPool(): PoolBinding {
-  const signature = configSignature();
+  const env = process.env;
+  const snapshot = loadConfigSnapshot(env);
+  if (!snapshot) throw new DbIdentityError("missing or malformed authorization configuration");
+  const signature = hashConfigPayload(env, snapshot.raw);
   const existing = globalThis.__nexusPoolBinding;
   if (existing) {
     if (existing.signature === signature) return existing;
-    // Drift detected: compute a fresh check ONLY to produce a sanitized error. The existing binding (pool + auth)
-    // is left completely untouched — concurrent callers already holding/using the old pool are unaffected.
-    preConnectionCheck(); // re-validates the current environment; throws its own DbIdentityError if it is itself invalid
+    // Drift detected: compute a fresh check ONLY to produce a sanitized error, using the SAME snapshot already
+    // read above (not a third independent read). The existing binding (pool + auth) is left completely
+    // untouched — concurrent callers already holding/using the old pool are unaffected.
+    preConnectionCheck(env, snapshot.config); // re-validates the current environment; throws its own DbIdentityError if it is itself invalid
     throw new DbIdentityError("configuration drift detected: authorization-relevant environment changed after the pool was created");
   }
-  const auth = preConnectionCheck();
+  const auth = preConnectionCheck(env, snapshot.config);
   const pool = createPool(auth.url);
   const binding: PoolBinding = Object.freeze({
     signature,
