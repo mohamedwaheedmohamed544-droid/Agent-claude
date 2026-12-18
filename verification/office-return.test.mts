@@ -4,7 +4,8 @@ import { OfficeSim } from "../src/components/office/scene/simulation";
 import { generateOfficePlan } from "../src/components/office/scene/plan";
 import type { AgentProfile, AgentPresence } from "../src/lib/office/types";
 
-test("a delayed frame after a meeting still returns home before a lounge break", t => {
+for (const resumeWork of [false, true]) {
+test(`return home before lounge after meeting${resumeWork ? " and follow-up work" : ""}`, t => {
   let now = 1700000000000;
   t.mock.method(Date, "now", () => now);
   const sim = new OfficeSim();
@@ -22,6 +23,10 @@ test("a delayed frame after a meeting still returns home before a lounge break",
   presence("meeting","meeting_room");
   const agent = sim.list[0];
   assert.equal(agent.goal?.zone,"meeting_room");
+  if (resumeWork) {
+    presence("working","research");
+    sim.update(0.1);
+  }
   presence("idle","research");
   now += 65000;
   for(let i=0;i<40;i++) {
@@ -39,3 +44,4 @@ test("a delayed frame after a meeting still returns home before a lounge break",
   sim.update(0.1);
   assert.equal(String(agent.goal?.zone),"lounge");
 });
+}

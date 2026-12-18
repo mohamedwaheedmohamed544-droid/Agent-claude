@@ -290,7 +290,7 @@ export class OfficeSim {
       // A slow renderer can still be walking home when the server idle timer expires.
       // Repeated presence polls must not erase the local desk arrival time.
       if (status !== "idle") a.deskReturnMs = null;
-      else if (a.status === "meeting") a.deskReturnMs = Infinity;
+      else if (a.status !== "idle") a.deskReturnMs = Infinity;
       if (status === "idle") {
         // The backend resets `since` whenever status or zone changes; fall back to the first time we saw idle.
         const since = p ? Date.parse(p.since) : NaN;
