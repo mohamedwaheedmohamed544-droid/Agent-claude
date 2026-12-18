@@ -1,4 +1,5 @@
 "use client";
+import { returnPath } from "@/lib/auth/return-path";
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -37,7 +38,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
     }
     return (err as Error).message;
   };
-  const destination = () => { const next = params.get("next"); return next && next.startsWith("/") && !next.startsWith("//") ? next : "/"; };
+  const destination = () => returnPath(params.get("next"));
 
   const verifyMfa = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,7 +85,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           next = "/onboarding";
         }
       }
-      window.location.href = next && next.startsWith("/") && !next.startsWith("//") ? next : destination();
+      window.location.href = returnPath(next);
     } catch (err) {
       // Account problems (email taken, weak password) belong to the first step.
       if (mode === "signup" && err instanceof ApiError && (err.status === 409 || /password|email/i.test(err.message))) setStep(0);

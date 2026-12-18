@@ -1,3 +1,4 @@
+import { loginTarget } from "./lib/auth/return-path";
 import { NextResponse, type NextRequest } from "next/server";
 import { ADMIN_LOGIN, isAdminPage } from "./lib/admin-panel/paths";
 
@@ -61,12 +62,12 @@ export function proxy(req: NextRequest) {
   }
   if (!hasSession) {
     const url = new URL("/login", req.url);
-    if (pathname !== "/") url.searchParams.set("next", pathname);
+    if (pathname !== "/") url.searchParams.set("next", loginTarget(pathname, req.nextUrl.searchParams, process.env.NEXUS_MCP_ENABLED === "1"));
     return NextResponse.redirect(url);
   }
   return next();
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|_vercel|favicon.ico|icon.svg|robots.txt).*)"],
+  matcher: ["/((?!api|\\.well-known/oauth-|_next/static|_next/image|_vercel|favicon.ico|icon.svg|robots.txt).*)"],
 };

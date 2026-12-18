@@ -1,12 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, IBM_Plex_Sans_Arabic } from "next/font/google";
+
 import { cookies, headers } from "next/headers";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { dirOf, normalizeLocale } from "@/i18n";
+import "./fonts/fonts.css";
 import "./globals.css";
-
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
-const arabic = IBM_Plex_Sans_Arabic({ subsets: ["arabic"], weight: ["400", "500", "600", "700"], variable: "--font-arabic", display: "swap" });
 
 export const metadata: Metadata = {
   title: { default: "Nexus AI", template: "%s · Nexus AI" },
@@ -25,7 +23,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const locale = normalizeLocale((await cookies()).get("nexus_locale")?.value);
   const nonce = (await headers()).get("x-nonce") ?? undefined; // per-request CSP nonce from src/proxy.ts
   return (
-    <html lang={locale} dir={dirOf(locale)} data-theme="light" suppressHydrationWarning className={`${inter.variable} ${arabic.variable}`}>
+    <html lang={locale} dir={dirOf(locale)} data-theme="light" suppressHydrationWarning>
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>

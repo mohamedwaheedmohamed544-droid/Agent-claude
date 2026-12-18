@@ -112,6 +112,7 @@ export interface AgentRuntime {
   meetingId: string | null;
   waitingFor: string | null;
   idleSinceMs: number;
+  deskReturnMs: number | null;
   placed: boolean;
   meetingSeat: Seat | null;
   loungeSeat: Seat | null;
@@ -246,7 +247,7 @@ export class OfficeSim {
       floor: 0, x: 0, z: 0, yaw: 0, desiredYaw: 0, speed: 0, mode: "stand", fade: 1, transitFloor: null, leaving: false, removed: false,
       seat: null, sit: 0, trans: 0, transFrom: { x: 0, z: 0 },
       goal: null, arrived: false, path: null, pathIdx: 0, replanAt: 0, waitT: 0, progressT: 0, progressDist: Infinity, ghostUntil: 0,
-      status: "idle", presenceZone: null, meetingId: null, waitingFor: null, idleSinceMs: Date.now(), placed: false,
+      status: "idle", presenceZone: null, meetingId: null, waitingFor: null, idleSinceMs: Date.now(), deskReturnMs: null, placed: false,
       meetingSeat: null, loungeSeat: null, awaySpot: null,
       toolAnim: null, toolUntil: 0, stepUntil: 0, celebrateUntil: 0, errorUntil: 0, speakUntil: 0,
       listenTo: null, listenUntil: 0, visit: null, queue: [], bubble: null,
@@ -286,6 +287,10 @@ export class OfficeSim {
     for (const a of this.list) {
       const p = by.get(a.slug);
       const status: AgentStatus = p?.status ?? "idle";
+      // A slow renderer can still be walking home when the server idle timer expires.
+      // Repeated presence polls must not erase the local desk arrival time.
+      if (status !== "idle") a.deskReturnMs = null;
+      else if (a.status === "meeting") a.deskReturnMs = Infinity;
       if (status === "idle") {
         // The backend resets `since` whenever status or zone changes; fall back to the first time we saw idle.
         const since = p ? Date.parse(p.since) : NaN;
@@ -474,7 +479,7 @@ export class OfficeSim {
       }
       if (a.awaySpot) return { key: a.awaySpot.key, zone, floor: plan.zones.get(zone)!.floor, seat: null, spot: a.awaySpot.spot };
     }
-    if (a.status === "idle" && this.settings.ambientLounge && Date.now() - a.idleSinceMs > LOUNGE_AFTER_MS) {
+    if (a.status === "idle" && this.settings.ambientLounge && Date.now() - Math.max(a.idleSinceMs, a.deskReturnMs ?? 0) > LOUNGE_AFTER_MS) {
       const g = this.loungeGoal(a, null);
       if (g) return g;
     }
@@ -663,6 +668,10 @@ export class OfficeSim {
         a.goal = goal;
       }
       this.move(a, dt);
+      if (a.deskReturnMs === Infinity && a.arrived && !a.visit && !a.leaving &&
+          goal.zone === (a.desk?.zone ?? a.profile.deskZone)) {
+        a.deskReturnMs = Date.now();
+      }
     }
   }
 
