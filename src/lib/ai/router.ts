@@ -51,6 +51,44 @@ export function registry(settings: WorkspaceSettings): RegistryModel[] {
   return out;
 }
 
+export interface SplitPriceGap {
+  tier: ModelTier;
+  cheapest: { provider: ProviderId; model: string; priceIn1k: number };
+  priciest: { provider: ProviderId; model: string; priceIn1k: number };
+  ratio: number;
+}
+
+/**
+ * The largest per-tier price gap among the providers a "split" policy actually weights (weight > 0), so a config
+ * change can surface it before it becomes a cost surprise: a split sends a real share of calls to every weighted
+ * provider, and two providers' models for the "same" tier are not necessarily priced alike. Null when there is
+ * nothing to compare (fewer than two weighted providers with a known price) or every gap found is under
+ * `threshold` (default 2×).
+ */
+export function splitPriceSpread(
+  settings: WorkspaceSettings, approvedProviders: ProviderId[], trafficSplit: Partial<Record<ProviderId, number>>, threshold = 2,
+): SplitPriceGap | null {
+  const weighted = approvedProviders.filter((p) => (trafficSplit[p] ?? 0) > 0);
+  if (weighted.length < 2) return null;
+  const reg = registry(settings);
+  let worst: SplitPriceGap | null = null;
+  for (const tier of ["fast", "standard", "advanced"] as const) {
+    const entries = weighted.map((p) => reg.find((m) => m.provider === p && m.tier === tier)!).filter((m) => m.priceIn1k > 0);
+    if (entries.length < 2) continue;
+    const cheapest = entries.reduce((a, b) => (b.priceIn1k < a.priceIn1k ? b : a));
+    const priciest = entries.reduce((a, b) => (b.priceIn1k > a.priceIn1k ? b : a));
+    const ratio = priciest.priceIn1k / cheapest.priceIn1k;
+    if (ratio >= threshold && (!worst || ratio > worst.ratio)) {
+      worst = {
+        tier, ratio: Math.round(ratio * 10) / 10,
+        cheapest: { provider: cheapest.provider, model: cheapest.model, priceIn1k: cheapest.priceIn1k },
+        priciest: { provider: priciest.provider, model: priciest.model, priceIn1k: priciest.priceIn1k },
+      };
+    }
+  }
+  return worst;
+}
+
 export const providerConfigured = (p: ProviderId) => process.env.NEXUS_LLM_PROVIDER === "mock" || ADAPTERS[p].configured();
 
 // ───────────────────────── Health & quality signals ─────────────────────────
@@ -91,6 +129,23 @@ export interface RouteInput {
   agentModel?: string | null;
   needsTools?: boolean;
   needsStructured?: boolean;
+  /** Source of randomness for routing="split"; defaults to Math.random. Inject a fixed one in tests. */
+  rand?: () => number;
+  /**
+   * The provider that answered an earlier round of this same conversation (see runner.ts's Checkpoint.
+   * conversationProvider). When set and still allowed, this call is pinned to it for this call only — the weighted
+   * split roll (and the balanced/cost/quality ordering) never runs — without claiming the "agent policy" pin
+   * reason, since no agent-level pin is actually in force. routing="split" draws a fresh weighted pick on every
+   * call with no memory of which provider answered a prior round; under a non-pinned agent, two different rounds
+   * of one multi-round step can land on two different providers, and a checkpoint's message history (including a
+   * signed Anthropic thinking block from an earlier round) is sent as-is to whichever provider is picked next —
+   * a thinking block's signature is bound to Anthropic and to the exact model/tools it was produced under, so a
+   * different provider receiving it would corrupt or crash the call. Ignored (never throws) if the sticky
+   * provider is no longer allowed (disapproved, disabled, or blocked meanwhile): the call re-routes normally,
+   * accepting that risk rather than refusing to run at all — the same trade-off a mid-task classification change
+   * already makes for routing in general.
+   */
+  stickyProvider?: ProviderId | null;
 }
 export interface Candidate { provider: ProviderId; model: string; reason: string }
 export interface RouteDecision { candidates: Candidate[]; excluded: Array<{ provider: ProviderId; reason: string }>; explanation: string }
@@ -182,14 +237,38 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
   const score = (p: ProviderId) => sig.quality.get(`${p}:${modelFor(p)}`) ?? 0.75;
   const price = (p: ProviderId) => estimateCostUsd(modelFor(p), 1000, 1000) || Number.MAX_SAFE_INTEGER;
 
-  const ordered = [...allowed].sort((a, b) => {
+  const balancedOrder = (ps: ProviderId[]) => [...ps].sort((a, b) => {
     if (ai.preferredProvider === a && ai.preferredProvider !== b) return -1;
     if (ai.preferredProvider === b && ai.preferredProvider !== a) return 1;
     if (ai.routing === "cost") return price(a) - price(b) || score(b) - score(a);
     if (ai.routing === "quality") return score(b) - score(a) || PROVIDERS.indexOf(a) - PROVIDERS.indexOf(b);
-    // balanced: quality in bands of 10 points, then cost
+    // balanced (and split's own fallback order, and split's fallback-after-the-roll order): quality in bands of 10
+    // points, then cost.
     return Math.round(score(b) * 10) - Math.round(score(a) * 10) || price(a) - price(b);
   });
+
+  // split: roll a weighted draw among the allowed providers for which spot genuinely gets this call. A preferred
+  // provider always overrides the roll (it is a hard operator choice, stronger than a probabilistic one). If every
+  // allowed provider has weight 0 (routing set to "split" before any weight was configured), there is nothing to
+  // roll, so behave exactly like "balanced" — never throws, never silently drops a provider.
+  let splitPick: { provider: ProviderId; weightPct: number } | null = null;
+  let ordered: ProviderId[];
+  const sticky = r.stickyProvider && allowed.includes(r.stickyProvider) ? r.stickyProvider : null;
+  if (sticky) {
+    ordered = [sticky, ...balancedOrder(allowed.filter((p) => p !== sticky))];
+  } else if (ai.routing === "split" && !ai.preferredProvider && allowed.length > 1) {
+    const weights: Array<[ProviderId, number]> = allowed.map((p) => [p, Math.max(0, ai.trafficSplit[p] ?? 0)]);
+    const total = weights.reduce((s, [, w]) => s + w, 0);
+    const chosen = total > 0 ? weightedPick(weights, r.rand) : null;
+    if (chosen) {
+      splitPick = { provider: chosen, weightPct: Math.round(((ai.trafficSplit[chosen] ?? 0) / total) * 1000) / 10 };
+      ordered = [chosen, ...balancedOrder(allowed.filter((p) => p !== chosen))];
+    } else {
+      ordered = balancedOrder(allowed);
+    }
+  } else {
+    ordered = balancedOrder(allowed);
+  }
 
   const candidates: Candidate[] = [];
   // Every candidate, fallbacks included, must have the capabilities the request needs.
@@ -199,11 +278,23 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
     const wanted = agentModelFor(p) || reg.find((m) => m.provider === p && m.tier === r.tier)!.model;
     return wanted !== modelFor(p) ? `; ${capabilityGap(wanted, needs)}, using ${modelFor(p)}` : "";
   };
-  add(first, modelFor(first), `${ai.routing} routing; ${r.tier} tier; ${level} data allowed for ${ADAPTERS[first].label}${pinned ? "; agent policy" : ""}${substituted(first)}`);
+  const routingReason = sticky && first === sticky
+    ? "same provider as the rest of this conversation (sticky)"
+    : splitPick && first === splitPick.provider
+      ? `traffic split (${splitPick.weightPct}% weight this call)`
+      : `${ai.routing} routing`;
+  add(first, modelFor(first), `${routingReason}; ${r.tier} tier; ${level} data allowed for ${ADAPTERS[first].label}${pinned ? "; agent policy" : ""}${substituted(first)}`);
   // Same-provider fallbacks: the configured fallback model (Anthropic) and the provider's other tiers.
   if (first === "anthropic") add("anthropic", resolveModels(r.settings).fallback ?? "", "configured fallback model");
   for (const t of ["standard", "advanced", "fast"] as const) add(first, reg.find((m) => m.provider === first && m.tier === t)!.model, "same-provider fallback");
-  if (ai.fallback === "approved_providers" && !pinned) {
+  // Cross-provider fallback is never offered once a conversation is sticky (see RouteInput.stickyProvider), whatever
+  // the workspace's own fallback scope says: this call's candidate list is the actual, ordered sequence callModel()
+  // tries in turn on an availability error, each one sent req.messages verbatim — and messages bound to the sticky
+  // provider (e.g. a signed Anthropic thinking block) would corrupt or crash a different provider's adapter just as
+  // surely falling back to it mid-call as being sent to it on a later round would. Only the sticky provider's own
+  // fallback model and tiers (added above) remain as candidates; if all of those fail too, the call fails outright
+  // rather than silently crossing providers.
+  if (ai.fallback === "approved_providers" && !pinned && !sticky) {
     for (const p of ordered.slice(1)) add(p, modelFor(p), `fallback to approved provider ${ADAPTERS[p].label}${substituted(p)}`);
   }
 
@@ -219,3 +310,19 @@ export async function route(r: RouteInput): Promise<RouteDecision> {
 }
 
 export const classificationRank = rank;
+
+/**
+ * Picks one entry at random, weighted by its number (a "roulette wheel" draw): the chance of each entry is its
+ * weight ÷ the total of all of them. Entries with weight ≤ 0 can never be picked. null when every weight is ≤ 0.
+ * `rand` must return a value in [0, 1) (default Math.random); passing one makes the draw deterministic for tests.
+ */
+export function weightedPick<P extends string>(weights: Array<[P, number]>, rand: () => number = Math.random): P | null {
+  const total = weights.reduce((s, [, w]) => s + Math.max(0, w), 0);
+  if (!(total > 0)) return null;
+  let x = rand() * total;
+  for (const [p, w] of weights) {
+    x -= Math.max(0, w);
+    if (x < 0) return p;
+  }
+  return weights[weights.length - 1][0]; // floating-point rounding safety net
+}

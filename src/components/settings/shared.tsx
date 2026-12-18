@@ -28,9 +28,10 @@ type TierModels = { fast?: string; standard?: string; advanced?: string };
 export interface AiPolicy {
   approvedProviders: Array<"anthropic" | "openai" | "google">;
   classificationCeiling: { anthropic: Level; openai: Level; google: Level };
-  routing: "quality" | "balanced" | "cost";
+  routing: "quality" | "balanced" | "cost" | "split";
   fallback: "same_provider" | "approved_providers";
   preferredProvider: "anthropic" | "openai" | "google" | null;
+  trafficSplit: Partial<Record<"anthropic" | "openai" | "google", number>>;
   models: { anthropic?: TierModels; openai?: TierModels; google?: TierModels };
 }
 

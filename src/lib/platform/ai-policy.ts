@@ -5,8 +5,11 @@
  * disallows. Customers' saved settings are not rewritten, so re-enabling a provider restores their previous choices.
  * Read through a short in-process cache (15 s); a change made on another server instance applies within that time.
  */
+import { z } from "zod";
 import { query, queryOne, transaction } from "../db";
-import { badRequest, conflict } from "../errors";
+import { badRequest, conflict, notFound } from "../errors";
+import { parseSettings, WorkspaceSettingsSchema, type WorkspaceSettings } from "../settings";
+import { splitPriceSpread } from "../ai/router";
 import { platformAudit } from "./audit";
 
 export const AI_PROVIDERS = ["anthropic", "openai", "google"] as const;
@@ -87,5 +90,82 @@ export async function setToolEnabled(a: { name: string; enabled: boolean; actorU
         targetType: "tool", targetId: a.name, reason: a.reason, ip: a.ip }, c);
     }
     return true;
+  });
+}
+
+// ───────────────────────── Per-workspace AI policy (admin panel) ─────────────────────────
+// A workspace's own AI policy — which providers it approves, how it routes between them, and (routing="split") the
+// weights of a genuine multi-provider traffic split — is "managed by the platform administrator" (see
+// /api/settings's PATCH): the workspace route refuses to touch it, and until now nothing wrote it either, so in
+// practice every workspace was stuck on its schema default (Anthropic only). These are the admin-panel read/write
+// side of that policy, reusing WorkspaceSettingsSchema's own `ai` validation so it can never drift from what the
+// router actually enforces.
+
+const level = z.enum(["public", "internal", "confidential", "restricted"]);
+const provider = z.enum(AI_PROVIDERS);
+export const AiPolicyPatch = z.object({
+  approvedProviders: z.array(provider).min(1).max(3),
+  classificationCeiling: z.object({ anthropic: level, openai: level, google: level }).partial(),
+  routing: z.enum(["quality", "balanced", "cost", "split"]),
+  fallback: z.enum(["same_provider", "approved_providers"]),
+  preferredProvider: provider.nullable(),
+  trafficSplit: z.object({ anthropic: z.number().min(0).max(1000), openai: z.number().min(0).max(1000), google: z.number().min(0).max(1000) }).partial(),
+  /** Confirms a "split" policy whose weighted providers have a large per-tier price gap (see splitPriceSpread).
+   * Not stored: it only lets this one call through the check below. */
+  acknowledgeCostGap: z.boolean(),
+}).partial().strict();
+export type AiPolicyPatchInput = z.infer<typeof AiPolicyPatch>;
+
+async function loadWorkspaceSettings(workspaceId: string, c?: Parameters<typeof queryOne>[2], forUpdate = false) {
+  const row = await queryOne<{ settings: unknown }>(`SELECT settings FROM workspaces WHERE id=$1${forUpdate ? " FOR UPDATE" : ""}`, [workspaceId], c);
+  if (!row) throw notFound("Workspace not found");
+  return parseSettings(row.settings);
+}
+
+/** The workspace's current AI policy (never the platform-wide narrowing policy above — see getPlatformAiPolicy). */
+export async function getWorkspaceAiPolicy(workspaceId: string): Promise<WorkspaceSettings["ai"]> {
+  return (await loadWorkspaceSettings(workspaceId)).ai;
+}
+
+/**
+ * Merges `patch` onto a workspace's AI policy and saves it. Every field is optional and merges onto the current
+ * value (an omitted field, including inside classificationCeiling/models, is left exactly as it was) — the same
+ * "never reset what wasn't sent" contract /api/settings's PATCH uses for the rest of a workspace's settings.
+ */
+export async function updateWorkspaceAiPolicy(a: { workspaceId: string; patch: AiPolicyPatchInput; actorLabel: string; reason: string; ip?: string | null }): Promise<WorkspaceSettings["ai"]> {
+  if (a.reason.trim().length < 3) throw badRequest("A reason is required.");
+  const { acknowledgeCostGap, ...patch } = a.patch;
+  return transaction(async (c) => {
+    // Locks the row for the rest of this transaction: without it, two concurrent PATCHes (or a PATCH racing
+    // /api/settings's own general settings write, which replaces the same JSONB column) each read the same stale
+    // `current` snapshot and the one that commits last silently discards the other's change to *any* part of
+    // settings, not just `ai` — a classic unlocked read-modify-write on a column replaced wholesale below. Mirrors
+    // wallets.ts's lockAccount/debitInTx pattern for the same reason. /api/settings's own general PATCH takes the
+    // same row lock (via getWorkspaceSettings's forUpdate option) so the two writers actually serialize against
+    // each other, not just against themselves — locking only one side would leave the other free to still clobber
+    // it. The broader settings subsystem beyond these two writers (onboarding, emergency-stop's own route) keeps
+    // the same unlocked pattern pre-existing elsewhere and is left as-is: a larger, separate change out of scope here.
+    const current = await loadWorkspaceSettings(a.workspaceId, c, true);
+    const next = WorkspaceSettingsSchema.shape.ai.parse({
+      ...current.ai, ...patch,
+      classificationCeiling: { ...current.ai.classificationCeiling, ...(patch.classificationCeiling ?? {}) },
+      trafficSplit: patch.trafficSplit ?? current.ai.trafficSplit,
+    });
+    // A "split" policy sends a real share of calls to every weighted provider; two providers' models for the "same"
+    // tier are not necessarily priced alike, so an uninformed split can quietly cost far more than a single
+    // provider would have. Surfaced here, not in the router, so it is seen once at configuration time rather than
+    // discovered later as a bill. Mirrors pricing.ts's publishCard: refused by default, proceeds once acknowledged.
+    const gap = next.routing === "split" ? splitPriceSpread({ ...current, ai: next }, next.approvedProviders, next.trafficSplit) : null;
+    if (gap && !acknowledgeCostGap) {
+      throw badRequest(
+        `This split would send real traffic to ${gap.priciest.provider} at about ${gap.ratio}x the per-call cost of ` +
+        `${gap.cheapest.provider} for the ${gap.tier} tier (${gap.priciest.model} vs ${gap.cheapest.model}). ` +
+        `Resend with acknowledgeCostGap: true to proceed anyway.`,
+      );
+    }
+    await query("UPDATE workspaces SET settings=$2, updated_at=now() WHERE id=$1", [a.workspaceId, { ...current, ai: next }], c);
+    await platformAudit({ actorLabel: a.actorLabel, action: "platform.workspace.ai_policy.changed", targetType: "workspace", targetId: a.workspaceId,
+      customerRef: a.workspaceId, reason: a.reason, ip: a.ip ?? null, metadata: { from: current.ai, to: next, costGapAcknowledged: gap ? true : undefined, costGap: gap } }, c);
+    return next;
   });
 }

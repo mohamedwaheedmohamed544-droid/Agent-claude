@@ -36,6 +36,10 @@ const model = {
   // Tier (hence model) the mocked chat() actually received on each call, in order — used to document that, unlike
   // `tools`/`systemStableChars`, nothing freezes this across a checkpoint retry (see "Model/tier changes" below).
   tiersSeen: [] as Array<string | undefined>,
+  // stickyProvider the mocked chat() actually received on each call, in order — used to prove the round-limit
+  // fallback call ("agent_step_final") is pinned to the conversation's own provider exactly like every earlier
+  // round, not left unset (PR#41 final remediation: "apply stickyProvider to the final-answer request").
+  stickyProviderSeen: [] as Array<string | null | undefined>,
 };
 // Deterministic tier escalation for the "Model/tier changes across a checkpoint retry" case: the real chooseTier
 // reads workspace history from the DB, which this suite doesn't script — it is swapped out only for that one
@@ -114,6 +118,7 @@ vi.mock("@/lib/ai/llm", async (importOriginal) => {
       const n = model.calls++;
       model.toolsSeen.push((req.tools ?? []).map((t) => t.name));
       model.tiersSeen.push(req.tier);
+      model.stickyProviderSeen.push(req.stickyProvider);
       if (model.holdAt.has(n)) await hold(model.gates, n);
       const last = req.messages[req.messages.length - 1];
       const hasResults = Array.isArray(last?.content) && last.content.some((b) => (b as { type: string }).type === "tool_result");
@@ -158,7 +163,7 @@ beforeAll(async () => {
   }
 });
 beforeEach(() => {
-  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false, toolsSeen: [], keepCallingTools: false, finalMode: "text", tiersSeen: [] });
+  Object.assign(model, { calls: 0, holdAt: new Set(), gates: new Map(), tools: [], marker: "", finalOnly: false, toolsSeen: [], keepCallingTools: false, finalMode: "text", tiersSeen: [], stickyProviderSeen: [] });
   tierPolicy.escalateOnRetry = false;
   Object.assign(effects, { counter: 0, slowStarted: 0, slowGates: new Map(), holdSlow: false, approvalStarted: 0, approvalGates: new Map(), holdApproval: false });
   Object.assign(lookups, { calls: 0, holdAt: new Set(), gates: new Map() });
@@ -357,6 +362,20 @@ describe("MAX_ROUNDS final-answer call", () => {
     for (const seen of model.toolsSeen) expect(seen).toContain("test_counter"); // including the final call
     const [{ content }] = await finalMessages(t.taskId);
     expect(content).toContain("final answer"); // the fallback call answered in text, not with another tool call
+  });
+
+  it("the round-limit fallback call is pinned to the conversation's own provider too (PR#41 final remediation)", async () => {
+    const t = await makeTask();
+    model.tools = [{ name: "test_counter", input: {} }];
+    model.keepCallingTools = true; // never finalizes on its own: forces the step all the way to MAX_ROUNDS
+    expect(await runTask(t.taskId)).toBe("completed");
+    // One real model call per round, plus the final fallback call once the round budget is exhausted.
+    expect(model.stickyProviderSeen).toHaveLength(MAX_ROUNDS + 1);
+    expect(model.stickyProviderSeen[0]).toBeNull(); // round 1: no provider pinned yet
+    // Every later round, the fallback/final call included, is pinned to whatever round 1's response set
+    // (cp.conversationProvider — this mock always answers as "anthropic"): before this fix, the final call
+    // omitted stickyProvider entirely and would have re-rolled under routing="split".
+    for (const seen of model.stickyProviderSeen.slice(1)) expect(seen).toBe("anthropic");
   });
 
   it("tool calls with no text on the fallback call: fails cleanly, never runs the extra tool call", async () => {

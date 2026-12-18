@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { readJson, workspaceRoute } from "@/lib/api";
-import { query, queryOne } from "@/lib/db";
+import { query, queryOne, transaction } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { WorkspaceSettingsSchema, getWorkspaceSettings } from "@/lib/settings";
 import { resolveModels } from "@/lib/ai/models";
@@ -54,13 +54,22 @@ export const PATCH = workspaceRoute(async ({ req, workspaceId, user, ip }) => {
   const sent = new Set(Object.keys(body as object));
   const patch = Object.fromEntries(Object.entries(parsed).filter(([k]) => sent.has(k))) as typeof parsed;
   const { workspaceName, ...rest } = patch;
-  const current = await getWorkspaceSettings(workspaceId);
-  if (rest.emergencyStop === false && current.emergencyStop && (await deletionStatus(workspaceId))) {
-    throw new AppError(409, "deletion_scheduled", "This workspace is scheduled for deletion. Cancel the deletion to resume work.");
-  }
-  // `ai` can never be in `rest`: the guard above already rejected any request body that carries that key.
-  const next = WorkspaceSettingsSchema.parse({ ...current, ...rest, ai: current.ai, models: { ...current.models, ...(rest.models ?? {}) } });
-  await query("UPDATE workspaces SET settings=$2, name=COALESCE($3,name), updated_at=now() WHERE id=$1", [workspaceId, next, workspaceName ?? null]);
+  // Locks the same workspace row updateWorkspaceAiPolicy() locks (platform/ai-policy.ts), for the same reason: this
+  // read-modify-write replaces the whole settings column, `ai` carried through from `current` unchanged below —
+  // without the lock, a concurrent AI-policy change committed between this read and this write would be silently
+  // discarded (or would itself discard a concurrent change made here to emergencyStop, maxParallelSteps, etc.), a
+  // classic lost update. Locking only the AI-policy side is not enough: both writers of this column must take the
+  // same row lock for either one's lock to actually serialize against the other.
+  const next = await transaction(async (c) => {
+    const current = await getWorkspaceSettings(workspaceId, c, true);
+    if (rest.emergencyStop === false && current.emergencyStop && (await deletionStatus(workspaceId))) {
+      throw new AppError(409, "deletion_scheduled", "This workspace is scheduled for deletion. Cancel the deletion to resume work.");
+    }
+    // `ai` can never be in `rest`: the guard above already rejected any request body that carries that key.
+    const merged = WorkspaceSettingsSchema.parse({ ...current, ...rest, ai: current.ai, models: { ...current.models, ...(rest.models ?? {}) } });
+    await query("UPDATE workspaces SET settings=$2, name=COALESCE($3,name), updated_at=now() WHERE id=$1", [workspaceId, merged, workspaceName ?? null], c);
+    return merged;
+  });
   await audit({ workspaceId, userId: user.id, actorType: "user", action: "settings.updated", metadata: { changed: Object.keys(patch) }, ip });
   return { settings: next };
 }, { minRole: "admin" });
