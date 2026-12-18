@@ -158,6 +158,16 @@ export function WorkflowEditor({ id }: { id: string }) {
               </div>
               <fieldset disabled={!editable} className="mt-3 grid gap-3 md:grid-cols-2">
                 <Field label={t("wf.step.title")}><Input value={s.title} onChange={(e) => setStep(s.key, { title: e.target.value })} dir="auto" /></Field>
+                {editable && wf.status === "draft" && wf.templateKey === "tender_response" &&
+                  s.key === "qa" && s.kind === "agent" && !s.agent && s.depends_on.length > 0 && (
+                    <div className="rounded-lg border border-border p-3 md:col-span-2">
+                      <p className="mb-2 text-sm text-fg-2">{t("wf.qa.missing")}</p>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setStep(s.key, {
+                        kind: "review", agent: null, participants: [], max_attempts: 1,
+                        instruction: t("wf.qa.review"), expected_output: "",
+                      })}>{t("wf.qa.convert")}</Button>
+                    </div>
+                  )}
                 {s.kind === "agent" && (
                   <Field label={t("wf.step.agent")}>
                     <Select aria-label={`${t("wf.step.agent")} ${s.key}`} value={s.agent ?? ""} onChange={(e) => setStep(s.key, { agent: e.target.value || null })}>

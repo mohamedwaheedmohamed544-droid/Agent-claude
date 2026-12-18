@@ -1,3 +1,4 @@
+import { guardedSql } from "./db-guard";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { PASSWORD, waitForTask } from "./helpers";
@@ -141,4 +142,49 @@ test("webhook trigger: an external system starts a published workflow with a sec
   expect(done.task.title).toContain("Najd Logistics");
   await page.reload();
   await expect(page.getByTestId("wf-triggers")).toContainText("1 runs");
+});
+
+test("legacy tender QA can become a separate human review without changing a customized agent", async ({ page }) => {
+  await signup(page, "Legacy owner");
+  const me = await (await page.request.get("/api/auth/me")).json();
+  const workspace = me.currentWorkspace.workspaceId;
+  const create = async () => {
+    const response = await page.request.post("/api/workflows", { data: { templateKey: "tender_response" } });
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const fresh = await create();
+  expect(fresh.unresolved).toEqual([]);
+  expect(fresh.workflow.definition.steps.find((s: { key: string }) => s.key === "qa").agent).toBe("writing");
+  // Simulate a pre-upgrade workspace, retaining its original seed marker.
+  const snapshot = () => guardedSql(`SELECT a.current_version_id, v.config, w.agents_seeded_at
+    FROM agents a JOIN agent_versions v ON v.id=a.current_version_id JOIN workspaces w ON w.id=a.workspace_id
+    WHERE a.workspace_id=$1 AND a.slug='writing'`, [workspace]);
+  await guardedSql(`UPDATE agent_versions v SET config=jsonb_set(jsonb_set(v.config,'{skills}',
+    (SELECT jsonb_agg(item) FROM jsonb_array_elements(v.config->'skills') item WHERE item->>'key'<>'quality_review')),
+    '{nameEn}', '"Custom writer"'::jsonb)
+    FROM agents a WHERE a.workspace_id=$1 AND a.slug='writing' AND v.id=a.current_version_id`, [workspace]);
+  await guardedSql("DELETE FROM agent_skills x USING agents a WHERE a.id=x.agent_id AND a.workspace_id=$1 AND a.slug='writing' AND x.skill_key='quality_review'", [workspace]);
+  const before = await snapshot();
+  expect(before[0].agents_seeded_at).toBeTruthy();
+  expect(before[0].config.nameEn).toBe("Custom writer");
+  const legacy = await create();
+  expect(legacy.unresolved).toEqual(["qa"]);
+  await page.goto("/workflows/" + legacy.workflow.id);
+  const convert = page.getByRole("button", { name: "Use human quality review" });
+  await convert.click();
+  const read = async () => (await (await page.request.get("/api/workflows/" + legacy.workflow.id)).json()).workflow;
+  expect((await read()).version).toBe(1);
+  await page.getByRole("button", { name: "Save new version" }).click();
+  await expect(page.getByText("Saved as version 2.")).toBeVisible();
+  const saved = await read();
+  expect(saved.status).toBe("draft");
+  expect(saved.definition.steps.filter((s: {kind:string}) => s.kind==="review")).toMatchObject([
+    {key:"qa", agent:null, depends_on:["draft"]}, {key:"approve", depends_on:["qa"]},
+  ]);
+  expect(await snapshot()).toEqual(before);
+  expect((await create()).unresolved).toEqual(["qa"]);
+  await page.reload();
+  await expect(page.getByTestId("wf-validation")).toContainText("Ready to publish");
+  await expect(convert).toHaveCount(0);
 });

@@ -381,11 +381,17 @@ async function generateWorkforce(workspaceId: string, userId: string, bp: Workfo
     const lang = bp.company.language === "ar" ? "ar" : "en";
     const steps: Record<string, unknown>[] = wf.agents.map((agentKey, i) => {
       const slug = slugOf.get(agentKey)!;
-      const name = bp.agents.find((x) => x.key === agentKey)?.[lang === "ar" ? "nameAr" : "nameEn"] ?? "";
+      const owner = bp.agents.find((x) => x.key === agentKey);
+      const name = owner?.[lang === "ar" ? "nameAr" : "nameEn"] ?? "";
+      const responsibility = owner?.title[lang] ?? name;
+      const outcome = wf.description[lang].slice(0, 900);
       return {
         key: `step_${i + 1}`, kind: "agent", agent: slug,
         title: (i === 0 ? wf.name[lang] : (lang === "ar" ? `مراجعة ${name}` : `${name} reviews`)).slice(0, 160),
-        instruction: i === 0 ? wf.prompt[lang] : (lang === "ar" ? "راجع نتيجة الخطوة السابقة للدقة والجودة قبل تسليمها." : "Review the previous step's output for accuracy and quality before it is finalized."),
+        expected_output: outcome,
+        instruction: i === 0 ? wf.prompt[lang] : (lang === "ar"
+          ? `راجع المخرجات ضمن اختصاصك (${responsibility}) وتحقق من تحقيق الهدف التالي. ${outcome}`
+          : `Review the output as ${responsibility}. Flag discrepancies against this goal. ${outcome}`),
         depends_on: i === 0 ? [] : [`step_${i}`],
       };
     });

@@ -167,7 +167,14 @@ export function preConnectionCheck(
     // list that is separate from — and never satisfied by — `roles` (migration) or `destructiveRoles`
     // (admin scripts). A role that may migrate or may run scripts/reset-accounts.ts is not thereby
     // authorized for ordinary queries, and vice versa: each operation has its own explicit allowlist.
-    const entry = config.isolated.find((i) => i.fingerprint === target.fingerprint && i.contexts.includes(context) && (i.runtimeRoles ?? []).includes(target.user));
+    const hosted = context === "preview" || context === "development";
+    const ref = env.VERCEL_GIT_COMMIT_REF;
+    const entry = config.isolated.find((i) =>
+      i.fingerprint === target.fingerprint &&
+      i.contexts.includes(context) &&
+      (i.runtimeRoles ?? []).includes(target.user) &&
+      (!hosted || (!!ref?.trim() && i.gitRefs?.includes(ref) === true))
+    );
     if (!entry) throw new DbIdentityError(`unknown target: not an approved isolated target for runtime queries in context "${context}"`);
   }
 
@@ -211,7 +218,7 @@ function signatureKey(): Buffer {
  * Every environment input that can change which authorization decision preConnectionCheck() produces. Established
  * by direct source read of scripts/migration-guard.ts (not assumed): loadConfig() reads NODE_ENV and
  * NEXUS_MIGRATION_TARGETS_FILE to decide WHICH config file is loaded from disk (a test-only override path, gated on
- * NODE_ENV==="test" && !VERCEL), independently of DATABASE_URL/DATABASE_URL_UNPOOLED/VERCEL/VERCEL_ENV/
+ * NODE_ENV==="test" && !VERCEL), independently of DATABASE_URL/DATABASE_URL_UNPOOLED/VERCEL/VERCEL_ENV/VERCEL_GIT_COMMIT_REF/
  * MIGRATION_CONTEXT — so a signature that omitted them could silently keep serving a pool authorized against a
  * stale config file after NEXUS_MIGRATION_TARGETS_FILE changed with every other variable held constant.
  * NEXUS_DB_IDENTITY_LOG_EVIDENCE and NEXUS_DB_IDENTITY_VERIFY_TIMEOUT_MS do not affect which target is authorized
@@ -247,6 +254,7 @@ function hashConfigPayload(env: NodeJS.ProcessEnv, configFileContent: string): s
   const payload = JSON.stringify([
     env.VERCEL ?? "",
     env.VERCEL_ENV ?? "",
+    env.VERCEL_GIT_COMMIT_REF ?? "",
     env.MIGRATION_CONTEXT ?? "",
     env.DATABASE_URL ?? "",
     env.DATABASE_URL_UNPOOLED ?? "",

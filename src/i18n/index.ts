@@ -49,7 +49,8 @@ export function createT(locale: Locale): TFunction {
       if (s === undefined && locale !== "en" && dict[key] === undefined) s = DICTS.en[`${key}.${PLURALS.en.select(vars.n)}`];
     }
     s ??= dict[key] ?? DICTS.en[key] ?? key;
-    if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+    if (vars) s = s.replace(/\{([^{}]+)\}/g, (placeholder, key: string) =>
+      Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : placeholder);
     return s;
   };
 }

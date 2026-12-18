@@ -140,8 +140,13 @@ describe("parsing and fingerprints", () => {
 describe("the committed configuration (config/migration-targets.json)", () => {
   const cfg = loadConfig({});
   it("is valid", () => expect(cfg).not.toBeNull());
-  it("has no Production identity yet: Production fails closed until DP13 evidence is recorded", () => {
-    expect(cfg!.production.fingerprints).toEqual([]);
+  it("registers separate Production identities and roles and denies an unregistered target", () => {
+    const prod = cfg!.production;
+    expect(prod.fingerprints.length).toBeGreaterThan(0);
+    expect(prod.pooledFingerprints?.length).toBeGreaterThan(0);
+    expect(prod.migrationRoles?.length).toBeGreaterThan(0);
+    expect(prod.runtimeRoles?.length).toBeGreaterThan(0);
+    for (const role of prod.runtimeRoles!) expect(prod.migrationRoles).not.toContain(role);
     expect(g({ ...PROD_ENV, DATABASE_URL_UNPOOLED: url(PROD_HOST) }, "build", cfg)).toMatchObject({ code: 1, rule: "GD6" });
   });
   it("approves only loopback disposable databases, for local and CI, with the test runner role", () => {
@@ -215,7 +220,11 @@ describe("migration runner endpoint: direct only (owner item 3)", () => {
   });
   it("the committed configuration declares every isolated target as a direct endpoint", () => {
     for (const t of loadConfig({})!.isolated) expect(t.endpoint).toBe("direct");
-    expect(loadConfig({})!.production.pooledFingerprints).toEqual([]);
+  });
+  it("denies Production builds with unregistered direct and pooled identities", () => {
+    const unregistered = { ...CONFIG, production: { ...CONFIG.production, fingerprints: [], pooledFingerprints: [] } };
+    expect(g({ ...PROD_ENV, DATABASE_URL_UNPOOLED: url(PROD_HOST) }, "build", unregistered))
+      .toMatchObject({ code: 1, rule: "GD6" });
   });
 });
 

@@ -2,21 +2,25 @@
 
 import { BarChart3, FileSearch, Search, Users } from "lucide-react";
 import { useApp } from "@/components/providers";
-import { AgentAvatar, cx } from "@/components/ui";
+import { cx } from "@/components/ui";
 
-/** Prompts that showcase multi-agent work. Text lives in i18n so it is natural in both languages. */
-export const SUGGESTED_PROMPTS = [
-  { id: "research", icon: Search, agents: ["research", "writing"] },
-  { id: "rfp", icon: FileSearch, agents: ["documents", "business_development", "writing"] },
-  { id: "leads", icon: Users, agents: ["research", "business_development"] },
-  { id: "kpi", icon: BarChart3, agents: ["analytics", "writing"] },
-] as const;
+import { useRecommendations } from "@/lib/client/use-recommendations";
+
+const icons: Record<string, typeof Search> = {
+  leads: Users, meeting: Users, hiring: Users, support: Users,
+  research: Search, compare: Search, kpi: BarChart3, finance: BarChart3,
+};
+
+export function useSuggestedPrompts() {
+  return useRecommendations().prompts.map(id => ({ id, icon: icons[id] ?? FileSearch }));
+}
 
 export function SuggestedPrompts({ onPick, className }: { onPick: (text: string) => void; className?: string }) {
   const { t } = useApp();
+  const prompts = useSuggestedPrompts();
   return (
     <ul className={cx("grid gap-2.5 sm:grid-cols-2", className)}>
-      {SUGGESTED_PROMPTS.map((p) => {
+      {prompts.map((p) => {
         const Icon = p.icon;
         const text = t(`chat.prompt.${p.id}.text`);
         return (
@@ -28,9 +32,6 @@ export function SuggestedPrompts({ onPick, className }: { onPick: (text: string)
                 <span className="text-[13.5px] font-semibold text-fg">{t(`chat.prompt.${p.id}.title`)}</span>
               </span>
               <span className="line-clamp-2 text-[12.5px] leading-relaxed text-fg-3">{text}</span>
-              <span className="mt-auto flex items-center gap-1" aria-label={p.agents.map((a) => t(`agent.${a}`)).join(", ")}>
-                {p.agents.map((a) => <AgentAvatar key={a} slug={a} size="sm" className="size-5!" />)}
-              </span>
             </button>
           </li>
         );

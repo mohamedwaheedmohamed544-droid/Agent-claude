@@ -125,7 +125,7 @@ const SEED_SKILLS: Record<string, string[]> = {
   research: ["web_research", "source_verification", "knowledge_retrieval", "competitor_analysis"],
   business_development: ["lead_research", "crm_preparation", "email_drafting", "web_research"],
   documents: ["document_analysis", "tender_analysis", "compliance_matrix", "proposal_writing"],
-  writing: ["business_writing", "arabic_writing", "email_drafting", "proposal_writing"],
+  writing: ["business_writing", "arabic_writing", "email_drafting", "proposal_writing", "quality_review"],
   analytics: ["data_analysis", "kpi_reporting", "forecasting", "financial_analysis"],
   operations: ["task_coordination", "scheduling", "executive_support"],
   marketing: ["market_research", "positioning_strategy", "competitor_analysis", "web_research"],

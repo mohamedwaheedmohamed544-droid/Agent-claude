@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { LayoutTemplate, Plus, Workflow } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useApi, timeAgo } from "@/lib/client/hooks";
+import { useRecommendations } from "@/lib/client/use-recommendations";
+import { rankTemplates } from "@/lib/recommendations";
 import { useApp } from "@/components/providers";
 import { Alert, Badge, Button, Card, EmptyState, ErrorState, LoadingBlock, PageHeader } from "@/components/ui";
 import type { WorkflowRecord } from "@/lib/workflows/schema";
@@ -16,6 +18,7 @@ const STATUS_TONE = { draft: "neutral", published: "success", archived: "neutral
 
 export function WorkflowsList() {
   const { t, locale, can } = useApp();
+  const { templates: preferred } = useRecommendations();
   const router = useRouter();
   const { data, error, loading, reload } = useApi<{ workflows: WorkflowRecord[]; templates: Template[] }>("/api/workflows");
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,9 +70,10 @@ export function WorkflowsList() {
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold text-fg"><LayoutTemplate className="size-4" />{t("wf.templates")}</h2>
               <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                {data!.templates.map((tp) => (
+                {rankTemplates(data!.templates, preferred).map((tp) => (
                   <li key={tp.key}>
                     <Card className="flex h-full flex-col p-4">
+                      {preferred.includes(tp.key) && <span className="mb-1 text-xs font-medium text-accent-text">{locale === "ar" ? "مقترح لمساحتك" : "Suggested for your workspace"}</span>}
                       <p className="text-[14px] font-semibold text-fg">{tp.name[locale]}</p>
                       <p className="mt-1 flex-1 text-[12.5px] text-fg-3">{tp.description[locale]}</p>
                       <div className="mt-3 flex items-center justify-between">
