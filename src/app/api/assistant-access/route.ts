@@ -28,6 +28,7 @@ export const POST = workspaceRoute(async ({ req, user, workspaceId, role }) => {
   const { client, state, scope, challenge } = request;
   const redirect = new URL(client.redirect);
   redirect.searchParams.set("state", state);
+  redirect.searchParams.set("iss", cfg.origin);
   if (body.action === "allow") {
     // Suspended users may still deny or revoke access. Only active accounts may issue codes.
     await assertAccountActive(workspaceId);

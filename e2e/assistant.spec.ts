@@ -17,6 +17,9 @@ for (const [provider,clientId,redirect] of [
   const origin = "https://nexus.invalid";
 
   const resource = origin + "/api/mcp";
+  const metadata = await request.get("/.well-known/oauth-authorization-server");
+  expect(metadata.status()).toBe(200);
+  expect(await metadata.json()).toMatchObject({issuer:origin, authorization_response_iss_parameter_supported:true});
   const verifier = opaque();
   const auth = new URLSearchParams({client_id:clientId, state:"return+state", resource,
     response_type:"code", redirect_uri:redirect, scope:"tasks:read",code_challenge_method:"S256",code_challenge:digest(verifier)});
@@ -35,6 +38,7 @@ for (const [provider,clientId,redirect] of [
   await page.waitForURL(redirect+"**",{timeout:10000});
   const denial=new URL(page.url()).searchParams;
   expect(denial.get("state")).toBe("return+state");
+  expect(denial.get("iss")).toBe(origin);
   expect(denial.get("error")).toBe("access_denied");
   expect(denial.has("code")).toBe(false);
   expect(await guardedSql("SELECT count(*)::int n FROM assistant_grants")).toEqual([{n:0}]);
@@ -45,6 +49,7 @@ for (const [provider,clientId,redirect] of [
   await page.waitForURL(redirect+"**",{timeout:10000});
   const params=new URL(page.url()).searchParams;
   expect(params.get("state")).toBe("return+state");
+  expect(params.get("iss")).toBe(origin);
   const exchange=()=>request.post("/api/mcp-token",{form:{client_id:clientId,grant_type:"authorization_code",
     code:params.get("code")!,code_verifier:verifier,redirect_uri:redirect,resource}});
   const first=await exchange();

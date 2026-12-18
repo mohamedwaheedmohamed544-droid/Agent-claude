@@ -215,6 +215,23 @@
       "destructiveRoles": [
         "nexus_test_runner"
       ]
+    },
+    {
+      "label": "PR 46 isolated Preview",
+      "fingerprint": "d8f88f340fed8c1212bf4d2a7f2f8eda7fc2cfa57fb8c3bd87ebc8ca3a3e80f5",
+      "endpoint": "direct",
+      "contexts": [
+        "preview"
+      ],
+      "roles": [
+        "nexus_preview_owner"
+      ],
+      "runtimeRoles": [
+        "nexus_r2_preview_runtime"
+      ],
+      "gitRefs": [
+        "codex/release-2-assistant-preview"
+      ]
     }
   ]
 }
