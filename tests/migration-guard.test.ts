@@ -151,6 +151,8 @@ describe("the committed configuration (config/migration-targets.json)", () => {
   });
   it("approves only loopback disposable databases, for local and CI, with the test runner role", () => {
     for (const t of cfg!.isolated) {
+      // Preview is exhaustively pinned in the separate P2 assertion below.
+      if (t.contexts.includes("preview")) continue;
       expect(t.contexts.every((c) => c === "local" || c === "ci")).toBe(true);
       // The migration/owner role is always authorized. Phase 3B.1's restricted-runtime-role
       // fixture (nexus_role_test) additionally authorizes nexus_app_runtime on the SAME target —
@@ -358,8 +360,16 @@ describe("P2: statically authorized Preview target, migrations disabled (owner-a
   ])("a Preview target %s is rejected by the configuration (P2 requires both)", (_n, over) => {
     expect(validateConfig({ ...cfg, isolated: [{ ...cfg.isolated[0], ...over }] })).toBeNull();
   });
-  it("the committed configuration authorizes no Preview target until the operator evidence is reviewed", () => {
-    expect(loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"))).toEqual([]);
+  it("pins the sole reviewed Preview exception, including its branch and separate roles", () => {
+    expect(loadConfig({})!.isolated.filter((t) => t.contexts.includes("preview"))).toEqual([{
+      label: "PR 46 isolated Preview",
+      fingerprint: "d8f88f340fed8c1212bf4d2a7f2f8eda7fc2cfa57fb8c3bd87ebc8ca3a3e80f5",
+      endpoint: "direct",
+      contexts: ["preview"],
+      roles: ["nexus_preview_owner"],
+      runtimeRoles: ["nexus_r2_preview_runtime"],
+      gitRefs: ["codex/release-2-assistant-preview"],
+    }]);
   });
 });
 
