@@ -7,8 +7,9 @@
  * supplied production host. It must never print a URL or password.
  */
 import { spawn, execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -31,13 +32,15 @@ const LOCAL_ENDPOINT_ID = endpointIdOf(new URL(LOCAL).hostname); // "localhost" 
 async function run(envText: string, args: string[]) {
   const dir = mkdtempSync(path.join(tmpdir(), "evidence-"));
   const file = path.join(dir, "preview.env");
-  writeFileSync(file, envText);
   try {
+    writeFileSync(file, envText, { mode: 0o600 });
     const r = await exec(TSX, [SCRIPT, "--env-file", file, ...args], { timeout: 60_000 });
     return { code: 0, out: r.stdout + r.stderr, stdout: r.stdout };
   } catch (e) {
     const x = e as { code: number; stdout: string; stderr: string };
     return { code: x.code, out: x.stdout + x.stderr, stdout: x.stdout };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -215,23 +218,28 @@ describe("preview-target-evidence", () => {
     // A bare TCP listener that accepts the socket but never sends the Postgres startup response keeps the
     // client's pg.connect() genuinely pending — this container's network returns ECONNREFUSED for an
     // unreachable IP almost instantly, too fast to reliably interrupt mid-flight, so a real hang is needed.
+    const dir = mkdtempSync(path.join(tmpdir(), "evidence-sig-"));
     const stuck = createServer((socket) => { socket.on("error", () => {}); /* never responds */ });
-    await new Promise<void>((resolve) => stuck.listen(0, "127.0.0.1", resolve));
-    const port = (stuck.address() as { port: number }).port;
     try {
+      stuck.listen(0, "127.0.0.1");
+      await once(stuck, "listening");
+      const port = (stuck.address() as { port: number }).port;
       const stuckUrl = new URL(LOCAL);
       stuckUrl.port = String(port);
-      const dir = mkdtempSync(path.join(tmpdir(), "evidence-sig-"));
       const file = path.join(dir, "preview.env");
-      writeFileSync(file, `DATABASE_URL="${stuckUrl}"\nDATABASE_URL_UNPOOLED="${stuckUrl}"\n`);
+      writeFileSync(file, `DATABASE_URL="${stuckUrl}"\nDATABASE_URL_UNPOOLED="${stuckUrl}"\n`, { mode: 0o600 });
+      const connected = once(stuck, "connection", { signal: AbortSignal.timeout(4_000) });
       const child = spawn(TSX, [SCRIPT, "--env-file", file, "--mode", "production", "--expected-endpoint-id", LOCAL_ENDPOINT_ID, "--timeout-ms", "55000"]);
       let stderr = "";
       child.stderr.on("data", (d) => { stderr += String(d); });
       const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
         child.on("exit", (code, signal) => resolve({ code, signal })));
-      // Give the process a brief moment to reach the (now-hung) connect() call before interrupting.
-      await new Promise((r) => setTimeout(r, 300));
-      child.kill("SIGTERM");
+      // Interrupt only after the local listener sees the pending connection.
+      try {
+        await connected;
+      } finally {
+        child.kill("SIGTERM");
+      }
       const { code } = await Promise.race([
         exited,
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("did not exit after SIGTERM — cleanup handler may be hanging")), 10_000)),
@@ -241,6 +249,7 @@ describe("preview-target-evidence", () => {
       expect(stderr).not.toMatch(/postgres(ql)?:\/\//);
     } finally {
       stuck.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
 });

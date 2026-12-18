@@ -1,5 +1,6 @@
 "use client";
 
+import { AssistantAccess } from "@/components/integrations/assistant-access";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CircleCheck, Plug, ShieldCheck, TriangleAlert, X } from "lucide-react";
@@ -136,6 +137,7 @@ export default function IntegrationsPage() {
         )}
       />
 
+      <AssistantAccess />
       {notice && (
         <div role="status" className={cx("mb-5 flex items-start gap-3 rounded-xl border px-4 py-3 text-sm",
           notice.tone === "success" ? "border-transparent bg-success-soft text-success" : "border-transparent bg-danger-soft text-danger")}>

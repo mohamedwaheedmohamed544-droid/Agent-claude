@@ -41,6 +41,8 @@ export const EXPORTED: Record<string, { omit?: string[]; base64?: string[] }> = 
 
 /** Workspace-scoped tables deliberately not exported, and why. */
 export const NOT_EXPORTED: Record<string, string> = {
+  assistant_grants: "private OAuth authorization records and token hashes",
+  assistant_drafts: "request deduplication keys only (draft content is exported with tasks)",
   api_request_logs: "operational request logs (kept 30 days)",
   billing_requests: "billing records of the account (shared by an organization's workspaces), kept as financial history and shown on the Billing page",
   oauth_states: "short-lived OAuth handshake secrets",
