@@ -3,7 +3,7 @@ import { writeFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { Client } from "pg";
-import { DbIdentityError, ensureVerified, preConnectionCheck, runtimeContext } from "../src/lib/db-identity";
+import { DbIdentityError, configSignature, ensureVerified, preConnectionCheck, runtimeContext } from "../src/lib/db-identity";
 import { fingerprintOf, type TargetConfig } from "../scripts/migration-guard";
 
 const TEST_URL = process.env.DATABASE_URL ?? "postgresql://nexus_test_runner@127.0.0.1:5432/nexus_test";
@@ -337,3 +337,33 @@ async function withEnvAsync<T>(overrides: Record<string, string | undefined>, fn
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 }
+
+
+describe("hosted runtime branch authorization", () => {
+  for (const context of ["preview", "development"] as const) {
+    const env = {
+      NODE_ENV: "test" as const, VERCEL: "1", VERCEL_ENV: context, VERCEL_GIT_COMMIT_REF: "review/approved",
+      DATABASE_URL: "postgresql://app@isolated.invalid/example",
+    };
+    const cfg: TargetConfig = {
+      version: 1, production: { fingerprints: [] },
+      isolated: [{
+        label: "synthetic", fingerprint: fingerprintOf("isolated.invalid", 5432, "example"),
+        endpoint: "direct", contexts: [context], roles: ["migrator"], runtimeRoles: ["app"],
+        gitRefs: ["review/approved"],
+      }],
+    };
+    it(context + " accepts only the exact authorized Git ref", () => {
+      expect(preConnectionCheck(env, cfg).context).toBe(context);
+      for (const ref of [undefined, "", " ", "review/other", "review/approved-extra", "Review/approved"]) {
+        const other = { ...env, VERCEL_GIT_COMMIT_REF: ref };
+        expect(() => preConnectionCheck(other, cfg)).toThrow(DbIdentityError);
+        expect(configSignature(other)).not.toBe(configSignature(env));
+      }
+    });
+    it(context + " refuses a target without a Git ref allowlist", () => {
+      const isolated = [{ ...cfg.isolated[0], gitRefs: [] }];
+      expect(() => preConnectionCheck(env, { ...cfg, isolated })).toThrow(DbIdentityError);
+    });
+  }
+});

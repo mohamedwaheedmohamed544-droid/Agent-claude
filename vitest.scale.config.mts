@@ -9,7 +9,7 @@ export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   test: {
     include: ["tests/scale/**/*.test.ts"],
-    globalSetup: ["tests/global-setup.ts"],
+    globalSetup: ["tests/scale/global-setup.ts"],
     setupFiles: ["tests/setup-env.ts"],
     testTimeout: 300_000,
     hookTimeout: 300_000,

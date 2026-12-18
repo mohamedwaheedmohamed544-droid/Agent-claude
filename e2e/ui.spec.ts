@@ -1,3 +1,4 @@
+import { chat as messages } from "../src/i18n/messages/chat";
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { PASSWORD, waitForTask } from "./helpers";
@@ -102,4 +103,26 @@ test.describe("UI end-to-end (desktop)", () => {
       }
     }
   });
+});
+
+test("workspace recommendations fill an editable draft and preserve the template library", async ({ page }) => {
+  expect((await page.request.get("/api/recommendations")).status()).toBe(401);
+  const signup = await page.request.post("/api/auth/signup", {
+    data: { name: "Workspace owner", email: `prompts-${randomUUID()}@example.com`, password: PASSWORD },
+  });
+  expect(signup.status()).toBe(200);
+  const response = page.waitForResponse(r => r.url().endsWith("/api/recommendations"));
+  await page.goto("/");
+  const r = await response;
+  expect(r.status()).toBe(200);
+  expect(r.headers()["cache-control"]).toContain("no-store");
+  const { prompts } = await r.json();
+  expect(new Set(prompts).size).toBe(4);
+  const en: Record<string, string> = messages.en;
+  for (const id of prompts) {
+    await page.getByRole("button", { name: en[`chat.prompt.${id}.title`], exact: true }).click();
+    await expect(page.locator("textarea:visible")).toHaveValue(en[`chat.prompt.${id}.text`]);
+  }
+  await page.goto("/workflows");
+  await expect(page.getByRole("button", { name: "Use template" })).toHaveCount(11);
 });

@@ -67,7 +67,8 @@ describe("Cache identity and validation (end to end through chat)", () => {
 
   it("never caches calls with an unrecognised classification label", async () => {
     const u = await makeUser();
-    await chat(req(u.workspaceId, { classification: "top-secret" }));
+    await expect(chat(req(u.workspaceId, { classification: "top-secret" }))).rejects.toMatchObject({ code: "no_approved_provider" });
+    expect(await calls(u.workspaceId)).toEqual([]);
     expect(await queryOne("SELECT 1 FROM llm_cache WHERE workspace_id=$1", [u.workspaceId])).toBeNull();
   });
 });

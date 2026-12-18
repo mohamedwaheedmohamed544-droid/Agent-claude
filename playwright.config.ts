@@ -37,7 +37,7 @@ export default defineConfig({
     { name: "office", testMatch: /office\.spec\.ts/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
   ],
   webServer: {
-    command: `npx tsx e2e/prepare-db.ts && npx next start -p ${PORT}`,
+    command: `npx tsx e2e/prepare-db.ts && npx next start -H 127.0.0.1 -p ${PORT}`,
     url: `http://localhost:${PORT}/api/health`,
     reuseExistingServer: false,
     timeout: 120_000,

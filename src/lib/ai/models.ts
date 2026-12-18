@@ -65,7 +65,11 @@ function pricingTable(): Array<[string, number, number]> {
   if (raw) {
     try {
       const obj = JSON.parse(raw) as Record<string, [number, number]>;
-      return [...Object.entries(obj).map(([k, v]) => [k, v[0], v[1]] as [string, number, number]), ...DEFAULT_PRICING];
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return DEFAULT_PRICING;
+      const rates = Object.entries(obj).filter(([prefix, pair]) =>
+        prefix.trim().length > 0 && Array.isArray(pair) && pair.length === 2 &&
+        pair.every(rate => Number.isFinite(rate) && rate >= 0));
+      return [...rates.map(([k, v]) => [k, v[0], v[1]] as [string, number, number]), ...DEFAULT_PRICING];
     } catch {
       /* ignore malformed override */
     }
@@ -100,15 +104,20 @@ export function estimateTokens(text: string): number {
 
 /** Trim text to an approximate token budget. */
 export function truncateToTokens(text: string, maxTokens: number): string {
+  if (!(maxTokens >= 1)) return "";
   if (estimateTokens(text) <= maxTokens) return text;
+  const marker = "\n…[truncated]";
+  const suffix = estimateTokens(marker) <= maxTokens ? marker : "…";
+  const remaining = Math.floor(maxTokens) - estimateTokens(suffix);
   let lo = 0;
   let hi = text.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi + 1) / 2);
-    if (estimateTokens(text.slice(0, mid)) <= maxTokens) lo = mid;
+    if (estimateTokens(text.slice(0, mid)) <= remaining) lo = mid;
     else hi = mid - 1;
   }
-  return text.slice(0, lo) + "\n…[truncated]";
+  if (lo && /[\uD800-\uDBFF]/.test(text[lo - 1])) lo--;
+  return text.slice(0, lo) + suffix;
 }
 
 /** Whether a price is known for the model (unknown models are recorded at $0 and flagged in analytics). */

@@ -16,7 +16,7 @@ const TSX = "node_modules/.bin/tsx";
 export const REAL: Commands = {
   guard: { cmd: TSX, args: ["scripts/migration-guard.ts", "--build"] },
   runner: { cmd: TSX, args: ["scripts/migrate.ts"] },
-  build: { cmd: process.execPath, args: ["node_modules/next/dist/bin/next", "build"] },
+  build: { cmd: process.execPath, args: ["node_modules/next/dist/bin/next", "build", "--webpack"] },
 };
 
 export function runStep(s: Step, env: NodeJS.ProcessEnv): Promise<StepResult> {
